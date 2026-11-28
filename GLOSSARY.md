@@ -47,8 +47,16 @@ A run of a target project's full checks on its default branch after pull request
 _Avoid_: nightly, post-merge QA, smoke test
 
 **Unverified**:
-The verdict QA gives an acceptance criterion it could not exercise; it is never treated as passed.
+The verdict QA gives an acceptance criterion, agreed check or audit it could not exercise; it is never treated as passed.
 _Avoid_: skipped, N/A
+
+**Unverified acceptance**:
+The owner's acceptance of the unverified items they name in a QA run, for one head commit, so the pull request can merge with nothing failed; the items stay unverified, and only the owner can give it.
+_Avoid_: QA override, waiver, skip
+
+**Live confirmation**:
+The check, after a merge, that an item merged under an unverified acceptance works when it next happens for real, done the way the owner said when accepting it.
+_Avoid_: post-merge QA, smoke test
 
 ## Environments
 

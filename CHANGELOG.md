@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+- The reviewer's verdict reaches the pull request in auto mode. In an isolated worktree, auto mode gives no verdict on a Write of the verdict file, and a heredoc is refused as too complex to verify, so `review.mjs next` now names the file in the system temp folder: `<temp>/cistack-review/<owner>-<repo>-pr<n>-r<round>.json`. The reviewer writes it there with the Write tool and passes the same path to `post` (#38).
+- Posting a verdict deletes every verdict file for that pull request, from any round. `merge.mjs merge` and `merge.mjs cleanup` delete the ones left for the pull request they clean up, and `review.mjs sweep`, which wake-up runs, deletes the files of this repo's merged and closed pull requests. Other pull requests' files stay (#38).
+- `cistack:code-review` says to write the file the brief names with the Write tool and why not to use the shell, and `docs/limitations.md` records the 2026-11-28 probe (#38).
+
 ## 0.11.0
 
 - QA records a video of the flows it exercised, and its report lists the files in `videos`, or says why there is none in `noVideo`. One of the two is now required (#13).

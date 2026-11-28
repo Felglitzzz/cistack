@@ -49,6 +49,8 @@ Write them the moment they are settled, not at the end, in the target project's 
 
 Stress-test decisions with concrete scenarios. When the owner describes how something works and the code disagrees, show them.
 
-## 5. Hand over
+## 5. Offer the advisor, then hand over
 
-When no question is left and nothing is silently assumed, use the `cistack:to-tickets` skill. It drafts the spec and tickets, asks the owner to confirm shared understanding, and publishes. Don't ask for that confirmation here: the owner confirms once, with the tickets in front of them.
+When no question is left and nothing is silently assumed, offer the advisor once, in the spec thread (or the terminal): "Want the advisor's view?" Consult it only if the owner says yes, as the coordinator's instructions describe (`route.mjs advisor --from coordinator`), with the decisions you reached and the trade-offs you weighed. Its answer is advice for the owner: if it raises a question, put that to them as the next round. If they say no, or don't answer, go on without it.
+
+Then use the `cistack:to-tickets` skill. It drafts the spec and tickets, asks the owner to confirm shared understanding, and publishes. Don't ask for that confirmation here: the owner confirms once, with the tickets in front of them.

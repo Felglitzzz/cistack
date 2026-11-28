@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0
+
+- The advisor. Write `@advisor` at the start of a message in the project channel or any thread, or tell the coordinator in the terminal to "ask the advisor", and the coordinator starts it on the first message, on the model you chose for it (Fable by default). It then stays running for the session and keeps its place in `.cistack/status.json` as an agent with no ticket. `scripts/route.mjs message` routes it, and the new `route.mjs advisor --from owner|coordinator --file <path> [--chat <id>]` covers the terminal and the coordinator's own consult. `route.mjs stop --role advisor` drops one that can't be reached. A message with no role never goes to the advisor (#14).
+- The advisor answers in the thread it was asked in through its own webhook profile, and replies the same answer to whoever asked. It never gives orders to other roles: a change it suggests for them is the coordinator's to take up with you, and every message it receives says so (#14).
+- It is never consulted without your OK. The coordinator offers "Want the advisor's view?" once after grilling, before the tickets are written, and once when it takes over at review round 3 (`review.mjs next` prints `offerAdvisor` for the round 3 review), and consults it only after you say yes (#14).
+- A message for the advisor is no longer held when no advisor is running: it starts one. This replaces 0.10.0's holding of messages for it (#14).
+
 ## 0.12.0
 
 - The owner can accept the unverified items of a QA run, so a pull request whose QA found nothing failed but couldn't exercise something can merge. `scripts/merge.mjs accept --pr <n> --items <ids> --reason "<one line>" [--live "<how to confirm it live>"]` takes the items by id (`C2`, an agreed check's name, `audit`), and is refused unless the head's QA report is unverified, an item isn't unverified in it, or one is left out. The items stay unverified in QA's report (#56).

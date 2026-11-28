@@ -34,20 +34,20 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, reviewPassed, verdictOnHead } from "./lib/pr.mjs";
+import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, reviewPassed, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeVerdictFiles } from "./lib/verdict-files.mjs";
 
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
   const numbers = ["pr", "project"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
@@ -120,7 +120,7 @@ function override(opts) {
   if (!security.length && accepted.length) refuse("Security doesn't fail, so there is no security finding to accept.");
 
   const given = readCistack("overrides.json");
-  given[pr.number] = { head: pr.head, reason, score, securityAccepted: accepted };
+  given[pr.number] = { ...given[pr.number], head: pr.head, reason, score, securityAccepted: accepted };
   writeCistack("overrides.json", given);
   const lines = [
     `**cistack \`coordinator\`** · review passed by owner override · commit \`${pr.head.slice(0, 7)}\``,
@@ -130,6 +130,40 @@ function override(opts) {
   ];
   gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
   return { pr: pr.number, head: pr.head, score, reason, securityAccepted: accepted };
+}
+
+// The owner accepts what QA couldn't exercise, for this head only. The items stay
+// unverified in QA's report; the pull request's gate counts them as accepted.
+function accept(opts) {
+  const pr = pullRequest(opts.pr);
+  const reason = text(opts.reason, "the owner's reason, in one line");
+  const note = opts.live === undefined ? null : text(opts.live, "how to confirm the accepted items live after the merge");
+  const report = qaReport(pr);
+  if (!report) refuse(`QA hasn't reported on ${pr.head}. An unverified acceptance takes a QA report that is unverified.`);
+  if (report.result !== "unverified") {
+    refuse(`QA's report on ${pr.head} is ${report.result}, not unverified: there is nothing to accept${report.result === "failed" ? ", and a failed item can't be accepted" : ""}.`);
+  }
+  const unverified = unverifiedItems(report);
+  const items = [...new Set(opts.items.split(",").map((item) => item.trim()).filter(Boolean))];
+  const stray = items.filter((item) => !unverified.includes(item));
+  if (stray.length) refuse(`${stray.join(", ")} ${stray.length > 1 ? "aren't" : "isn't"} unverified in QA's report. Its unverified items: ${unverified.join(", ") || "none"}.`);
+  const left = unverified.filter((item) => !items.includes(item));
+  if (left.length) refuse(`Name every unverified item: ${left.join(", ")} ${left.length > 1 ? "are" : "is"} left out. The owner accepts all of them or none.`);
+
+  const given = readCistack("overrides.json");
+  given[pr.number] = { ...given[pr.number], unverifiedAcceptance: { head: pr.head, items, reason, note } };
+  writeCistack("overrides.json", given);
+  const lines = [
+    `**cistack \`coordinator\`** · unverified items accepted by owner · commit \`${pr.head.slice(0, 7)}\``,
+    "",
+    `The owner accepted ${items.join(", ")} for this commit only: ${reason}`,
+    "They stay unverified in QA's report: nothing exercised them.",
+    ...(note ? ["", `To confirm live after the merge: ${note}`] : []),
+  ];
+  gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
+  gh(["label", "create", "unverified-accepted", "--force", "--description", "Merged with unverified QA items the owner accepted", "--color", "FBCA04"]);
+  gh(["pr", "edit", String(pr.number), "--add-label", "unverified-accepted"]);
+  return { pr: pr.number, head: pr.head, items, reason, note };
 }
 
 function merge(opts) {
@@ -230,4 +264,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, accept, merge, cleanup }[opts.command](opts), null, 2));

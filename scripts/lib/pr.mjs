@@ -57,6 +57,12 @@ function covers(pr, head) {
 // owner's GitHub login, so nothing written on the pull request can prove it.
 export const ownerOverride = (pr) => {
   const given = readCistack("overrides.json")[pr.number];
+  return given?.score !== undefined && given.head === pr.head ? given : null;
+};
+
+// The owner's acceptance of the unverified items of QA's report, for this head only.
+export const unverifiedAcceptance = (pr) => {
+  const given = readCistack("overrides.json")[pr.number]?.unverifiedAcceptance;
   return given?.head === pr.head ? given : null;
 };
 
@@ -75,7 +81,18 @@ export function reviewPassed(pr) {
 // What QA found on the current head, or nothing yet.
 export const qaReport = (pr) => records(pr, "qa").findLast((report) => report.head === pr.head);
 
-export const qaPassed = (pr) => qaReport(pr)?.result === "passed";
+// The ids of what QA couldn't exercise: a report without them can't be accepted.
+export const unverifiedItems = (report) => report.unverifiedItems ?? [];
+
+// QA passed the head, or found nothing failed and the owner accepted every unverified item.
+export function qaPassed(pr) {
+  const report = qaReport(pr);
+  if (report?.result === "passed") return true;
+  if (report?.result !== "unverified") return false;
+  const items = unverifiedItems(report);
+  const accepted = unverifiedAcceptance(pr)?.items ?? [];
+  return items.length > 0 && items.length === accepted.length && items.every((item) => accepted.includes(item));
+}
 
 // Which passes the current head lacks.
 export const missingPasses = (pr) => [...(reviewPassed(pr) ? [] : ["review"]), ...(qaPassed(pr) ? [] : ["qa"])];

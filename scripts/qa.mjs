@@ -390,6 +390,12 @@ function reportComment({ head, result, criteria, checks, audit, regressions, loc
     criteria: criteria.map(({ id, criterion, verdict, evidence }) => ({ id, criterion, verdict, evidence })),
     failed: [...problems("failed"), ...regressions.map((r) => `Regression: ${r}`)],
     unverified: problems("unverified"),
+    // The ids an unverified acceptance names (merge.mjs accept).
+    unverifiedItems: [
+      ...criteria.filter((c) => c.verdict === "unverified").map((c) => c.id),
+      ...checks.filter((c) => c.verdict === "unverified").map((c) => c.step),
+      ...(audit?.verdict === "unverified" ? ["audit"] : []),
+    ],
   };
   const lines = [
     marker("qa", data),

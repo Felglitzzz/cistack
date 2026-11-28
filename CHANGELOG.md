@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- The owner can accept the unverified items of a QA run, so a pull request whose QA found nothing failed but couldn't exercise something can merge. `scripts/merge.mjs accept --pr <n> --items <ids> --reason "<one line>" [--live "<how to confirm it live>"]` takes the items by id (`C2`, an agreed check's name, `audit`), and is refused unless the head's QA report is unverified, an item isn't unverified in it, or one is left out. The items stay unverified in QA's report (#56).
+- The acceptance holds for that head commit only: a new push or a rebase ends it, and QA and, if it is unverified again, a new acceptance are needed. A report with a failed item can't merge, accepted or not (#56).
+- Giving one comments on the pull request with the items, the reason and the commit, and adds the `unverified-accepted` label. Only the owner's own message to the coordinator gives one; the QA-loop and merge-loop skills say so (#56).
+- `scripts/qa.mjs next` with an unverified result also returns the `items` and an `accept` message saying how to give the acceptance. QA's report now carries `unverifiedItems` (#56).
+
 ## 0.11.1
 
 - The reviewer's verdict reaches the pull request in auto mode. In an isolated worktree, auto mode gives no verdict on a Write of the verdict file, and a heredoc is refused as too complex to verify, so `review.mjs next` now names the file in the system temp folder: `<temp>/cistack-review/<owner>-<repo>-pr<n>-r<round>.json`. The reviewer writes it there with the Write tool and passes the same path to `post` (#38).

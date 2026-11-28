@@ -2,7 +2,8 @@
 // The mechanical half of merging, for the coordinator.
 //
 // A pull request is merged only when the reviewer and QA have both passed its current
-// head (or the owner overrode the review's score for that head), one at a time, by squash.
+// head (or the owner overrode the review's score for that head, or accepted the
+// unverified items of QA's report for it), one at a time, by squash.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
@@ -21,6 +22,13 @@
 //     agent's say-so. Counts the owner's acceptance in place of a full review score, for
 //     the pull request's current head only. The score stays as it was. A failing
 //     security item needs its findings named in --accept-security. QA must still pass.
+//   node scripts/merge.mjs accept --pr <n> --items <id,...> --reason "<one line>" [--live "<how to confirm it live>"]
+//     Only on the owner's own word to the coordinator, as for `override`. Counts the owner's
+//     acceptance of QA's unverified items, named by id (C2, an agreed check's name, audit),
+//     for the current head only. Refused unless the head's QA report is unverified, or when
+//     an item isn't unverified in it or an unverified one is left out. A failed item can't be
+//     accepted. The items stay unverified in the report. Comments on the pull request and
+//     labels it `unverified-accepted`.
 //   node scripts/merge.mjs cleanup --pr <n> --owner <owner> --project <number>
 //     For a pull request that is merged, by `merge` or by hand: removes the coder's
 //     worktree and branch (unless they hold uncommitted work or commits the pull request

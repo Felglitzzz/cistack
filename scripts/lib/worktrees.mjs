@@ -18,11 +18,14 @@ export function worktreesFolder(root) {
   return folder;
 }
 
-// A fresh worktree for a review round, detached at the pull request's head, with the base
-// fetched so the reviewer can diff against it. One left by an earlier run of the round is replaced.
+// A worktree for a review round, detached at the pull request's head, with the base fetched
+// so the reviewer can diff against it. The coordinator runs `review.mjs next` again and again,
+// and a reviewer may be working in the worktree, so one already at the head is kept as it is.
+// One at an older head (the pull request was pushed to) or not known to git is replaced.
 export function createReviewWorktree(root, pr, round) {
   const path = join(worktreesFolder(root), `review-pr${pr.number}-r${round}`);
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
+  if (reviewWorktrees(root).some((w) => w.path === path) && tryGit(path, "rev-parse", "HEAD") === pr.head) return path;
   removeWorktree(root, path);
   git(root, "worktree", "add", "--detach", path, pr.head);
   return path;

@@ -560,14 +560,35 @@ test("each round's brief names its own verdict file and worktree, for this pull 
   assert.equal(git(join(p.worktreeDir, "review-pr60-r2"), "rev-parse", "HEAD"), PUSHED);
 });
 
-test("next makes a new worktree for a round again, replacing one a reviewer left", (t) => {
+test("next run again for the same round and head leaves its review worktree alone, since a reviewer may be working in it", (t) => {
   const p = project(t);
   p.next();
-  const left = join(p.worktreeDir, "review-pr60-r1");
-  writeFileSync(join(left, "stray.txt"), "left by the reviewer\n");
+  const worktree = join(p.worktreeDir, "review-pr60-r1");
+  writeFileSync(join(worktree, "notes.txt"), "the reviewer's scratch file\n");
+  const again = p.next();
+  assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "the reviewer's scratch file\n");
+  assert.equal(git(worktree, "rev-parse", "HEAD"), HEAD);
+  assert.ok(again.brief.includes(`Your worktree: \`${worktree}\``));
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr60-r1"]);
+});
+
+test("next makes the round's worktree again at the new head when the pull request was pushed to", (t) => {
+  const p = project(t);
   p.next();
-  assert.equal(existsSync(join(left, "stray.txt")), false);
-  assert.equal(git(left, "rev-parse", "HEAD"), HEAD);
+  const worktree = join(p.worktreeDir, "review-pr60-r1");
+  writeFileSync(join(worktree, "notes.txt"), "stale\n");
+  p.push(PUSHED);
+  p.next();
+  assert.equal(git(worktree, "rev-parse", "HEAD"), PUSHED);
+  assert.equal(existsSync(join(worktree, "notes.txt")), false);
+});
+
+test("next makes a worktree for a round whose folder was left unregistered, instead of failing", (t) => {
+  const p = project(t);
+  mkdirSync(join(p.worktreeDir, "review-pr60-r1"), { recursive: true });
+  writeFileSync(join(p.worktreeDir, "review-pr60-r1", "junk.txt"), "x\n");
+  p.next();
+  assert.equal(git(join(p.worktreeDir, "review-pr60-r1"), "rev-parse", "HEAD"), HEAD);
 });
 
 test("post removes that round's review worktree, and another pull request's is left", (t) => {

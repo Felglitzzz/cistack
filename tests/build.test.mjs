@@ -197,12 +197,10 @@ test("start refuses a build with nothing left to do", (t) => {
 
 test("line gives one line for a move of a ticket in the build, and none for a ticket outside it or with no build", (t) => {
   const p = board(t);
-  assert.deepEqual(p.ok(p.line("--issue", "41", "--move", "review-passed", "--pr", "60")), { post: null });
+  assert.deepEqual(p.ok(p.line("--issue", "41", "--move", "dispatched", "--by", "coder-3")), { post: null });
 
   p.ok(p.start("--specs", "39"));
   assert.equal(p.ok(p.line("--issue", "41", "--move", "dispatched", "--by", "coder-3")).post, "#41 Ticket 41: dispatched to coder-3.");
-  assert.equal(p.ok(p.line("--issue", "41", "--move", "review-passed", "--pr", "60")).post, "#41 Ticket 41: review passed, pull request #60.");
-  assert.equal(p.ok(p.line("--issue", "41", "--move", "qa-passed", "--pr", "60")).post, "#41 Ticket 41: QA passed, pull request #60.");
   assert.equal(p.ok(p.line("--issue", "41", "--move", "blocked", "--reason", "waits on the owner's answer")).post, "#41 Ticket 41: blocked, waits on the owner's answer.");
   assert.deepEqual(p.ok(p.line("--issue", "51", "--move", "dispatched", "--by", "coder-3")), { post: null });
 });
@@ -216,6 +214,12 @@ test("line follows the scope: everything covers any ticket, named tickets only t
   named.ok(named.start("--tickets", "43"));
   assert.match(named.ok(named.line("--issue", "43", "--move", "dispatched", "--by", "coder-2")).post, /#43/);
   assert.deepEqual(named.ok(named.line("--issue", "41", "--move", "dispatched", "--by", "coder-2")), { post: null });
+});
+
+test("line has no move for what already posts: the pull request opening, review and QA passing, the merge", (t) => {
+  const p = board(t);
+  p.ok(p.start("--everything"));
+  for (const move of ["opened", "review-passed", "qa-passed", "merged"]) assert.equal(p.line("--issue", "41", "--move", move, "--pr", "60").code, 1, move);
 });
 
 test("line refuses an unknown move and a bare @name in a reason", (t) => {

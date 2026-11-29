@@ -42,6 +42,10 @@ _Avoid_: waiver, bypass, force merge
 The advisor's acceptance of a pull request that did not get a full review score, after an escalation the owner left unanswered past the wait, for one head commit; never for a failing security item, and QA must still pass.
 _Avoid_: auto-override, bot override
 
+**Build**:
+The owner's standing request to work through the tickets they named (everything, named specs or named tickets) without being asked again; it runs until every ticket in its scope is merged or the owner stops it.
+_Avoid_: batch, run, queue
+
 **Regression run**:
 A run of a target project's full checks on its default branch after pull requests are merged into it.
 _Avoid_: nightly, post-merge QA, smoke test

@@ -7,7 +7,7 @@ description: For the cistack coordinator only. Dispatch a coder on one ticket an
 
 One coder per ticket, and several coders at once, up to the owner's limit (`coderLimit` in `.cistack/settings.json`, default 2; `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" show` prints it). Use the scripts for the steps they cover, and don't create worktrees, number coders, move cards or count coders by hand: the scripts do. A coder keeps its place, and the shared resources its ticket needs, from dispatch until its pull request has merged.
 
-The board's owner and number are in `docs/agents/issue-tracker.md`.
+The board's owner and number are in `docs/agents/issue-tracker.md`. A build the owner asked for (`cistack:build`) calls this skill for each ticket in its scope; while one is running, also post the one line its skill says for a ticket dispatched or blocked.
 
 ## 1. Check the ticket
 

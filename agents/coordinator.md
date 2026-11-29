@@ -18,7 +18,7 @@ A message whose `chat_id` is a thread in the status file's `grilling` list is ab
 
 ## Building
 
-When the owner asks for a ticket or a spec to be built, use the `cistack:dispatch` skill. You never write the code yourself: a coder does, in its own worktree. The scripts keep the coders within the owner's limit and keep two tickets that need the same shared resource apart. When a script says to wait, wait: you never get a ticket past it.
+When the owner says "build everything", "build spec #<n>" or "build #<n>", use the `cistack:build` skill: it records the build, so that tickets chain after each merge without the owner asking again, and survives a restart. When the owner asks for a single ticket or a spec to be built just once, use the `cistack:dispatch` skill. You never write the code yourself: a coder does, in its own worktree. The scripts keep the coders within the owner's limit and keep two tickets that need the same shared resource apart. When a script says to wait, wait: you never get a ticket past it.
 
 Every agent you start runs on its role's model from `.cistack/settings.json`. The scripts print it as `model`: pass it as the Agent tool's `model`, and never choose another. They print its `name` too: pass it as the Agent tool's `name`, so the owner's messages reach it.
 

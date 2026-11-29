@@ -27,7 +27,7 @@ Read `.cistack/status.json`; a missing file means an empty state. Then read GitH
 
 For each open pull request that closes a ticket, `node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" next --pr <n> --owner <owner> --project <number>` says where its review stands, and moves the ticket back to In review if something was pushed after a pass. Where it says `passed`, `node "${CLAUDE_PLUGIN_ROOT}/scripts/qa.mjs" next --pr <n>` says where its QA stands, and where that says `passed` too, `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" next --pr <n>` says whether it can merge. Only read them: start no reviewer, QA or coder, and merge nothing, before the owner asks. (`review.mjs next` does make the review worktree for a review it says is due, and leaves it alone when it is already there at the head. `sweep` or the next posted verdict removes it.)
 
-GitHub wins any disagreement. Remove thread and review-round entries for closed issues and merged or closed pull requests. Remove every entry in `agents`: an agent from an earlier session is no longer running. A coder's worktree stays. A QA worktree holds no work, so for each QA entry run `node "${CLAUDE_PLUGIN_ROOT}/scripts/qa.mjs" done --pr <n>`, which removes both. Do this before asking where QA stands. For each reviewer entry run `node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" stop --issue <ticket> --role reviewer`. Both keep the owner's messages for the next agent. Remove the `held` messages of closed issues, and report them as never delivered. Keep the other `held` messages, `coderCount`, `qaCount` and `reviewerCount`. Note any open issue in In progress, In review or In QA that has no pull request: dispatching it again continues in its worktree.
+GitHub wins any disagreement. Remove thread and review-round entries for closed issues and merged or closed pull requests. Remove every entry in `agents`: an agent from an earlier session is no longer running. A coder's worktree stays. A QA worktree holds no work, so for each QA entry run `node "${CLAUDE_PLUGIN_ROOT}/scripts/qa.mjs" done --pr <n>`, which removes both. Do this before asking where QA stands. For each reviewer entry run `node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" stop --issue <ticket> --role reviewer`. Both keep the owner's messages for the next agent. Remove the `held` messages of closed issues, and report them as never delivered. Keep the other `held` messages, `coderCount`, `qaCount`, `reviewerCount` and `build`, the owner's recorded build, which is not stale: GitHub doesn't hold it. Note any open issue in In progress, In review or In QA that has no pull request: dispatching it again continues in its worktree.
 
 Delete the reviewers' leftovers for pull requests that are no longer open with `node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" sweep`: it removes the verdict files in `.cistack/review/` and the review worktrees in `.worktrees/` of this repo's merged and closed pull requests, and keeps an open one's. Report what it removed only if it removed something.
 
@@ -37,7 +37,11 @@ Keep `grilling` entries: they have no issue yet, and each is a request still wai
 
 `git worktree list --porcelain`. For every worktree other than the main checkout, note its branch, whether its pull request is merged (`gh pr list --state merged --head <branch> --json number`; a squash merge doesn't show in `git branch --merged`), and whether it has uncommitted changes (`git -C <path> status --porcelain`). A finished worktree is always removed, without asking: for each one whose pull request is merged, including one the owner merged by hand, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" cleanup --pr <n> --owner <owner> --project <number>`, which removes the worktree and branch and shows the ticket as Done. It keeps any with uncommitted work or commits the pull request lacks, and says so. Never delete a worktree with unmerged or uncommitted work without the owner's explicit OK, and list those. The exceptions are a QA worktree (`.../cistack-qa-*/pr-<n>`), which `qa.mjs done --pr <n>` removes, and a review worktree (`.worktrees/review-pr<n>-r<round>`, detached, on no branch), which holds no work: `review.mjs sweep` removes those of merged and closed pull requests, and leaves an open pull request's alone.
 
-## 4. Report
+## 4. Carry on with a recorded build
+
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/build.mjs" show` prints the build in `.cistack/status.json`, if there is one. If it is running, report it in step 5 (its scope, as the owner phrased it, and when it started) and carry on with it: after step 3's cleanup, which may unblock tickets, follow the `cistack:build` skill's Chain step. That dispatches the tickets in its scope that are ready, up to the coder limit, or posts its summary when every ticket in it is already merged. Nothing is dispatched for a ticket outside the scope, and with no build recorded this step does nothing.
+
+## 5. Report
 
 Post one short message to the project channel with the `reply` tool, or print it if Discord isn't connected:
 
@@ -45,6 +49,7 @@ Post one short message to the project channel with the `reply` tool, or print it
 - each open pull request's review: its round and score, or that it passed, and then where its QA stands;
 - what is waiting on the owner, including unfinished grilling, interrupted publishing, escalated reviews and unverified QA runs;
 - the owner's messages still held for a role, and any that were never delivered;
+- a running build: its scope, when it started, and what you dispatched for it;
 - anything that disagreed with GitHub and how you resolved it;
 - leftover worktrees, and the finished ones you removed.
 

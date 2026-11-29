@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.0
+
+- Recorded builds. Say "build everything", "build spec #<n>" or "build #<n>" and the coordinator records the build in `.cistack/status.json` under `build`, as you phrased its scope, and works through exactly that. A restart or wake-up carries on with it: wake-up keeps the record, reports it and dispatches what is ready (#41).
+- `scripts/build.mjs`: `start` records a build (refused when one is running, when a number isn't a spec or ticket on the board, or when everything in the scope is Done), `next` lists the Todo tickets in the scope in number order for the dispatch check (a spec is never listed, a ticket added later is, and "everything" means every ticket on the board each time), `stop` removes the build, `show` prints it, and `line` gives the one line to post for a ticket dispatched or blocked (#41).
+- After a merge, the merge script's `merge` and `cleanup` print a `recheck` that, while a build is running, tells the coordinator to run `build.mjs next` and dispatch what passes the dispatch check, up to the coder limit. A ticket outside the scope is never dispatched for it (#41).
+- When every ticket in the scope is Done, `build.mjs next` removes the build from the status file and returns a summary for the coordinator to post. A pull request opening, review and QA passing and the merge already post in the project channel, so a build adds a line only for a ticket dispatched or blocked (#41).
+- New `cistack:build` skill for the coordinator; the dispatch, merge-loop and wake-up skills and the coordinator's instructions point to it, and the glossary defines **Build** (#41).
+- Not in this version: the 5-minute check for pull requests merged by hand during a build (#42).
+
 ## 0.16.0
 
 - The teacher. Write `@teacher` at the start of a message in the project channel or any thread (`@teacher explain PR #12`, or a question about part of the codebase), or tell the coordinator in the terminal to "ask the teacher", and the coordinator starts it on the first message, on the model you chose for it (Opus by default). It reads the pull request or the code, publishes a step-by-step page with at least one diagram as an Artifact you can open on your phone, and posts the link in the thread you asked in under its own name (in the project channel when you asked in the terminal). It stays running for the session, recorded in `.cistack/status.json` as an agent with no ticket, so each explanation builds on the last. The new `cistack:teach` skill is adapted from pstack's `teach` (#15).

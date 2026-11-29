@@ -22,10 +22,11 @@
 //     to post. Without a running build it lists nothing.
 //   node scripts/build.mjs stop
 //     Removes the recorded build: nothing more is dispatched for it.
-//   node scripts/build.mjs line --issue <n> --move <dispatched|review-passed|qa-passed|blocked> [--by <coder>] [--pr <n>] [--reason <text>]
+//   node scripts/build.mjs line --issue <n> --move <dispatched|blocked> [--by <coder>] [--reason <text>]
 //     The one line to post in the project channel when a ticket moves, as {"post": "<line>"}, or
-//     {"post": null} when no build is running or the ticket is outside its scope. Opening a pull
-//     request and merging already post, so they have no move here.
+//     {"post": null} when no build is running or the ticket is outside its scope. Only the moves
+//     that don't already post in the project channel have one: the pull request opening, review
+//     and QA passing, and the merge all post already, so they have no move here.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed, 3 token lacks the project
 // scope, 4 refused.
@@ -35,8 +36,8 @@ import { die, quoted, refuse, text } from "./lib/cli.mjs";
 import { ghJson } from "./lib/gh.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 
-const USAGE = "usage: build.mjs start --owner <owner> --project <number> (--everything | --specs <n,...> | --tickets <n,...>) | show | next --owner <owner> --project <number> | stop | line --issue <n> --move <dispatched|review-passed|qa-passed|blocked> [--by <coder>] [--pr <n>] [--reason <text>]";
-const MOVES = { dispatched: "by", "review-passed": "pr", "qa-passed": "pr", blocked: "reason" };
+const USAGE = "usage: build.mjs start --owner <owner> --project <number> (--everything | --specs <n,...> | --tickets <n,...>) | show | next --owner <owner> --project <number> | stop | line --issue <n> --move <dispatched|blocked> [--by <coder>] [--reason <text>]";
+const MOVES = { dispatched: "by", blocked: "reason" };
 const DISPATCH = "Run dispatch.mjs check --issue <n> on each ticket in `todo`, in this order, and dispatch each one that passes with the cistack:dispatch skill, until the coder limit says to wait. Post `build.mjs line` for each move.";
 
 function parseArgs(argv) {
@@ -50,7 +51,7 @@ function parseArgs(argv) {
   const required = { start: ["owner", "project"], next: ["owner", "project"], show: [], stop: [], line: ["issue", "move"] }[command];
   if (!required) die(USAGE);
   const numbers = (value) => /^\d+(,\d+)*$/.test(value ?? "");
-  if (!required.every((name) => opts[name]) || ["project", "issue", "pr"].some((name) => name in opts && !/^\d+$/.test(opts[name] ?? ""))) die(USAGE);
+  if (!required.every((name) => opts[name]) || ["project", "issue"].some((name) => name in opts && !/^\d+$/.test(opts[name] ?? ""))) die(USAGE);
   if (command === "start") {
     const given = ["everything", "specs", "tickets"].filter((name) => name in opts);
     if (given.length !== 1) die(`Give one of --everything, --specs <n,...> or --tickets <n,...>.\n${USAGE}`);
@@ -153,11 +154,8 @@ function line(opts) {
   const need = MOVES[opts.move];
   if (!opts[need]) die(`--move ${opts.move} takes --${need}.\n${USAGE}`);
   const head = `#${number} ${quoted(issue.title)}:`;
-  const pr = `pull request #${opts.pr}`;
   const post = {
     dispatched: () => `${head} dispatched to ${opts.by}.`,
-    "review-passed": () => `${head} review passed, ${pr}.`,
-    "qa-passed": () => `${head} QA passed, ${pr}.`,
     blocked: () => `${head} blocked, ${text(opts.reason, "why it is blocked").replace(/[.\s]+$/, "")}.`,
   }[opts.move]();
   return { post };

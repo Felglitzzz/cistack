@@ -51,6 +51,10 @@ Ask the coordinator to build a ticket whose blockers have merged. It opens a tic
 
 Ask for a whole spec and the coordinator dispatches every ready ticket, several coders at once, up to your coder limit (2 unless you chose another). A change to the limit applies from the next dispatch. Tickets that need the same shared resource, such as a database or a port, take turns; the rest run side by side. A ticket names its resources under `## Shared resources`, using the names in `docs/agents/environments.md`. Every agent runs on the model you chose for its role: by default Opus for the coordinator, reviewer and teacher, Sonnet for coders and QA, and Fable for the advisor.
 
+## Build everything
+
+Say "build everything", "build spec #26" or "build #27" and the coordinator records that as a build in `.cistack/status.json` (so a restart or wake-up carries on with it) and works through exactly what you named. After every merge it dispatches each ticket in the scope that is ready, several at once up to your coder limit (set it to 1 to run strictly one at a time). "Everything" includes tickets added to Todo later. It posts one line in the project channel when a ticket is dispatched or blocked, on top of the posts a pull request, review, QA and merge already make, and a summary when every ticket is merged. Tell it to stop the build and nothing more is dispatched for it.
+
 ## Talk to a role
 
 In a ticket thread, start a message with `@qa`, `@reviewer`, `@coder-2` (or `@coder`) or `@teacher` and it reaches that role on that ticket. (`@advisor` and `@teacher` work in any thread and the project channel: see below.) Leave the name out and it reaches whoever is working on the ticket: the reviewer or QA while one runs, otherwise the coder. The coordinator reacts 👀 to every message it passes on, and the role answers in the thread. If the role isn't running, such as a reviewer between rounds, your message is held for the next one started on that ticket.

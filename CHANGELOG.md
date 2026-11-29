@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+
+- The teacher. Write `@teacher` at the start of a message in the project channel or any thread (`@teacher explain PR #12`, or a question about part of the codebase), or tell the coordinator in the terminal to "ask the teacher", and the coordinator starts it on the first message, on the model you chose for it (Opus by default). It reads the pull request or the code, publishes a step-by-step page with at least one diagram as an Artifact you can open on your phone, and posts the link in the thread you asked in under its own name (in the project channel when you asked in the terminal). It stays running for the session, recorded in `.cistack/status.json` as an agent with no ticket, so each explanation builds on the last. The new `cistack:teach` skill is adapted from pstack's `teach` (#15).
+- `scripts/route.mjs message` routes `@teacher` like `@advisor`: from any thread or the channel, started by the first message and sent the later ones. The new `route.mjs teacher --from owner|coordinator --file <path> [--chat <id>]` covers the terminal and the coordinator's walkthrough after a yes, and `route.mjs stop --role teacher` drops one that can't be reached. A message with no role never goes to the teacher. This replaces holding `@teacher` messages until a teacher runs (#15).
+- After each merge the coordinator offers a walkthrough once, "Want a walkthrough of pull request #n?". `merge.mjs merge` and `merge.mjs cleanup` print it as `offerTeacher`, with what to do on a yes. The teacher is never started without the owner's yes or naming it (#15).
+
 ## 0.15.0
 
 - Coder and reviewer worktrees move to `.worktrees/` at the project root, so Claude Code no longer treats an agent's work as edits to its own `.claude/` configuration. `dispatch.mjs start` creates `.worktrees/ticket-<n>` and writes `.worktrees/.gitignore` (`*`) when it is missing, so the project's own `.gitignore` is never touched. A ticket whose worktree is already registered under `.claude/worktrees/` is resumed there, and nothing is migrated (#64).

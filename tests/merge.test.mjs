@@ -351,6 +351,25 @@ test("a merge and a cleanup say to check the waiting tickets even when no coder 
   assert.match(json.recheck, /unblocked/);
 });
 
+test("a merge offers the owner a walkthrough of the pull request, and says what a yes does", (t) => {
+  const p = project(t);
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(json.offerTeacher.offer, "Want a walkthrough of pull request #60?");
+  assert.match(json.offerTeacher.yes, /route\.mjs" teacher --from coordinator --chat <the thread the owner said yes in>/);
+  assert.match(json.offerTeacher.yes, /pull request #60/);
+  assert.match(json.offerTeacher.yes, /#41/, "it names the ticket the pull request closed");
+});
+
+test("a cleanup of a pull request merged by hand offers the walkthrough too", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  p.patchState((s) => {
+    s.prs[0].state = "MERGED";
+    s.issues[1].state = "CLOSED";
+  });
+  const json = p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.equal(json.offerTeacher.offer, "Want a walkthrough of pull request #60?");
+});
+
 test("a coder whose worktree is kept still holds its place, and the merge doesn't say it was freed", (t) => {
   const p = project(t);
   writeFileSync(join(p.worktree, "scratch.txt"), "half done\n");

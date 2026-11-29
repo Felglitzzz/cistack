@@ -434,3 +434,65 @@ test("an agent's brief never carries a lesson: the list is for the retro alone",
   assert.ok(json.brief.length > 100, "a brief was printed");
   assert.ok(!/distinctive|lessons\.json/i.test(next.stdout), "the lesson reached the reviewer's brief");
 });
+
+test("draft takes a secret out of a backticked word too, and says so", (t) => {
+  const p = drafting(t);
+  const json = p.ok(p.draft("Used `sk-abcdefghijklmnop1234` and `xoxb-1234567890-abcdefghij` and `a1b2c3d4e5f60718293a4b5c6d7e8f9012345678` and the `reviewer`."));
+  assert.equal(json.body, "Used [secret removed] and [secret removed] and [secret removed] and the `reviewer`.");
+  assert.equal(json.removed.secrets, 3);
+  assert.match(json.show, /3 secrets/);
+});
+
+test("draft and file cope with an open cistack issue whose title has no ASCII letter or digit", (t) => {
+  const p = drafting(t, [issueAt(3, "🚀🚀🚀"), issueAt(4, "日本語のタイトル")]);
+  const drafted = p.ok(p.draft("It happened."));
+  assert.equal(drafted.existing, null);
+  const filed = p.ok(p.run("file", "--draft", "1", "--approval", "yes"));
+  assert.equal(filed.commented, false);
+  assert.equal(p.remoteIssues().length, 3);
+});
+
+// ---- Finding repeats: where the coordinator looks for them.
+
+const record = (kind, data, viewerDidAuthor = true) => ({
+  author: { login: "owner" },
+  viewerDidAuthor,
+  url: `https://github.com/acme/widgets/pull/x#issuecomment-${kind}`,
+  body: `<!-- cistack:${kind} ${Buffer.from(JSON.stringify(data)).toString("base64")} -->\nA ${kind} comment.`,
+});
+const verdictOf = (round, failing, problems = {}) => ({
+  round,
+  head: "a".repeat(40),
+  checklist: Object.fromEntries(["ticket criteria", "correctness", "standards", "security", "risk"].map((i) => [i, failing.includes(i) ? "fail" : "pass"])),
+  findings: failing.map((item, i) => ({ id: `R${round}-${i + 1}`, item, where: "x.js:1", problem: problems[item] ?? "it breaks" })),
+  rulings: [],
+  securityReview: "built-in",
+});
+const addPr = (p, number, state, comments) =>
+  p.patchState((s) => s.prs.push({ number, state, url: `https://github.com/acme/widgets/pull/${number}`, headRefName: `ticket/${number}`, head: "a".repeat(40), base: "main", closes: [], comments }));
+
+test("findings lists what reviewers and QA found on recent pull requests, and which failing items came back on two or more", (t) => {
+  const p = team(t, { reviewed: false, qaPassed: false });
+  p.patchState((s) => (s.prs[0].comments = [record("verdict", verdictOf(1, ["security"], { security: "no input check" }))]));
+  addPr(p, 61, "MERGED", [record("verdict", verdictOf(1, ["security", "risk"], { security: "input unchecked", risk: "no rollback" })), record("qa", { head: "a".repeat(40), result: "failed", failed: ["C1 failed: no file"], unverified: [], criteria: [{ id: "C1", criterion: "It downloads.", verdict: "failed", evidence: "no file" }] })]);
+  addPr(p, 62, "OPEN", [record("verdict", verdictOf(1, ["standards"]))]);
+  addPr(p, 63, "OPEN", [record("verdict", verdictOf(1, ["risk"]), false)]);
+  addPr(p, 64, "CLOSED", [record("verdict", verdictOf(1, []))]);
+
+  const json = p.ok(p.run("findings"));
+  const by = Object.fromEntries(json.pullRequests.map((x) => [x.number, x]));
+  assert.deepEqual(Object.keys(by).map(Number), [60, 61, 62, 63, 64]);
+  assert.deepEqual(by[60].review, [{ round: 1, failing: ["security"], findings: [{ id: "R1-1", item: "security", problem: "no input check" }] }]);
+  assert.deepEqual(by[61].review[0].failing, ["security", "risk"]);
+  assert.deepEqual(by[61].qa, [{ result: "failed", failed: ["C1 failed: no file"] }]);
+  assert.deepEqual(by[63].review, [], "a verdict someone else posted doesn't count");
+  assert.deepEqual(by[64].review[0].failing, []);
+  assert.deepEqual(json.repeats, [{ item: "security", prs: [60, 61] }]);
+});
+
+test("findings reports no repeat when an item failed on one pull request only, and keeps a pull request's own rounds from counting twice", (t) => {
+  const p = team(t, { reviewed: false, qaPassed: false });
+  p.patchState((s) => (s.prs[0].comments = [record("verdict", verdictOf(1, ["security"])), record("verdict", verdictOf(2, ["security"]))]));
+  const json = p.ok(p.run("findings"));
+  assert.deepEqual(json.repeats, []);
+});

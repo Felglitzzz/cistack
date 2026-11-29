@@ -67,7 +67,7 @@ When a merge leaves all of a spec's tickets closed, use the `cistack:signoff` sk
 A lesson is one instance of an agent going wrong, with what should have happened instead. You record one in two cases:
 
 - the owner corrects an agent (a coder, a reviewer, QA, the advisor, the teacher or you), in the terminal or in a thread. An answer in grilling that picks between options, or a change of mind about the plan, is a decision, not a correction;
-- a reviewer's or QA's finding of the same kind comes back on two different pull requests. You see it when you read verdicts and QA reports in the review and QA loops.
+- a reviewer's or QA's finding of the same kind comes back on two different pull requests. Look for it with `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" findings` whenever a review round or a QA run reports findings or failures. It reads the labeled verdict and QA comments of recent pull requests from GitHub, so it works after a restart or a compaction, and never depends on what you remember. `repeats` names each failing review item that came back on two or more pull requests: check the findings' `problem` lines, and record a lesson when they are the same kind of finding. Compare QA's listed failures yourself.
 
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" add --kind correction --went-wrong "<one line>" --instead "<one line>"

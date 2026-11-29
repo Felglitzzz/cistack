@@ -22,6 +22,11 @@
 //   node scripts/lessons.mjs file --draft <n> --approval "<the owner's words>"
 //     Files the draft, once, only after the owner approved it: under the owner's own gh login,
 //     as an issue on the cistack repository, or a comment on the issue it matches.
+//   node scripts/lessons.mjs findings [--limit <n>]
+//     What reviewers and QA found on the last <n> pull requests (30 by default), read from their
+//     labeled comments on GitHub, so a repeat is found after a restart too. `repeats` names each
+//     failing review item that came back on two or more pull requests: record a lesson for one
+//     that is the same kind of finding. QA's failures are listed for the coordinator to compare.
 //   node scripts/lessons.mjs transcripts
 //     The session transcripts of this project and its worktrees, newest first, for the retro.
 //   node scripts/lessons.mjs resolve --id <n> --outcome moved --to skill|hook|convention --ref "<what changed, or its link>"
@@ -38,11 +43,12 @@ import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { die, oneLine, refuse, wait } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { fetchPullRequest, failing as failingItems, records } from "./lib/pr.mjs";
 import { projectRoot } from "./lib/project.mjs";
 import { redact } from "./lib/redact.mjs";
 import { CAP, fullMessage, isOpen, openLessons, readLessons, saveLessons } from "./lib/lessons.mjs";
 
-const USAGE = `usage: lessons.mjs status | transcripts | draft --title "<line>" --file <path> --lessons <n>,<n> [--same-as <n>] | file --draft <n> --approval "<words>" | list [--state open|all] | resolve --id <n> --outcome moved|merged|dropped ... | add --kind correction|repeat --went-wrong "<one line>" --instead "<one line>" [--prs <n>,<n>]`;
+const USAGE = `usage: lessons.mjs status | findings [--limit <n>] | transcripts | draft --title "<line>" --file <path> --lessons <n>,<n> [--same-as <n>] | file --draft <n> --approval "<words>" | list [--state open|all] | resolve --id <n> --outcome moved|merged|dropped ... | add --kind correction|repeat --went-wrong "<one line>" --instead "<one line>" [--prs <n>,<n>]`;
 const KINDS = ["correction", "repeat"];
 
 function flags(argv, allowed) {
@@ -101,7 +107,7 @@ const openIssues = (repo) => ghJson(["issue", "list", "--repo", repo, "--state",
 
 const WORDS = new Set("the a an and or of to in on for with from is are was were be it its this that when then not no by at as into over so do does did has have had".split(" "));
 const stem = (w) => (w.length > 4 ? w.replace(/(?:ing|es|ed|s)$/, "") : w);
-const words = (title) => new Set(title.toLowerCase().match(/[a-z0-9]+/g).filter((w) => w.length > 2 && !WORDS.has(w)).map(stem));
+const words = (title) => new Set((title.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length > 2 && !WORDS.has(w)).map(stem));
 
 // How much two titles share, 0 to 1.
 function overlap(a, b) {
@@ -166,6 +172,30 @@ function draft(argv) {
     `Taken out of it: ${gone || "nothing"}.`,
   ].join("\n");
   return { id, repo, title: title.text, body: text.text, removed, existing, show };
+}
+
+function findings(argv) {
+  const { limit = "30" } = flags(argv, ["limit"]);
+  if (!/^[1-9]\d*$/.test(limit)) die(USAGE);
+  const listed = ghJson(["pr", "list", "--state", "all", "--limit", limit, "--json", "number"]);
+  const pullRequests = listed.map(({ number }) => number).sort((a, b) => a - b).map((number) => {
+    const pr = fetchPullRequest(number);
+    return {
+      number,
+      state: pr.state,
+      review: records(pr, "verdict").map((v) => ({
+        round: v.round,
+        failing: failingItems(v),
+        findings: (v.findings ?? []).map(({ id, item, problem }) => ({ id, item, problem })),
+      })),
+      qa: records(pr, "qa").map((r) => ({ result: r.result, failed: r.failed ?? [] })),
+    };
+  });
+  // An item failing in two rounds of one pull request is one occurrence.
+  const seen = new Map();
+  for (const pr of pullRequests) for (const item of new Set(pr.review.flatMap((r) => r.failing))) seen.set(item, [...(seen.get(item) ?? []), pr.number]);
+  const repeats = [...seen].filter(([, prs]) => prs.length > 1).map(([item, prs]) => ({ item, prs }));
+  return { pullRequests, repeats };
 }
 
 // Claude Code keeps a project's transcripts in a folder named for its path, and each
@@ -235,6 +265,6 @@ function resolve(argv) {
 }
 
 const [command, ...rest] = process.argv.slice(2);
-const commands = { add, status, list, resolve, draft, file, transcripts };
+const commands = { add, status, findings, list, resolve, draft, file, transcripts };
 if (!Object.hasOwn(commands, command)) die(USAGE);
 console.log(JSON.stringify(commands[command](rest), null, 2));

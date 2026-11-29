@@ -24,6 +24,10 @@ const SECRETS = [
 const OPAQUE = /\b[A-Za-z0-9+/_-]{32,}\b/g;
 const looksOpaque = (word) => /[A-Za-z]/.test(word) && /\d/.test(word);
 
+// Whether text holds anything a secret pattern, or the long-opaque-string rule, would take out.
+const holdsSecret = (text) =>
+  SECRETS.some((pattern) => text.search(pattern) !== -1) || (text.match(OPAQUE) ?? []).some(looksOpaque);
+
 const SLASH_PAIRS = new Set(["and/or", "pass/fail", "yes/no", "read/write", "input/output", "true/false", "either/or"]);
 
 // A path word: an optional drive or ./ ~/ / prefix, then segments joined by slashes.
@@ -51,6 +55,8 @@ export function redact(input, { names = [], pluginRoot, cistackRepo }) {
   // Code: fenced blocks and inline spans, except a role or command name and a plugin path.
   text = text.replace(/```[\s\S]*?(?:```|$)/g, () => (removed.code++, "[code removed]"));
   text = text.replace(/`([^`\n]+)`/g, (span, inner) => {
+    // A word that is really a key is a secret, whatever it is wrapped in.
+    if (holdsSecret(inner)) return (removed.secrets++, "[secret removed]");
     const harmless = /^\/?[a-z][a-z0-9-]*(?::[a-z0-9-]+)?$/.test(inner) || own(inner);
     if (harmless && !mentions?.test(inner)) return keep(span);
     removed.code++;

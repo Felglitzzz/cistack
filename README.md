@@ -2,7 +2,7 @@
 
 cistack is a Claude Code plugin that gives any repository a small AI software team. You talk to a coordinator. It grills you on a request until you agree on the decisions, writes a spec issue and ticket sub-issues on a GitHub Project board, and hands each ticket to a coder working in its own git worktree. Every pull request passes a fresh reviewer (code, standards, security) and then QA, which runs it from a clean checkout. The coordinator merges once both pass. You follow along, and step in, from Discord.
 
-> **Status: 0.16.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask and a teacher who explains merged work work, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
+> **Status: 0.17.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask and a teacher who explains merged work work, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
 
 ## Install
 
@@ -50,6 +50,10 @@ Tell the coordinator what you want, in the terminal or the project channel. It o
 Ask the coordinator to build a ticket whose blockers have merged. It opens a ticket thread, gives a fresh coder its own worktree under `.worktrees/` (ignored from inside, so your `.gitignore` is untouched) with your setup files copied in, and moves the card to In progress. The coder works test-first, runs your agreed checks, and opens a pull request that closes the ticket; the card moves to In review. Onboarding's `docs/agents/` files must be on the base branch first.
 
 Ask for a whole spec and the coordinator dispatches every ready ticket, several coders at once, up to your coder limit (2 unless you chose another). A change to the limit applies from the next dispatch. Tickets that need the same shared resource, such as a database or a port, take turns; the rest run side by side. A ticket names its resources under `## Shared resources`, using the names in `docs/agents/environments.md`. Every agent runs on the model you chose for its role: by default Opus for the coordinator, reviewer and teacher, Sonnet for coders and QA, and Fable for the advisor.
+
+## Build everything
+
+Say "build everything", "build spec #26" or "build #27" and the coordinator records that as a build in `.cistack/status.json` (so a restart or wake-up carries on with it) and works through exactly what you named. After every merge it dispatches each ticket in the scope that is ready, several at once up to your coder limit (set it to 1 to run strictly one at a time). "Everything" includes tickets added to Todo later. It posts one line in the project channel when a ticket is dispatched or blocked, on top of the posts a pull request, review, QA and merge already make, and a summary when every ticket is merged. Tell it to stop the build and nothing more is dispatched for it.
 
 ## Talk to a role
 

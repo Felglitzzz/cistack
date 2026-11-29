@@ -559,3 +559,14 @@ test("an acceptance refuses a missing reason, a bare @name and the wrong argumen
   assert.match(c.stderr, /Never write @name/);
   assert.deepEqual(p.overrides(), {});
 });
+
+test("while a build runs, the recheck after a merge points to the build's tickets, and otherwise it doesn't", (t) => {
+  const quiet = project(t);
+  assert.doesNotMatch(quiet.ok(quiet.merge("merge", "--pr", "60", ...quiet.boardFlags)).recheck, /build/);
+
+  const building = project(t);
+  building.patchStatus((s) => (s.build = { scope: { everything: true }, startedAt: "2026-11-29T10:00:00.000Z" }));
+  const json = building.ok(building.merge("merge", "--pr", "60", ...building.boardFlags));
+  assert.match(json.recheck, /build\.mjs next --owner acme --project 7/);
+  assert.match(json.recheck, /cistack:build/);
+});

@@ -242,9 +242,14 @@ function unmergedWork(root, pr, worktree, tip) {
 
 // What the coordinator does next: tickets may have been waiting for this merge, for a coder's
 // place or for a shared resource, and nothing else brings them back to mind.
-function recheck(pr, freed) {
+function recheck(pr, freed, opts) {
   const free = freed ? ` ${freed.coder}'s place${freed.resources.length ? ` and ${freed.resources.map((r) => `\`${r}\``).join(", ")}` : ""} ${freed.resources.length ? "are" : "is"} free, and` : "";
-  return `Check the tickets that were waiting again:${free} the merge of #${pr.issue} may have unblocked tickets. Run dispatch.mjs check for each ticket in Todo that waited on the coder limit, a shared resource or this ticket, and dispatch those that pass.`;
+  const merged = `the merge of #${pr.issue} may have unblocked tickets`;
+  // A running build chains: its scope, not what happened to be waiting, says which tickets to check.
+  if (readCistack("status.json").build) {
+    return `A build is running, so work through it:${free} ${merged}. Follow the cistack:build skill: run \`build.mjs next --owner ${opts.owner} --project ${opts.project}\`, run dispatch.mjs check for each ticket in its \`todo\`, in order, and dispatch those that pass. When it says the build is complete, post its summary.`;
+  }
+  return `Check the tickets that were waiting again:${free} ${merged}. Run dispatch.mjs check for each ticket in Todo that waited on the coder limit, a shared resource or this ticket, and dispatch those that pass.`;
 }
 
 // The coordinator's offer of the teacher's walkthrough, made once per merge. Only a yes
@@ -293,7 +298,7 @@ function finish(pr, opts, root) {
     head: pr.head,
     ...done,
     freed,
-    recheck: recheck(pr, freed),
+    recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
     notice: `Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`,
   };

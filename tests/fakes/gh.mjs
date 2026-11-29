@@ -3,7 +3,7 @@
 // FAKE_GH_STATE; every call is appended to its `calls` list.
 // Covers only the commands cistack scripts use.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
 
 const statePath = process.env.FAKE_GH_STATE;
 const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -21,7 +21,15 @@ function save() {
 
 function out(value) {
   save();
-  process.stdout.write(JSON.stringify(value));
+  // Write it all before exiting: a pipe takes a long answer in pieces, and exit would cut it off.
+  const bytes = Buffer.from(JSON.stringify(value));
+  for (let done = 0; done < bytes.length; ) {
+    try {
+      done += writeSync(1, bytes, done);
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+    }
+  }
   process.exit(0);
 }
 
@@ -84,6 +92,25 @@ const issueUrl = (number) => `https://github.com/acme/widgets/issues/${number}`;
 
 if (group === "api" && command === "graphql") {
   const { query, variables } = JSON.parse(stdin);
+  // Several issues at once, each under an alias: i41: issue(number: 41) { ... }
+  const aliased = [...query.matchAll(/\bi(\d+): issue\(number: \d+\)/g)].map((m) => Number(m[1]));
+  if (aliased.length) {
+    const issues = Object.fromEntries(
+      aliased.map((number) => {
+        const issue = state.issues.find((i) => i.number === number);
+        const node = issue && {
+          number,
+          title: issue.title,
+          state: issue.state ?? "OPEN",
+          parent: issue.parent ? { number: issue.parent } : null,
+          subIssues: { totalCount: state.issues.filter((i) => i.parent === number).length },
+          closedByPullRequestsReferences: { nodes: (issue.closedBy ?? []).map(({ number, state, url, mergedAt }) => ({ number, state, url, mergedAt: mergedAt ?? null })) },
+        };
+        return [`i${number}`, node ?? null];
+      }),
+    );
+    out({ data: { repository: issues } });
+  }
   if (query.includes("subIssues(first")) {
     const spec = state.issues.find((i) => i.number === variables.number);
     out({
@@ -284,6 +311,19 @@ if (group === "issue" && command === "edit") {
   if (blockers.some((b) => issue.blockedBy.includes(b))) die("GraphQL: Dependency already exists");
   issue.blockedBy.push(...blockers);
   out({});
+}
+
+// The board's items as `gh project item-list --format json` shows them.
+if (group === "project" && command === "item-list") {
+  const project = state.projects.find((p) => p.number === Number(args[2]) && p.owner === flag("--owner"));
+  if (!project) die("GraphQL: Could not resolve to a ProjectV2");
+  const items = (project.items ?? []).map((item) => {
+    const number = Number(item.url.split("/").at(-1));
+    const issue = state.issues.find((i) => i.number === number);
+    return { id: item.id, status: item.status ?? undefined, title: issue?.title, content: { type: "Issue", number, repository: item.repository ?? state.repo, url: item.url, title: issue?.title } };
+  });
+  // Like gh, it gives the first --limit items and the count of all of them.
+  out({ items: items.slice(0, Number(flag("--limit") ?? 30)), totalCount: items.length });
 }
 
 if (group === "project" && command === "item-add") {

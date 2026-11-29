@@ -23,7 +23,7 @@ Post the `summary` in the spec's thread, with the `reply` tool (in the terminal 
 node "${CLAUDE_PLUGIN_ROOT}/scripts/signoff.mjs" close --spec <n>
 ```
 
-It closes the spec issue, with the summary as its comment, and refuses when anything is missing. Say in the spec thread that the spec is closed.
+It closes the spec issue, with the summary as its comment, and refuses when anything is missing. Say in the spec thread that the spec is closed, and with it put the `suggestRetro` it printed, once: the owner decides whether to run `cistack:retro`.
 
 ## 3. Something missing
 

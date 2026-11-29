@@ -131,3 +131,23 @@ test("signoff never writes a bare @name into the spec's comment", (t) => {
   p.ok(p.close());
   assert.ok(!/(^|[^\w])@alice/.test(p.specState().comments[0]), p.specState().comments[0]);
 });
+
+test("closing a spec suggests a retro, with how many lessons are waiting for one", (t) => {
+  const none = merged(t);
+  const first = none.ok(none.close());
+  assert.equal(first.closed, true);
+  assert.match(first.suggestRetro, /Want a retro\?/);
+  assert.match(first.suggestRetro, /no open lessons/);
+
+  const some = merged(t);
+  for (const n of [1, 2]) some.ok(some.runScript(join(scripts, "lessons.mjs"), ["add", "--kind", "correction", "--went-wrong", `Went wrong ${n}.`, "--instead", "Do better."]));
+  const second = some.ok(some.close());
+  assert.match(second.suggestRetro, /Want a retro\?/);
+  assert.match(second.suggestRetro, /2 open lessons/);
+});
+
+test("a spec that is not signed off suggests no retro", (t) => {
+  const p = merged(t, { qaPassed: false });
+  assert.equal(p.close().code, 4);
+  assert.equal(p.ok(p.check()).suggestRetro, undefined);
+});

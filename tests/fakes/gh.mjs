@@ -84,6 +84,25 @@ const issueUrl = (number) => `https://github.com/acme/widgets/issues/${number}`;
 
 if (group === "api" && command === "graphql") {
   const { query, variables } = JSON.parse(stdin);
+  // Several issues at once, each under an alias: i41: issue(number: 41) { ... }
+  const aliased = [...query.matchAll(/\bi(\d+): issue\(number: \d+\)/g)].map((m) => Number(m[1]));
+  if (aliased.length) {
+    const issues = Object.fromEntries(
+      aliased.map((number) => {
+        const issue = state.issues.find((i) => i.number === number);
+        const node = issue && {
+          number,
+          title: issue.title,
+          state: issue.state ?? "OPEN",
+          parent: issue.parent ? { number: issue.parent } : null,
+          subIssues: { totalCount: state.issues.filter((i) => i.parent === number).length },
+          closedByPullRequestsReferences: { nodes: (issue.closedBy ?? []).map(({ number, state, url }) => ({ number, state, url })) },
+        };
+        return [`i${number}`, node ?? null];
+      }),
+    );
+    out({ data: { repository: issues } });
+  }
   if (query.includes("subIssues(first")) {
     const spec = state.issues.find((i) => i.number === variables.number);
     out({
@@ -187,7 +206,11 @@ if (group === "pr" && command === "view") {
 // The pull requests in a state, as `gh pr list --json number` shows them.
 if (group === "pr" && command === "list") {
   const wanted = (flag("--state") ?? "open").toUpperCase();
-  out(state.prs.filter((p) => wanted === "ALL" || p.state === wanted).map(({ number }) => ({ number })));
+  out(
+    state.prs
+      .filter((p) => wanted === "ALL" || p.state === wanted)
+      .map((p) => ({ number: p.number, headRefName: p.headRefName, closingIssuesReferences: p.closes.map((number) => ({ number })) })),
+  );
 }
 
 if (group === "pr" && command === "comment") {
@@ -284,6 +307,18 @@ if (group === "issue" && command === "edit") {
   if (blockers.some((b) => issue.blockedBy.includes(b))) die("GraphQL: Dependency already exists");
   issue.blockedBy.push(...blockers);
   out({});
+}
+
+// The board's items as `gh project item-list --format json` shows them.
+if (group === "project" && command === "item-list") {
+  const project = state.projects.find((p) => p.number === Number(args[2]) && p.owner === flag("--owner"));
+  if (!project) die("GraphQL: Could not resolve to a ProjectV2");
+  const items = (project.items ?? []).map((item) => {
+    const number = Number(item.url.split("/").at(-1));
+    const issue = state.issues.find((i) => i.number === number);
+    return { id: item.id, status: item.status ?? undefined, title: issue?.title, content: { type: "Issue", number, url: item.url, title: issue?.title } };
+  });
+  out({ items, totalCount: items.length });
 }
 
 if (group === "project" && command === "item-add") {

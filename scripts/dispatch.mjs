@@ -6,7 +6,7 @@
 //     Can this ticket be dispatched? Changes nothing. Besides being ready, it must fit the
 //     coder limit (settings.mjs) and need no shared resource another coder has.
 //   node scripts/dispatch.mjs start --issue <n> --owner <owner> --project <number> [--thread <thread-id>] [--pr <n>]
-//     Creates the ticket's worktree and branch, copies the setup files in (none may set
+//     Creates the ticket's worktree (in .worktrees/) and branch, copies the setup files in (none may set
 //     a variable the agent environment withholds), moves the ticket to In progress,
 //     records the coder (and the shared resources its ticket needs) in .cistack/status.json
 //     and prints the coder's model and the brief to dispatch it with, which ends with the
@@ -21,7 +21,7 @@
 // 5 not now: the coder limit is reached or another ticket holds a shared resource.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
@@ -34,6 +34,7 @@ import { handOver } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { listedResources, neededResources, resolveResources } from "./lib/resources.mjs";
 import { modelFor, readSettings } from "./lib/settings.mjs";
+import { worktreesFolder } from "./lib/worktrees.mjs";
 
 const USAGE = "usage: dispatch.mjs check --issue <n> | start --issue <n> --owner <owner> --project <number> [--thread <id>] [--pr <n>] | opened --issue <n> --pr <n> --owner <owner> --project <number>";
 const RESUME = "Run the same command again to finish.";
@@ -132,17 +133,17 @@ const slug = (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0,
 const branchPrefix = (issue) => `ticket/${issue}-`;
 
 // One worktree and branch per ticket. A later dispatch picks up where the last one stopped,
-// and with `mustExist` there has to be something to pick up.
+// and with `mustExist` there has to be something to pick up. New worktrees go in
+// `.worktrees/` at the project root; one already registered under `.claude/worktrees/`
+// (made before they moved) is resumed where it is.
 function ticketWorktree(root, { number, title }, base, mustExist) {
-  const container = join(root, ".claude", "worktrees");
-  const worktree = join(container, `ticket-${number}`);
-  mkdirSync(container, { recursive: true });
-  const ignore = join(container, ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
-
   git(root, "worktree", "prune");
-  const registered = git(root, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${worktree}`);
-  if (registered) return { worktree, branch: git(worktree, "branch", "--show-current"), resumed: true };
+  const registeredPaths = git(root, "worktree", "list", "--porcelain").split("\n");
+  const earlier = join(root, ".claude", "worktrees", `ticket-${number}`);
+  if (registeredPaths.includes(`worktree ${earlier}`)) return { worktree: earlier, branch: git(earlier, "branch", "--show-current"), resumed: true };
+
+  const worktree = join(worktreesFolder(root), `ticket-${number}`);
+  if (registeredPaths.includes(`worktree ${worktree}`)) return { worktree, branch: git(worktree, "branch", "--show-current"), resumed: true };
   if (existsSync(worktree)) die(`${worktree} exists but is not a git worktree. Move it away and run this again.`);
 
   const [existing] = git(root, "for-each-ref", "--format=%(refname:short)", `refs/heads/${branchPrefix(number)}*`).split("\n");

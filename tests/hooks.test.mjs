@@ -267,6 +267,50 @@ test("QA writes only in its own worktree, and the coordinator is not held to one
   assert.equal(write(p, join(p.repo, "GLOSSARY.md"), { agent: null }).code, 0);
 });
 
+test("a reviewer writes only inside .cistack/review/, and a refusal is logged", (t) => {
+  const p = project(t);
+  const reviewDir = join(p.repo, ".cistack/review");
+  p.leaveWorktree("review-pr60-r1");
+  const reviewTree = join(p.repo, ".worktrees/review-pr60-r1");
+  mkdirSync(join(p.repo, ".cistack"), { recursive: true });
+  symlinkSync(p.repo, join(p.repo, ".cistack/link-out"));
+  for (const tool of ["Write", "Edit"]) {
+    // Allowed before the folder exists too: the script makes it, and the guard can't depend on that.
+    for (const path of [join(reviewDir, "acme-widgets-pr60-r1.json"), join(reviewDir, "a/../acme-widgets-pr60-r2.json")]) {
+      const r = write(p, path, { agent: "cistack:reviewer", cwd: reviewTree, tool });
+      assert.equal(r.code, 0, `${tool} ${path}: ${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+
+  mkdirSync(reviewDir, { recursive: true });
+  symlinkSync(p.repo, join(reviewDir, "link-out"));
+  const outside = [
+    join(p.repo, ".cistack/overrides.json"),
+    join(p.repo, ".cistack/status.json"),
+    join(reviewDir, "../overrides.json"),
+    join(reviewDir, "link-out/app.js"),
+    join(p.repo, ".cistack/link-out/app.js"),
+    join(p.repo, ".cistack/reviewer.json"),
+    join(p.repo, ".cistack/review-extra/x.json"),
+    join(p.repo, "app.js"),
+    join(reviewTree, "export.js"),
+    join(p.worktree, "export.js"),
+    "/tmp/cistack-escape.txt",
+  ];
+  for (const path of outside) {
+    for (const tool of ["Write", "Edit"]) {
+      const r = write(p, path, { agent: "cistack:reviewer", cwd: reviewTree, tool });
+      assert.equal(r.code, 2, `${tool} ${path}`);
+      assert.match(r.stderr, /\.cistack\/review/);
+    }
+  }
+  const logged = refusals(p);
+  assert.equal(logged.length, outside.length * 2);
+  assert.deepEqual([logged[0].hook, logged[0].tool, logged[0].agent, logged[0].detail], ["writes", "Write", "cistack:reviewer", join(p.repo, ".cistack/overrides.json")]);
+  assert.equal(existsSync(join(p.repo, ".cistack/overrides.json")), false);
+});
+
 test("the write guard refuses a coder with no recorded worktree rather than letting it write anywhere", (t) => {
   const p = project(t);
   p.patchStatus((s) => (s.agents = []));

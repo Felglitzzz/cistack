@@ -102,10 +102,12 @@ export function project(t, options = {}) {
     writeFileSync(statePath, JSON.stringify(s));
   };
 
-  // The system temp folder, which the scripts put verdict files in.
+  // The system temp folder, which the scripts put nothing of a review in any more.
   const temp = join(root, "temp");
   mkdirSync(temp);
-  const verdictDir = join(temp, "cistack-review");
+  // The reviewer's verdict files and worktrees, in the project.
+  const verdictDir = join(repo, ".cistack", "review");
+  const worktreeDir = join(repo, ".worktrees");
   const leave = (name) => {
     mkdirSync(verdictDir, { recursive: true });
     writeFileSync(join(verdictDir, name), "{}");
@@ -186,6 +188,12 @@ export function project(t, options = {}) {
     origin,
     leave,
     leftovers: () => (existsSync(verdictDir) ? readdirSync(verdictDir).sort() : []),
+    // A review worktree left by a reviewer that stopped before it posted.
+    leaveWorktree: (name) => {
+      put(repo, ".worktrees/.gitignore", "*\n");
+      git(repo, "worktree", "add", "-q", "--detach", join(worktreeDir, name), head);
+    },
+    reviewWorktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith(`worktree ${worktreeDir}/`)).map((l) => l.split("/").at(-1)).sort(),
     ghEnv: { CISTACK_GH: env.CISTACK_GH, FAKE_GH_STATE: statePath },
     worktree,
     branch,

@@ -152,10 +152,12 @@ function leaveVerdicts(p) {
   p.leave("acme-widgets-pr61-r1.json");
   p.leave("acme-widgets-pr6-r1.json");
   p.leave("acme-other-pr60-r1.json");
+  for (const name of ["review-pr60-r1", "review-pr60-r2", "review-pr61-r1", "review-pr6-r1", "review-pr600-r1"]) p.leaveWorktree(name);
 }
 const othersLeft = ["acme-other-pr60-r1.json", "acme-widgets-pr6-r1.json", "acme-widgets-pr61-r1.json"];
+const othersWorktrees = ["review-pr6-r1", "review-pr600-r1", "review-pr61-r1"];
 
-test("cleanup and merge delete the verdict files left for their pull request, and no other pull request's", (t) => {
+test("cleanup and merge delete the verdict files and review worktrees left for their pull request, and no other pull request's", (t) => {
   const byHand = project(t, { reviewed: false, qaPassed: false });
   byHand.patchState((s) => {
     s.prs[0].state = "MERGED";
@@ -164,11 +166,13 @@ test("cleanup and merge delete the verdict files left for their pull request, an
   leaveVerdicts(byHand);
   byHand.ok(byHand.merge("cleanup", "--pr", "60", ...byHand.boardFlags));
   assert.deepEqual(byHand.leftovers(), othersLeft);
+  assert.deepEqual(byHand.reviewWorktrees(), othersWorktrees);
 
   const p = project(t);
   leaveVerdicts(p);
   p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
   assert.deepEqual(p.leftovers(), othersLeft);
+  assert.deepEqual(p.reviewWorktrees(), othersWorktrees);
 });
 
 test("cleanup of a pull request that isn't merged leaves its verdict files alone", (t) => {
@@ -176,6 +180,7 @@ test("cleanup of a pull request that isn't merged leaves its verdict files alone
   leaveVerdicts(p);
   assert.equal(p.merge("cleanup", "--pr", "60", ...p.boardFlags).code, 4);
   assert.equal(p.leftovers().length, 5);
+  assert.equal(p.reviewWorktrees().length, 5);
 });
 
 test("cleanup never touches the work of a pull request that isn't merged", (t) => {

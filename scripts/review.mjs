@@ -4,8 +4,9 @@
 // The rounds live on the pull request, as labeled comments that also carry their data.
 // Verdicts and answers come in a file the agent writes: Claude Code refuses or asks about
 // a shell command with JSON in it. The file is removed once its comment is posted.
-// The reviewer's verdict file is in the system temp folder (scripts/lib/verdict-files.mjs):
-// auto mode gives no verdict on a Write inside the reviewer's isolated worktree.
+// The reviewer's verdict file is in `.cistack/review/` (scripts/lib/verdict-files.mjs), the
+// one place the write guard lets it write, and its worktree is `.worktrees/review-pr<n>-r<round>`,
+// made here for each round (scripts/lib/worktrees.mjs).
 // The loop stops when a verdict has a full score on the head. Rounds 1-2 are the
 // coder's to answer and 3-4 the coordinator's. A round 4 without a full score goes to
 // the owner, and no 5th review starts until they answer.
@@ -13,21 +14,24 @@
 // Usage:
 //   node scripts/review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok]
 //     For the coordinator: what the pull request needs now (review, answer, passed or
-//     escalate), the brief and model for a fresh reviewer or the message for the coder, and
+//     escalate), the brief and model for a fresh reviewer (its worktree is made for the round)
+//     or the message for the coder, and
 //     `offerAdvisor` when the coordinator takes over at round 3. A push after a pass moves
 //     the ticket back to In review.
 //     --owner-ok: the owner allowed going on past round 4.
 //   node scripts/review.mjs post --pr <n> --file <verdict.json>
-//     For the reviewer, with the file its brief names. Posting deletes that file and any other
-//     verdict file left in the temp folder for this pull request. The JSON: {"head": "<sha judged>", "checklist": {"<item>": "pass"|"fail", ...},
+//     For the reviewer, with the file its brief names. Posting deletes that file, any other
+//     verdict file left in `.cistack/review/` for this pull request, and that round's review
+//     worktree. The JSON: {"head": "<sha judged>", "checklist": {"<item>": "pass"|"fail", ...},
 //     "findings": [{"item", "where", "problem"}], "securityReview": "built-in"|"fallback: <why>",
 //     "rulings": [{"finding", "ruling": "upheld"|"dismissed", "reason"}] (one per dispute)}
 //   node scripts/review.mjs answer --pr <n> --file <answers.json>
 //     For the coder, once any fixes are pushed: {"answers": [{"finding": "R1-1",
 //     "mark": "fix"|"dispute"|"duplicate", "reason" (dispute), "of" (duplicate), "note"}]}
 //   node scripts/review.mjs sweep
-//     For the coordinator at wake-up: deletes the verdict files in the temp folder for this
-//     repo's pull requests that are no longer open, merged or closed. An open one's stays.
+//     For the coordinator at wake-up: deletes the verdict files in `.cistack/review/` and the
+//     review worktrees of this repo's pull requests that are no longer open, merged or
+//     closed. An open one's stay.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed,
 // 3 token lacks the project scope, 4 refused.
@@ -38,9 +42,10 @@ import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
 import { die, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
-import { readCistack, writeCistack } from "./lib/project.mjs";
+import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
-import { removeVerdictFiles, removeVerdictFilesExcept, verdictPath } from "./lib/verdict-files.mjs";
+import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
+import { createReviewWorktree } from "./lib/worktrees.mjs";
 import { CHECKLIST, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | sweep";
@@ -192,6 +197,7 @@ function post(opts) {
   const url = comment(pr, verdictComment(verdict));
   unlinkSync(opts.file);
   removeVerdictFiles(pr);
+  removeReviewWorktreesOf(pr, verdict.round);
   forgetReviewer(pr.issue);
   return { pr: pr.number, round: verdict.round, head: verdict.head, score: score(verdict), findings: verdict.findings, url };
 }
@@ -240,7 +246,7 @@ function answerMessage(pr, verdict) {
   ].join("\n");
 }
 
-function reviewerBrief(pr, round, { disputes, settled }) {
+function reviewerBrief(pr, round, worktree, { disputes, settled }) {
   const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
   const verdictFile = verdictPath(pr, round);
@@ -250,7 +256,7 @@ function reviewerBrief(pr, round, { disputes, settled }) {
     `- Pull request: ${pr.url}, head \`${pr.head}\`, base \`${pr.base}\`.`,
     `- Ticket: \`gh issue view ${pr.issue} --json number,title,body,comments\`. Read it yourself.`,
     ...(spec ? [`- Spec: \`gh issue view ${spec} --json title,body\`.`] : []),
-    `- Check out the head in your own worktree: \`git fetch origin ${pr.base} pull/${pr.number}/head\`, then \`git checkout --detach ${pr.head}\`.`,
+    `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
     `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`node "${reviewScript}" post --pr ${pr.number} --file "${verdictFile}"\`.`,
   ];
   if (disputes.length) {
@@ -296,18 +302,21 @@ function next(opts) {
   const handler = capped ? "owner" : handlerOf(round);
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
-  if (action === "review") Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, state) });
+  if (action === "review") {
+    const worktree = createReviewWorktree(projectRoot(), pr, round);
+    Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, worktree, state) });
+  }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
   if (action === "review" && round === 3) result.offerAdvisor = true;
   if (action === "answer") result.message = answerMessage(pr, latest);
   return result;
 }
 
-// The files of pull requests that are merged or closed are of no use to anyone.
+// The files and worktrees of pull requests that are merged or closed are of no use to anyone.
 function sweep() {
   const { nameWithOwner } = ghJson(["repo", "view", "--json", "nameWithOwner"]);
   const open = ghJson(["pr", "list", "--state", "open", "--limit", "1000", "--json", "number"]).map((p) => p.number);
-  return { removed: removeVerdictFilesExcept(nameWithOwner.replace("/", "-"), open) };
+  return { removed: removeLeftoversExcept(nameWithOwner.replace("/", "-"), open) };
 }
 
 const opts = parseArgs(process.argv.slice(2));

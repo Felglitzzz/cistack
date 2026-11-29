@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0
+
+- Coder and reviewer worktrees move to `.worktrees/` at the project root, so Claude Code no longer treats an agent's work as edits to its own `.claude/` configuration. `dispatch.mjs start` creates `.worktrees/ticket-<n>` and writes `.worktrees/.gitignore` (`*`) when it is missing, so the project's own `.gitignore` is never touched. A ticket whose worktree is already registered under `.claude/worktrees/` is resumed there, and nothing is migrated (#64).
+- cistack creates the reviewer's worktree itself: `review.mjs next` makes `.worktrees/review-pr<n>-r<round>` for each round, detached at the head with the base fetched, and the brief names it. The reviewer agent no longer declares `isolation: worktree`, and `cistack:code-review` works from the named worktree with `git -C`. `review.mjs post` removes that round's worktree, `merge.mjs merge` and `cleanup` remove any left for the pull request, and `review.mjs sweep` removes those of merged and closed pull requests (#64).
+- The verdict file moves from the system temp folder to `<project root>/.cistack/review/<owner>-<repo>-pr<n>-r<round>.json`. Nothing of a review is written to the temp folder any more. QA's worktree stays in the temp folder (#64).
+- The write guard covers the reviewer: its Write or Edit is allowed only inside `.cistack/review/`, and anywhere else, `.cistack/overrides.json` included, is refused and logged (#64).
+- `publish.mjs --plan <folder>/plan.json` takes a plan drafted outside `.cistack/plans/`: it copies the plan and its spec body into `.cistack/plans/<folder name>/` before creating anything, records the issue numbers there, and resumes from the copy when run again. A folder name taken by a different plan is refused. The `cistack:to-tickets` skill says the coordinator may draft elsewhere when its Write into `.cistack/plans/` is refused (#64).
+- `docs/limitations.md` records that a coder's Edit under `.claude/worktrees/` got no verdict from auto mode on 2026-11-29, and that the probe of the new locations has not been run yet (#64).
+
 ## 0.14.0
 
 - After each compaction of the coordinator's context, a `SessionStart` hook (`hooks/after-compaction.mjs`, registered for the `compact` source only) adds instructions to reconcile with GitHub and `.cistack/status.json`, as wake-up does. A startup, resume or `/clear` adds nothing, nor does a project that isn't onboarded or a session started as another role (#51).

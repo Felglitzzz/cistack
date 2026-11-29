@@ -11,8 +11,20 @@ const script = resolve(here, "../scripts/review.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
-const HEAD = "a".repeat(40);
-const PUSHED = "b".repeat(40);
+// The pull request's head and a later push are real commits, so a reviewer's worktree can be detached at them.
+// Their dates are fixed, so every project's repository has the same ids.
+const DATED = { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8", env: DATED, stdio: ["ignore", "pipe", "pipe"] }).trim();
+const commits = (repo) => ["base", "head", "pushed"].map((message) => (git(repo, "commit", "-q", "--allow-empty", "-m", message), git(repo, "rev-parse", "HEAD")));
+const [BASE, HEAD, PUSHED] = (() => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cistack-review-ids-")));
+  try {
+    git(scratch, "init", "-q", "-b", "main");
+    return commits(scratch);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+})();
 
 const issues = [
   { number: 39, title: "Spec: exports", parent: null, blockedBy: [] },
@@ -26,18 +38,26 @@ const boardFlags = ["--owner", "acme", "--project", "7"];
 
 // A target project with a coder's pull request open, and a fake gh.
 function project(t, { pr = {}, status = { threads: { 41: "999" } }, discord = true } = {}) {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "cistack-review-")));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-review-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A real origin and checkout: the head is a commit the checkout has and the origin serves as the pull request's head.
+  const origin = join(root, "origin.git");
+  const repo = join(root, "repo");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  git(root, "clone", "-q", origin, repo);
+  const [base, head, pushed] = commits(repo);
+  assert.deepEqual([base, head, pushed], [BASE, HEAD, PUSHED]);
+  git(repo, "push", "-q", "origin", `${BASE}:refs/heads/main`, `${HEAD}:refs/pull/60/head`);
   mkdirSync(join(repo, ".cistack"));
   if (status) writeFileSync(join(repo, ".cistack/status.json"), JSON.stringify(status));
   if (discord) writeFileSync(join(repo, ".cistack/discord.json"), JSON.stringify({ channelId: "1", webhooks: { reviewer: "https://example.invalid/hook" } }));
   const statePath = join(repo, "gh.json");
   writeFileSync(statePath, JSON.stringify({ calls: [], repo: "acme/widgets", projects: [board()], issues, prs: [pullRequest(pr)] }));
-  // The system temp folder, which cistack puts verdict files in. A space in its name must not break the brief's commands.
+  // The system temp folder, which nothing of cistack's review goes in any more.
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "cistack review temp-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const verdictDir = join(temp, "cistack-review");
+  const verdictDir = join(repo, ".cistack", "review");
+  const worktreeDir = join(repo, ".worktrees");
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
 
   function run(args) {
@@ -76,9 +96,15 @@ function project(t, { pr = {}, status = { threads: { 41: "999" } }, discord = tr
 
   return {
     repo,
+    temp,
     verdictDir,
+    worktreeDir,
     leave,
     leftovers,
+    // The review worktrees git knows of, by folder name.
+    reviewWorktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith(`worktree ${worktreeDir}/`)).map((l) => l.split("/").at(-1)).sort(),
+    // A review worktree as `next` makes one for a round, left by a reviewer that stopped.
+    leaveWorktree: (name, at = HEAD) => git(repo, "worktree", "add", "-q", "--detach", join(worktreeDir, name), at),
     run,
     next: (...extra) => ok(run(["next", "--pr", "60", ...boardFlags, ...extra])),
     column: () => state().projects[0].items?.find((i) => i.url.endsWith("/41"))?.status ?? null,
@@ -119,13 +145,21 @@ test("a pull request with no review yet gets round 1, with a brief for a fresh r
   assert.match(json.brief, /pull request #60, round 1/);
   assert.match(json.brief, /gh issue view 41 /);
   assert.match(json.brief, /gh issue view 39 /);
-  assert.match(json.brief, /git fetch origin main pull\/60\/head/);
-  assert.ok(json.brief.includes(`git checkout --detach ${HEAD}`));
+  const worktree = join(p.worktreeDir, "review-pr60-r1");
+  assert.ok(json.brief.includes(`Your worktree: \`${worktree}\``), json.brief);
+  assert.ok(json.brief.includes(`git -C "${worktree}" diff origin/main...HEAD`), json.brief);
+  assert.ok(!json.brief.includes("git checkout"), "the worktree is already at the head");
+  assert.equal(git(worktree, "rev-parse", "HEAD"), HEAD, "detached at the head");
+  assert.equal(git(worktree, "branch", "--show-current"), "", "detached, on no branch");
+  assert.equal(git(worktree, "rev-parse", "origin/main"), BASE, "the base is fetched for the diff");
   const verdictFile = join(p.verdictDir, "acme-widgets-pr60-r1.json");
   assert.ok(json.brief.includes(`node "${script}" post --pr 60 --file "${verdictFile}"`));
   assert.ok(json.brief.includes(`write the JSON to \`${verdictFile}\` with the Write tool`));
   assert.ok(!json.brief.includes("cistack-verdict.json"), "the verdict file is no longer in the reviewer's worktree");
   assert.ok(existsSync(p.verdictDir), "the folder is there for the Write tool");
+  assert.deepEqual(readdirSync(p.temp), [], "nothing is written to the system temp folder");
+  assert.equal(readFileSync(join(p.worktreeDir, ".gitignore"), "utf8"), "*\n");
+  assert.equal(git(p.repo, "status", "--porcelain", "--untracked-files=all", "--", ".", ":!gh.json", ":!input.json"), "", "nothing of it shows in the main checkout");
   assert.ok(json.brief.includes(`node "${discordScript}" say --as reviewer --thread 999`));
   assert.ok(!json.brief.includes("https://example.invalid/hook"), "the webhook URL stays out of prompts");
   assert.deepEqual(p.status().reviewRounds, { 60: 1 });
@@ -139,7 +173,7 @@ test("post puts a labeled verdict on the pull request, naming every failing item
   assert.deepEqual(json.findings.map((f) => f.id), ["R1-1", "R1-2"]);
 
   const [comment] = p.comments();
-  assert.match(comment.body, /cistack `reviewer`.*review round 1.*3\/5: ticket criteria, security.*`aaaaaaa`/);
+  assert.match(comment.body, new RegExp(`cistack \`reviewer\`.*review round 1.*3\/5: ticket criteria, security.*\`${HEAD.slice(0, 7)}\``));
   assert.match(comment.body, /R1-1.*\(security\).*`export\.js:12`.*a name with a quote changes the query/);
   assert.match(comment.body, /R1-2.*\(ticket criteria\)/);
   assert.match(comment.body, /Security review: built-in/);
@@ -184,7 +218,7 @@ for (const [name, bad, reason] of [
   ["doesn't say how the security review ran", { ...verdict(), securityReview: undefined }, /securityReview/],
   ["mentions someone with @", verdict([finding("risk", "ask @qa to run it")]), /backticks/],
   ["mentions someone behind backticks that don't close", verdict([finding("risk", "ask ``@qa` to run it")]), /backticks/],
-  ["judged another commit", verdict([], { head: PUSHED }), /head is now aaaaaaa/],
+  ["judged another commit", verdict([], { head: PUSHED }), new RegExp(`head is now ${HEAD.slice(0, 7)}`)],
 ]) {
   test(`post refuses a verdict that ${name}`, (t) => {
     const p = project(t);
@@ -518,10 +552,62 @@ test("a posted verdict ends the reviewer's run, so the owner's later messages wa
   assert.deepEqual(p.status().agents, others);
 });
 
-test("each round's brief names its own verdict file, in the temp folder for this pull request", (t) => {
+test("each round's brief names its own verdict file and worktree, for this pull request", (t) => {
   const p = answered(t);
   const { brief } = p.next();
   assert.ok(brief.includes(`--file "${join(p.verdictDir, "acme-widgets-pr60-r2.json")}"`), brief);
+  assert.ok(brief.includes(`Your worktree: \`${join(p.worktreeDir, "review-pr60-r2")}\``), brief);
+  assert.equal(git(join(p.worktreeDir, "review-pr60-r2"), "rev-parse", "HEAD"), PUSHED);
+});
+
+test("next run again for the same round and head leaves its review worktree alone, since a reviewer may be working in it", (t) => {
+  const p = project(t);
+  p.next();
+  const worktree = join(p.worktreeDir, "review-pr60-r1");
+  writeFileSync(join(worktree, "notes.txt"), "the reviewer's scratch file\n");
+  const again = p.next();
+  assert.equal(readFileSync(join(worktree, "notes.txt"), "utf8"), "the reviewer's scratch file\n");
+  assert.equal(git(worktree, "rev-parse", "HEAD"), HEAD);
+  assert.ok(again.brief.includes(`Your worktree: \`${worktree}\``));
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr60-r1"]);
+});
+
+test("next makes the round's worktree again at the new head when the pull request was pushed to", (t) => {
+  const p = project(t);
+  p.next();
+  const worktree = join(p.worktreeDir, "review-pr60-r1");
+  writeFileSync(join(worktree, "notes.txt"), "stale\n");
+  p.push(PUSHED);
+  p.next();
+  assert.equal(git(worktree, "rev-parse", "HEAD"), PUSHED);
+  assert.equal(existsSync(join(worktree, "notes.txt")), false);
+});
+
+test("next makes a worktree for a round whose folder was left unregistered, instead of failing", (t) => {
+  const p = project(t);
+  mkdirSync(join(p.worktreeDir, "review-pr60-r1"), { recursive: true });
+  writeFileSync(join(p.worktreeDir, "review-pr60-r1", "junk.txt"), "x\n");
+  p.next();
+  assert.equal(git(join(p.worktreeDir, "review-pr60-r1"), "rev-parse", "HEAD"), HEAD);
+});
+
+test("post removes that round's review worktree, and another pull request's is left", (t) => {
+  const p = project(t);
+  p.next();
+  p.leaveWorktree("review-pr61-r1");
+  p.leaveWorktree("review-pr6-r1");
+  p.leaveWorktree("review-pr600-r1");
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr6-r1", "review-pr60-r1", "review-pr600-r1", "review-pr61-r1"]);
+  p.ok(p.post(two()));
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr6-r1", "review-pr600-r1", "review-pr61-r1"]);
+  assert.equal(existsSync(join(p.worktreeDir, "review-pr60-r1")), false);
+});
+
+test("post keeps the review worktree when the verdict is refused", (t) => {
+  const p = project(t);
+  p.next();
+  assert.equal(p.post({ ...verdict(), securityReview: "skipped" }).code, 4);
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr60-r1"]);
 });
 
 test("post leaves no verdict file for its pull request, including one from an earlier round, and no other pull request's file is touched", (t) => {
@@ -546,7 +632,7 @@ test("a refused verdict leaves the files where they are, to be fixed", (t) => {
   assert.deepEqual(p.leftovers(), ["acme-widgets-pr60-r0.json", "acme-widgets-pr60-r1.json"]);
 });
 
-test("sweep deletes the verdict files of pull requests that are merged or closed, and keeps an open one's", (t) => {
+test("sweep deletes the verdict files and review worktrees of pull requests that are merged or closed, and keeps an open one's", (t) => {
   const p = project(t);
   const statePath = join(p.repo, "gh.json");
   const s = JSON.parse(readFileSync(statePath, "utf8"));
@@ -559,13 +645,17 @@ test("sweep deletes the verdict files of pull requests that are merged or closed
   p.leave("acme-widgets-pr63-r3.json");
   p.leave("acme-other-pr61-r1.json");
   p.leave("notes.txt");
+  for (const name of ["review-pr60-r1", "review-pr61-r1", "review-pr61-r2", "review-pr62-r1", "review-pr63-r3"]) p.leaveWorktree(name);
+  p.leaveWorktree("scratch");
 
   const json = p.ok(p.run(["sweep"]));
   assert.deepEqual(p.leftovers(), ["acme-other-pr61-r1.json", "acme-widgets-pr60-r1.json", "acme-widgets-pr63-r3.json", "notes.txt"]);
-  assert.deepEqual(json.removed.map((f) => f.split("/").at(-1)), ["acme-widgets-pr61-r1.json", "acme-widgets-pr61-r2.json", "acme-widgets-pr62-r1.json"]);
+  assert.deepEqual(json.removed.filter((f) => f.endsWith(".json")).map((f) => f.split("/").at(-1)), ["acme-widgets-pr61-r1.json", "acme-widgets-pr61-r2.json", "acme-widgets-pr62-r1.json"]);
+  assert.deepEqual(p.reviewWorktrees(), ["review-pr60-r1", "review-pr63-r3", "scratch"]);
+  assert.deepEqual(json.removed.filter((f) => !f.endsWith(".json")).map((f) => f.split("/").at(-1)).sort(), ["review-pr61-r1", "review-pr61-r2", "review-pr62-r1"]);
 });
 
-test("sweep with no temp folder yet removes nothing", (t) => {
+test("sweep with no review folder or worktrees yet removes nothing", (t) => {
   const p = project(t);
   assert.deepEqual(p.ok(p.run(["sweep"])).removed, []);
 });

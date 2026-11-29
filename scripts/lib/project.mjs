@@ -33,6 +33,15 @@ export function writeCistack(file, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 }
 
+// A folder inside .cistack, made when missing. .cistack ignores itself from inside.
+export function cistackFolder(name) {
+  const path = cistackPath(name);
+  mkdirSync(path, { recursive: true });
+  const ignore = join(dirname(path), ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+  return path;
+}
+
 // Adds a line to a .cistack file, which ignores itself like the JSON files do.
 export function appendCistack(file, line) {
   const path = cistackPath(file);

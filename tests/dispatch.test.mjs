@@ -136,13 +136,34 @@ test("start creates a worktree on a ticket branch from the up-to-date base, reco
   assert.equal(code, 0, stderr);
   assert.equal(json.name, "coder-1");
   assert.equal(json.branch, "ticket/41-export-button-csv-more");
-  assert.equal(json.worktree, join(p.repo, ".claude/worktrees/ticket-41"));
+  assert.equal(json.worktree, join(p.repo, ".worktrees/ticket-41"));
+  assert.equal(readFileSync(join(p.repo, ".worktrees/.gitignore"), "utf8"), "*\n");
+  assert.equal(readFileSync(join(p.repo, ".gitignore"), "utf8"), ".cistack/\n.env.local\nlocal/\n", "the project's own .gitignore is not touched");
+  assert.equal(existsSync(join(p.repo, ".claude/worktrees")), false, "nothing is created under .claude/worktrees");
   assert.equal(git(json.worktree, "branch", "--show-current").trim(), json.branch);
   assert.equal(readFileSync(join(json.worktree, "new.txt"), "utf8"), "new\n");
   assert.equal(p.column(41), "In progress");
   assert.deepEqual(p.status().agents, [{ name: "coder-1", role: "coder", issue: 41, worktree: json.worktree, branch: json.branch }]);
   assert.deepEqual(p.status().threads, { 41: "999" });
   assert.equal(git(p.repo, "status", "--porcelain", "--untracked-files=all"), "", "the worktree stays out of the main checkout's changes");
+});
+
+test("start resumes a ticket whose worktree is registered under .claude/worktrees, and creates nothing in .worktrees", (t) => {
+  const p = project(t);
+  const old = join(p.repo, ".claude/worktrees/ticket-41");
+  git(p.repo, "worktree", "add", "--no-track", "-b", "ticket/41-export-button", old, "origin/main");
+  put(old, "work.txt", "half done\n");
+  git(old, "add", "-A");
+  git(old, "commit", "-q", "-m", "wip");
+
+  const { code, stderr, json } = p.start(41);
+  assert.equal(code, 0, stderr);
+  assert.equal(json.worktree, old);
+  assert.equal(json.branch, "ticket/41-export-button");
+  assert.equal(readFileSync(join(json.worktree, "work.txt"), "utf8"), "half done\n");
+  assert.equal(existsSync(join(p.repo, ".worktrees")), false);
+  assert.match(json.brief, /An earlier dispatch worked on this branch/);
+  assert.equal(worktrees(p.repo), 2);
 });
 
 test("start numbers coders by dispatch and keeps the rest of the status", (t) => {

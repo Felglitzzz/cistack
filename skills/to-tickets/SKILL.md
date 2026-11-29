@@ -11,7 +11,7 @@ Use the glossary's words and respect the ADRs. Nothing you publish may contain s
 
 ## 1. Draft the spec
 
-Write it to `.cistack/plans/<topic-slug>/spec.md`:
+Write it to `.cistack/plans/<topic-slug>/spec.md`. If auto mode refuses that Write, draft the plan in another folder you may write to, named `<topic-slug>` (the script takes the slug from the plan's folder name), and keep the spec body and `plan.json` together there:
 
 ```markdown
 ## Problem Statement
@@ -79,7 +79,7 @@ Take the board's owner and number from `docs/agents/issue-tracker.md`, and run:
 node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.mjs" --plan .cistack/plans/<topic-slug>/plan.json --owner <owner> --project <number> --thread <thread-id>
 ```
 
-Leave out `--thread` when there is no spec thread. The script creates the spec issue, then each ticket as its sub-issue with blocked-by links, puts them on the board in Todo, and records the thread against the spec issue in `.cistack/status.json`. Don't create these issues by hand.
+Leave out `--thread` when there is no spec thread. Given a plan drafted outside `.cistack/plans/`, the script first copies the plan and its spec body into `.cistack/plans/<topic-slug>/` and publishes from that copy, recording the issue numbers there: run it again with the same `--plan` after a failure and it resumes from the copy. It refuses a draft whose folder name is already taken in `.cistack/plans/` by a different plan. The script creates the spec issue, then each ticket as its sub-issue with blocked-by links, puts them on the board in Todo, and records the thread against the spec issue in `.cistack/status.json`. Don't create these issues by hand.
 
 If it fails, fix the cause and run the same command again: it keeps what it already created. Exit code 3 means the owner has to run `! gh auth refresh -s project`.
 

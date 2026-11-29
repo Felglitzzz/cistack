@@ -1,5 +1,5 @@
 {
-  "description": "cistack's guards: no merge without both passes on the head, no push to the base branch, no writes outside a coder's or QA's worktree. And after a compaction, the coordinator reconciles with GitHub.",
+  "description": "cistack's guards: no merge without both passes on the head, no push to the base branch, no writes outside a coder's or QA's worktree or a reviewer's `.cistack/review/` folder. And after a compaction, the coordinator reconciles with GitHub.",
   "hooks": {
     "SessionStart": [
       {

@@ -20,23 +20,29 @@ A coder runs under your session's permission mode, and so does the reviewer (`gi
 
 ## The built-in security review reads the working directory
 
-A subagent can call Claude Code's built-in `security-review` skill (checked on 2.1.332). It reviews `origin/HEAD...` where the agent is working, and it can't be pointed at a pull request. Called from the main checkout it is shown an empty diff, which reads like a clean result. So the reviewer runs in a worktree of its own, checks out the pull request's head there, and compares the files the review lists with the pull request's. When they differ, as when the pull request's base isn't the default branch, it applies the same method to the right diff itself and the verdict says `fallback`.
+A subagent can call Claude Code's built-in `security-review` skill (checked on 2.1.332). It reviews `origin/HEAD...` where the agent is working, and it can't be pointed at a pull request. Called from the main checkout it is shown an empty diff, which reads like a clean result. The reviewer's worktree (made by `scripts/review.mjs next`, detached at the pull request's head) is no longer the directory the agent starts in, since cistack no longer relies on Claude Code's `isolation: worktree` for it, so the review will often be shown the main checkout. The reviewer therefore compares the files the review lists with the pull request's. When they differ, as they will then, or when the pull request's base isn't the default branch, it applies the same method to the right diff itself and the verdict says `fallback`.
 
 ## The reviewer only reads by instruction
 
-The reviewer has no editing tool, but it has a shell, and the Write tool for its verdict file. Nothing stops either from changing files in its worktree: the write guard (below) holds coders and QA to their worktrees, not the reviewer.
+The reviewer has no editing tool, but it has a shell, and the Write tool for its verdict file. The write guard (below) holds its Write and Edit to `.cistack/review/`, but nothing stops a shell command from changing files in its worktree or elsewhere.
 
 ## Verdicts and answers go through a file
 
 Claude Code refuses a shell command holding JSON from an agent that works in its own worktree ("too complex to verify"), and asks you about it in other sessions (checked on 2.1.332). So the reviewer and the coder write their JSON to a file and give `scripts/review.mjs` its path. The script removes the file after posting.
 
-The reviewer's file is in the system temp folder, not its worktree. On 2026-11-28 a probe in an isolated reviewer worktree, in auto mode, found:
+The reviewer's file is in `.cistack/review/` in the project, outside any worktree, and the write guard lets the reviewer write there and nowhere else. It was in the system temp folder from 0.11.1 to 0.13.0, because of a probe on 2026-11-28 in an isolated reviewer worktree under `.claude/worktrees/`, in auto mode:
 
-- a Write of the verdict inside the worktree gets no verdict from auto mode's safety check, which counts as a hard failure (it happened three times on one pull request, and an allow rule in the owner's settings didn't change it);
-- a Write to the system temp folder works;
-- a heredoc, to a file or piped into a command, is refused as too complex to verify.
+- a Write of the verdict inside the worktree got no verdict from auto mode's safety check, which counts as a hard failure (it happened three times on one pull request, and an allow rule in the owner's settings didn't change it);
+- a Write to the system temp folder worked;
+- a heredoc, to a file or piped into a command, was refused as too complex to verify.
 
-So the review brief names `<temp>/cistack-review/<owner>-<repo>-pr<n>-r<round>.json`, and nobody should move the file back into the worktree or onto the shell. A reviewer that stops before posting leaves its file behind. It is deleted when the next verdict for that pull request is posted, when the pull request is cleaned up after merging, and at the next wake-up once the pull request is merged or closed (`scripts/review.mjs sweep`). The coder's answers file, QA's report and the signoff evidence stay as they were: the coder isn't isolated, and QA works in a worktree in the temp folder.
+On 2026-11-29, while building the move, a coder's Edit of a file in its worktree under `.claude/worktrees/` got the same "no verdict" failure, so the problem is that folder and not only the reviewer's worktree. Coder and reviewer worktrees are now under `.worktrees/`, and the verdict file is in `.cistack/review/`. **Whether auto mode lets a coder's Write and Edit in a `.worktrees/` worktree and a reviewer's verdict Write to `.cistack/review/` through without a prompt has not been probed yet.** It takes a live auto-mode session, which the coder that built the move could not run. The first coder and reviewer dispatched after this change should do it, and the result goes here, dated, whichever way it falls. Until then nobody should move the verdict file back to the temp folder, into a worktree, or onto the shell.
+
+A reviewer that stops before posting leaves its file and its worktree behind. They are deleted when the next verdict for that pull request is posted (every verdict file for it, and that round's worktree), when the pull request is cleaned up after merging, and at the next wake-up once the pull request is merged or closed (`scripts/review.mjs sweep`). The coder's answers file, QA's report and the signoff evidence stay as they were: the coder isn't isolated, and QA works in a worktree in the temp folder.
+
+## Worktrees from before `.worktrees/`
+
+A ticket whose worktree is registered under `.claude/worktrees/` keeps it: dispatching it again resumes it there, and cleanup after its merge removes it. Nothing is moved. Those worktrees still meet the auto-mode behavior above until they merge.
 
 ## QA's worktree is outside your project
 
@@ -44,10 +50,10 @@ Inside it, Node and other tools would search upwards and find your checkout's in
 
 ## The guard hooks catch what they can read
 
-Three hooks refuse, and log to `.cistack/refusals.log`: a merge without both passes on the head, a push to the base branch, and a coder's or QA's file write outside its worktree. They run only in an onboarded project (one with `docs/agents/issue-tracker.md`), and they fail closed: a call they can't check is refused.
+Three hooks refuse, and log to `.cistack/refusals.log`: a merge without both passes on the head, a push to the base branch, and a coder's, QA's or reviewer's file write outside its place (a worktree, or `.cistack/review/` for the reviewer). They run only in an onboarded project (one with `docs/agents/issue-tracker.md`), and they fail closed: a call they can't check is refused.
 
 - They read a shell command line, not run it. `gh pr merge` and `git push` are seen through `cd`, `-C`, `&&`, pipes, `sh -c`, `eval` and a leading `VAR=value` or `sudo`. A merge or push assembled where they can't look (a variable, an alias, a script file) is not seen. The merge guard also refuses the API calls that merge a pull request, and the GraphQL merge mutations, since those can't be tied to a pull request.
-- The write guard covers Claude Code's file tools (Write, Edit, MultiEdit, NotebookEdit), not a shell command that redirects output into a file. It learns who is acting from the hook's `agent_type`, which says `cistack:coder` or `cistack:qa` but not which of several coders, so with several coders running it allows any worktree recorded for the role: a coder is kept out of another coder's worktree by its instructions, not by the hook.
+- The write guard covers Claude Code's file tools (Write, Edit, MultiEdit, NotebookEdit), not a shell command that redirects output into a file. It learns who is acting from the hook's `agent_type`, which says `cistack:coder`, `cistack:qa` or `cistack:reviewer` but not which of several coders, so with several coders running it allows any worktree recorded for the role: a coder is kept out of another coder's worktree by its instructions, not by the hook.
 - Agents act with your GitHub login, so a pass on a pull request is only a comment your login posted. The hooks and scripts count only comments posted with your login, and anything with that login can post one. The owner's override is kept apart for this reason: it is in `.cistack/overrides.json`, written only by `scripts/merge.mjs override`, which the hook refuses to every role but the coordinator, and the write guard keeps coders and QA from editing the file. A shell command from another agent could still write it.
 - Your own terminal isn't guarded: the hooks run for Claude Code's tool calls, not for what you type yourself.
 

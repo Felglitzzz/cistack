@@ -14,14 +14,22 @@
 //
 // Issue numbers are written back into the plan as they are created, so running the
 // same command again after a failure finishes the job without duplicates.
-// Prints the created numbers as JSON.
+//
+// A plan drafted outside .cistack/plans/ (where the coordinator's Write may be refused) is
+// copied there first, with its spec body, into .cistack/plans/<its folder's name>/: plan.json
+// and spec.md. From then on the copy is the plan: it records the numbers, and running the
+// same command again resumes from it, so wake-up finds an interrupted publish. The draft is
+// left as written. A copy already there for the same plan is resumed; one for a different
+// plan is refused. A plan already inside .cistack/plans/ is used in place.
+// Prints the created numbers as JSON, with the plan file that records them.
 // Exit codes: 0 ok, 1 usage or plan error (nothing published), 2 gh failed, 3 token lacks the project scope.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { boardStatus } from "./lib/board.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
-import { cistackPath, writeCistack } from "./lib/project.mjs";
+import { cistackFolder, cistackPath, writeCistack } from "./lib/project.mjs";
 
 const USAGE = "usage: publish.mjs --plan <plan.json> --owner <owner> --project <number> [--thread <thread-id>]";
 const RESUME = "Run the same command again to finish. Issues already created are kept.";
@@ -99,8 +107,44 @@ function recordThread(specNumber, thread) {
   writeCistack("status.json", status);
 }
 
+// A plan without what publishing records on it, and with its spec body inline: two plans
+// that publish the same issues are equal.
+const PROGRESS = ["number", "url", "linked", "onBoard"];
+const unpublished = (plan, specBody) => {
+  const bare = ({ ...entry }) => {
+    for (const key of PROGRESS) delete entry[key];
+    return entry;
+  };
+  return { spec: { ...bare(plan.spec), bodyFile: undefined }, tickets: plan.tickets.map(bare), specBody };
+};
+
+const insidePlans = (path) => {
+  const from = relative(realpathSync(cistackFolder("plans")), realpathSync(dirname(path)));
+  return from === "" || (!from.startsWith("..") && !from.startsWith("/"));
+};
+
+// The plan file to publish from: the plan itself when it is in .cistack/plans/, else its
+// copy there, made now unless an earlier run made it.
+function planToPublish(path) {
+  const draft = readPlan(path);
+  if (insidePlans(path)) return path;
+  const folder = join(cistackFolder("plans"), basename(dirname(path)));
+  const copy = join(folder, "plan.json");
+  if (existsSync(copy)) {
+    const kept = readPlan(copy);
+    if (!isDeepStrictEqual(unpublished(kept.plan, kept.specBody), unpublished(draft.plan, draft.specBody))) {
+      die(`.cistack/plans/${basename(folder)}/ already holds a different plan from ${path}. Rename the draft's folder, or remove the old plan if it is finished with.`);
+    }
+    return copy;
+  }
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "spec.md"), draft.specBody);
+  writeFileSync(copy, JSON.stringify({ ...draft.plan, spec: { ...draft.plan.spec, bodyFile: "spec.md" } }, null, 2) + "\n");
+  return copy;
+}
+
 const opts = parseArgs(process.argv.slice(2));
-const planPath = resolve(opts.plan);
+const planPath = planToPublish(resolve(opts.plan));
 const { plan, specBody, ordered } = readPlan(planPath);
 const save = () => writeFileSync(planPath, JSON.stringify(plan, null, 2) + "\n");
 
@@ -154,6 +198,7 @@ for (const ticket of ordered) {
 console.log(
   JSON.stringify(
     {
+      plan: planPath,
       spec: { number: plan.spec.number, url: plan.spec.url },
       tickets: ordered.map((t) => ({ key: t.key, number: t.number, url: t.url, blockedBy: blockers(t) })),
     },

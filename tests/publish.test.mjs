@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,16 +29,19 @@ const twoTickets = () => ({
 });
 
 // A target project repository with a plan in .cistack/plans/, and a fake gh.
-function setup(t, { plan = twoTickets(), gh = {}, specBody = "## Problem\n\nNo exports.\n" } = {}) {
+// With `outside`, the plan is drafted in a folder of that name outside .cistack/plans.
+function setup(t, { plan = twoTickets(), gh = {}, specBody = "## Problem\n\nNo exports.\n", outside = null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-publish-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
   const plans = join(repo, ".cistack", "plans");
   mkdirSync(plans, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-  const planPath = join(plans, "exports.json");
+  const drafts = outside ? join(root, "drafts", outside) : plans;
+  mkdirSync(drafts, { recursive: true });
+  const planPath = join(drafts, outside ? "plan.json" : "exports.json");
   writeFileSync(planPath, JSON.stringify(plan));
-  if (specBody !== null) writeFileSync(join(plans, "spec.md"), specBody);
+  if (specBody !== null) writeFileSync(join(drafts, "spec.md"), specBody);
   const statePath = join(root, "gh.json");
   writeFileSync(statePath, JSON.stringify({ projects: [board()], calls: [], ...gh }));
 
@@ -48,9 +51,17 @@ function setup(t, { plan = twoTickets(), gh = {}, specBody = "## Problem\n\nNo e
     state,
     patchState: (patch) => writeFileSync(statePath, JSON.stringify({ ...state(), ...patch })),
     plan: () => JSON.parse(readFileSync(planPath, "utf8")),
+    planPath,
+    drafts,
+    plans,
+    copy: (name = outside) => JSON.parse(readFileSync(join(plans, name, "plan.json"), "utf8")),
+    copiedSpec: (name = outside) => readFileSync(join(plans, name, "spec.md"), "utf8"),
     status: () => JSON.parse(readFileSync(join(repo, ".cistack/status.json"), "utf8")),
     run(...extra) {
-      const r = spawnSync(process.execPath, [script, "--plan", planPath, "--owner", "acme", "--project", "7", ...extra], {
+      return this.runPlan(planPath, ...extra);
+    },
+    runPlan(path, ...extra) {
+      const r = spawnSync(process.execPath, [script, "--plan", path, "--owner", "acme", "--project", "7", ...extra], {
         cwd: repo,
         encoding: "utf8",
         env: { ...process.env, CISTACK_GH: `${process.execPath} ${fakeGh}`, FAKE_GH_STATE: statePath },
@@ -228,4 +239,86 @@ test("refuses a plan whose resources aren't a list of names, publishing nothing"
   assert.equal(code, 1);
   assert.match(stderr, /"csv".*resources/);
   assert.equal(p.state().issues, undefined);
+});
+
+test("a plan drafted outside .cistack/plans is copied there, with its spec body, before anything is created", (t) => {
+  const p = setup(t, { outside: "exports" });
+  const { code, stderr, json } = p.run();
+  assert.equal(code, 0, stderr);
+  assert.equal(p.copiedSpec(), "## Problem\n\nNo exports.\n");
+  const copy = p.copy();
+  assert.equal(copy.spec.bodyFile, "spec.md");
+  assert.equal(copy.spec.number, json.spec.number);
+  assert.deepEqual(copy.tickets.map((x) => [x.key, x.number, x.linked, x.onBoard]), [
+    ["button", json.tickets[1].number, true, true],
+    ["csv", json.tickets[0].number, true, true],
+  ]);
+  assert.equal(json.plan, join(p.plans, "exports", "plan.json"));
+  assert.equal(p.plan().spec.number, undefined, "the draft stays as it was written");
+  assert.equal(execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: p.repo, encoding: "utf8" }), "", "the copy is kept out of git");
+});
+
+test("a spec body in a subfolder of the draft is copied as spec.md", (t) => {
+  const plan = twoTickets();
+  plan.spec.bodyFile = "notes/body.md";
+  const p = setup(t, { plan, outside: "exports", specBody: null });
+  mkdirSync(join(p.drafts, "notes"));
+  writeFileSync(join(p.drafts, "notes/body.md"), "## Problem\n\nFrom a subfolder.\n");
+  assert.equal(p.run().code, 0);
+  assert.equal(p.copiedSpec(), "## Problem\n\nFrom a subfolder.\n");
+  assert.equal(p.copy().spec.bodyFile, "spec.md");
+  assert.equal(issue(p.state(), "Spec: exports").body, "## Problem\n\nFrom a subfolder.\n");
+});
+
+test("running again from the draft after an interruption resumes from the copy without creating anything twice", (t) => {
+  const p = setup(t, { outside: "exports", gh: { failOn: "Export button" } });
+  assert.equal(p.run("--thread", "999").code, 2);
+  const csv = p.copy().tickets.find((x) => x.key === "csv");
+  assert.ok(csv.number, "the copy records what was created");
+  assert.equal(p.plan().tickets.find((x) => x.key === "csv").number, undefined);
+
+  p.patchState({ failOn: null });
+  const { code, stderr } = p.run("--thread", "999");
+  assert.equal(code, 0, stderr);
+  const state = p.state();
+  assert.deepEqual(state.issues.map((i) => i.title), ["Spec: exports", "CSV rows", "Export button"]);
+  assert.equal(state.projects[0].items.length, 3);
+  assert.equal(p.copy().tickets.find((x) => x.key === "csv").number, csv.number);
+});
+
+test("running again from the copy itself resumes it too", (t) => {
+  const p = setup(t, { outside: "exports", gh: { failOn: "Export button" } });
+  assert.equal(p.run().code, 2);
+  p.patchState({ failOn: null });
+  assert.equal(p.runPlan(join(p.plans, "exports", "plan.json")).code, 0);
+  assert.equal(p.state().issues.length, 3);
+});
+
+test("a draft whose folder name is taken by a different plan is refused, publishing nothing and leaving the copy alone", (t) => {
+  const p = setup(t, { outside: "exports" });
+  mkdirSync(join(p.plans, "exports"));
+  const other = { ...twoTickets(), spec: { title: "Spec: something else", bodyFile: "spec.md" } };
+  writeFileSync(join(p.plans, "exports", "plan.json"), JSON.stringify(other));
+  writeFileSync(join(p.plans, "exports", "spec.md"), "## Problem\n\nElse.\n");
+  const { code, stderr } = p.run();
+  assert.equal(code, 1);
+  assert.match(stderr, /\.cistack\/plans\/exports/);
+  assert.match(stderr, /different plan/);
+  assert.equal(p.state().calls.length, 0);
+  assert.equal(p.copy().spec.title, "Spec: something else");
+});
+
+test("an invalid draft is not copied", (t) => {
+  const plan = twoTickets();
+  plan.tickets[1].criteria = [];
+  const p = setup(t, { plan, outside: "exports" });
+  assert.equal(p.run().code, 1);
+  assert.equal(existsSync(join(p.plans, "exports")), false);
+});
+
+test("a plan already in .cistack/plans is used in place, with nothing copied", (t) => {
+  const p = setup(t);
+  assert.equal(p.run().code, 0);
+  assert.deepEqual(readdirSync(p.plans).sort(), ["exports.json", "spec.md"]);
+  assert.equal(p.plan().spec.number, p.state().issues[0].number);
 });

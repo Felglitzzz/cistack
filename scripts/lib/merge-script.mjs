@@ -4,9 +4,11 @@
 // that names the script as a path is held to "reading": every command on it must be one
 // of READERS or a read-only git, with no redirect and no command substitution. A sentence
 // that merely mentions the script (a commit message, a post on a script's input) is not
-// a run. Code handed to an interpreter that was given no script file is refused when it
-// mentions the script. What can't be seen: a path built in a variable or by a wildcard,
-// or a copy of the script (docs/limitations.md).
+// a run, but only where a command takes text: a word with a space in it that a program
+// could run (a git -c value, an argument to xargs or sh) still names the script. Code
+// handed to an interpreter that was given no script file is refused when it mentions the
+// script. What can't be seen: a path built in a variable or by a wildcard, or a copy of
+// the script (docs/limitations.md).
 
 import { simpleCommands } from "./shell.mjs";
 
@@ -16,6 +18,7 @@ const INLINE = `${RUNNING} Code given to an interpreter on its command line or i
 
 const MENTION = /(^|[^\w-])merge\.mjs(?![\w-])/i;
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const RUNNERS = new Set(["xargs", "parallel"]);
 const READERS = new Set(["cat", "head", "tail", "nl", "wc", "grep", "ls"]);
 const GIT_READS = new Set(["diff", "log", "show", "blame", "status", "add"]);
 
@@ -30,11 +33,31 @@ const INTERPRETERS = [
 const VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--input-type", "--conditions", "-C", "--env-file", "-W", "-X", "-I"]);
 const REDIRECT = /^\d*(<<<|<<-?|<>|<|>>|>&|>|&>>?)/;
 
-// Whether a word names the script as a path. A word with a space in it is a sentence,
-// unless it is a whole path to the script.
-function names(word) {
-  if (!MENTION.test(word)) return false;
-  return !/\s/.test(word) || /^[/~.][^]*\/merge\.mjs$/i.test(word);
+// Where, in a command, the words are text: a message or a post, not something a program
+// could run. Everything before it, a git -c value among it, may be run.
+function textFrom(argv) {
+  const skip = (from, flags) => {
+    let i = from;
+    while (flags.has(argv[i]) && i + 1 < argv.length) i += 2;
+    return i;
+  };
+  if (argv[0] === "echo" || argv[0] === "printf") return 1;
+  if (argv[0] === "git") {
+    const sub = skip(1, new Set(["-C", "-c"]));
+    return ["commit", "tag", "notes"].includes(argv[sub]) ? sub + 1 : Infinity;
+  }
+  if (argv[0] === "gh") {
+    const sub = skip(1, new Set(["-R", "--repo"]));
+    return ["pr", "issue"].includes(argv[sub]) && ["create", "comment", "edit", "review", "close", "reopen"].includes(argv[sub + 1]) ? sub + 2 : Infinity;
+  }
+  return Infinity;
+}
+
+// Whether a command names the script as a path. A word with a space in it is a sentence
+// only where the command takes text.
+function names(argv) {
+  const text = textFrom(argv);
+  return argv.some((word, i) => MENTION.test(word) && (!/\s/.test(word) || i < text));
 }
 
 // The line with what quotes hold, and escaped characters, blanked out and its length kept,
@@ -92,6 +115,17 @@ function splitHeredocs(command) {
   return { stripped: kept.join("\n"), bodies };
 }
 
+// The line with a space put before each redirect, so that `node<<EOF` is node and a redirect.
+function spaceRedirects(text) {
+  const blanked = blank(text, null)[0];
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (/[<>]/.test(blanked[i]) && !/[<>]/.test(blanked[i - 1] ?? "")) out += " ";
+    out += text[i];
+  }
+  return out;
+}
+
 // The words after the program that aren't flags or redirects (a lone "-" is one).
 function operands(argv) {
   const out = [];
@@ -114,6 +148,7 @@ function operands(argv) {
 // An interpreter given its code by a flag, or one given no script file, so that it reads
 // its code from its input. The same for a shell, whose -c script is read as a command.
 function takesCode(argv) {
+  if (RUNNERS.has(argv[0])) return true;
   const interpreter = INTERPRETERS.find(([name]) => name.test(argv[0]));
   if (interpreter && argv.slice(1).some((word) => interpreter[1].test(word))) return true;
   if (!interpreter && (!SHELLS.has(argv[0]) || argv.some((word) => /^-[a-z]*c[a-z]*$/.test(word)))) return false;
@@ -158,10 +193,12 @@ function reads(argv) {
 // The reason to refuse a command line from a role other than the coordinator, or null.
 export function mergeScriptReason(command, cwd) {
   const { stripped, bodies } = splitHeredocs(command);
-  if (!MENTION.test([stripped, ...bodies].join("\n"))) return null;
-  const commands = simpleCommands(stripped, cwd);
+  const text = [stripped, ...bodies].join("\n");
+  // Quotes and backslashes can split the name (merge.mj''s), which the shell joins again.
+  if (!MENTION.test(text) && !MENTION.test(text.replace(/['"\\]/g, ""))) return null;
+  const commands = simpleCommands(spaceRedirects(stripped), cwd);
   if (commands.some(({ argv }) => takesCode(argv))) return INLINE;
-  if (!commands.some(({ argv }) => argv.some(names))) return null;
+  if (!commands.some(({ argv }) => names(argv))) return null;
   if (/[<>]/.test(blank(stripped, null)[0]) || /`|\$\(/.test(stripped)) return NOT_READING;
   return commands.every(({ argv }) => reads(argv)) ? null : NOT_READING;
 }

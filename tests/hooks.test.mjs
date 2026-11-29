@@ -166,6 +166,9 @@ test("the merge guard lets every other role read the merge script and stage a ch
     'git -C "/repo/.worktrees/ticket-36" add scripts/merge.mjs',
     'cd "/repo/.worktrees/ticket-36" && git diff --stat -- scripts/merge.mjs | cat',
     "git diff HEAD -- scripts/merge.mjs; git status",
+    'cat "my dir/scripts/merge.mjs" | head',
+    "cat scripts/merge.mjs|head -5",
+    "cat scripts/merge.mj''s",
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of reading) {
@@ -219,6 +222,20 @@ test("the merge guard refuses every other role a command that names the merge sc
     "FORCE=1 node scripts/merge.mjs merge --pr 60",
     "timeout 60 node scripts/merge.mjs merge --pr 60",
     "cat scripts/merge.mjs.bak && node scripts/merge.mjs",
+    // The path split by quotes or a backslash, which the shell joins again.
+    "node scripts/merge.mj''s override --pr 60 --reason x",
+    'node scripts/"merge".mjs override --pr 60 --reason x',
+    "node scripts/merge\\.mjs override --pr 60 --reason x",
+    "cp scripts/merge.m\\js /tmp/m.mjs",
+    // A word with a space in it that a program then runs.
+    "git -c 'alias.m=!node scripts/merge.mjs' m override --pr 60 --reason x",
+    "git -c core.editor='node scripts/merge.mjs' commit",
+    "xargs sh -c 'node scripts/merge.mjs'",
+    "gh alias set m '!node scripts/merge.mjs'",
+    "gh -R acme/widgets alias set m '!node scripts/merge.mjs'",
+    'node "my dir/scripts/merge.mjs" merge --pr 60',
+    'cp "my dir/scripts/merge.mjs" /tmp/m.mjs',
+    'echo "node scripts/merge.mjs merge --pr 60" | xargs',
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of not) {
@@ -252,6 +269,14 @@ test("the merge guard refuses inline code that mentions the merge script, howeve
     "bash <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
     "sh <<EOF\nnode scripts/merge.mjs merge --pr 60\nEOF",
     "cat <<'EOF' | node\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    // No space before the operator.
+    "node<<'EOF'\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    "node<<<\"import('/plugin/scripts/merge.mjs')\"",
+    "bash<<EOF\nnode scripts/merge.mjs merge --pr 60\nEOF",
+    "python3<<EOF\nimport subprocess\nsubprocess.run(['node', 'scripts/merge.mjs'])\nEOF",
+    `echo "import('/plugin/scripts/merge.mjs')"|node`,
+    // The path split by quotes in code the shell runs.
+    "bash<<EOF\nnode scripts/merge.mj''s merge --pr 60\nEOF",
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of inline) {

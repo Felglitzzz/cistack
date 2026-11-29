@@ -10,6 +10,7 @@
 // Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { die } from "./lib/cli.mjs";
@@ -22,23 +23,35 @@ const root = projectRoot();
 const read = (path) => (existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : null);
 const folders = (path) => (existsSync(path) ? readdirSync(path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : []);
 
-// A skill file's frontmatter lines, or null when it has none.
+// A file's frontmatter lines: empty when it has none, since every field is optional.
 function frontmatter(text) {
-  const match = text?.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  return match ? match[1].split(/\r?\n/) : null;
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  return match ? match[1].split(/\r?\n/) : [];
 }
 
 const value = (lines, key) => lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1).trim().replace(/^["']|["']$/g, "");
 
+// Whether the model may invoke a skill or command file on its own. Nothing but this key stops it.
+const triggers = (text) => value(frontmatter(text), "disable-model-invocation") !== "true";
+
 // The skills in a folder of skills that the model may trigger on its own.
-function selfTriggering(skillsFolder, label) {
-  const found = [];
-  for (const dir of folders(skillsFolder)) {
-    const lines = frontmatter(read(join(skillsFolder, dir, "SKILL.md")));
-    if (!lines || value(lines, "disable-model-invocation") === "true") continue;
-    found.push({ name: value(lines, "name") || dir, file: `${label}/${dir}/SKILL.md` });
-  }
-  return found;
+function skillsIn(skillsFolder, label) {
+  return folders(skillsFolder).flatMap((dir) => {
+    const text = read(join(skillsFolder, dir, "SKILL.md"));
+    return text !== null && triggers(text) ? [{ name: value(frontmatter(text), "name") || dir, file: `${label}/${dir}/SKILL.md` }] : [];
+  });
+}
+
+// The command files in a folder of commands, subfolders included, that the model may invoke on its own.
+function commandsIn(commandsFolder, label, prefix = "") {
+  if (!existsSync(commandsFolder)) return [];
+  return readdirSync(commandsFolder, { withFileTypes: true })
+    .sort((x, y) => (x.name < y.name ? -1 : 1))
+    .flatMap((entry) => {
+      if (entry.isDirectory()) return commandsIn(join(commandsFolder, entry.name), `${label}/${entry.name}`, `${prefix}${entry.name}:`);
+      const text = entry.name.endsWith(".md") ? read(join(commandsFolder, entry.name)) : null;
+      return text !== null && triggers(text) ? [{ name: `${prefix}${entry.name.slice(0, -3)}`, file: `${label}/${entry.name}` }] : [];
+    });
 }
 
 const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
@@ -52,13 +65,13 @@ const json = (path) => {
   }
 };
 
-// The hooks a settings file runs, each with its event and its place among that event's commands.
-// A command is only read, never reported: it can hold a webhook URL or a token.
+// The hooks a settings file runs, each with its event. A command is only read, never reported:
+// it can hold a webhook URL or a token.
 function hooksOf(settings) {
   return Object.entries(settings?.hooks ?? {}).flatMap(([event, groups]) =>
     (Array.isArray(groups) ? groups : [])
       .flatMap((group) => (group.hooks ?? []).map((hook) => hook.command).filter((c) => typeof c === "string"))
-      .map((command, index) => ({ event, index: index + 1, command })),
+      .map((command) => ({ event, command })),
   );
 }
 const hookCommands = (settings) => hooksOf(settings).map((hook) => hook.command);
@@ -139,9 +152,11 @@ function pluginFindings() {
     const finding = (detail) => [{ id: `plugin:${name}`, kind: "plugin", name, file: setBy[name], detail }];
     const dir = (installed[name] ?? []).map((entry) => entry.installPath).find((path) => typeof path === "string" && existsSync(path));
     if (!dir) return finding("a plugin enabled here whose installed copy was not found, so it could not be checked");
-    const skills = selfTriggering(join(dir, "skills"), "skills").map((s) => s.name);
+    const skills = skillsIn(join(dir, "skills"), "skills").map((s) => s.name);
+    const commands = commandsIn(join(dir, "commands"), "commands").map((c) => c.name);
     const details = [];
     if (skills.length) details.push(`a plugin whose skills the model can trigger on its own: ${skills.join(", ")}`);
+    if (commands.length) details.push(`a plugin whose commands the model can invoke on its own: ${commands.join(", ")}`);
     if (hookCommands(json(join(dir, "hooks", "hooks.json"))).some((command) => postsToDiscord(command, dir))) details.push("a plugin with a hook that already posts to Discord");
     return details.length ? finding(details.join("; ")) : [];
   });
@@ -149,13 +164,23 @@ function pluginFindings() {
 
 function scan() {
   const findings = [];
-  for (const { name, file } of selfTriggering(join(root, ".claude/skills"), ".claude/skills")) {
+  for (const { name, file } of skillsIn(join(root, ".claude/skills"), ".claude/skills")) {
     findings.push({ id: `skill:${file}`, kind: "skill", name, file, detail: "a skill the model can trigger on its own" });
+  }
+  for (const { name, file } of commandsIn(join(root, ".claude/commands"), ".claude/commands")) {
+    findings.push({ id: `command:${file}`, kind: "command", name, file, detail: "a command the model can invoke on its own" });
   }
   findings.push(...pluginFindings());
   for (const file of SETTINGS) {
-    for (const { event, index, command } of hooksOf(json(join(root, file)))) {
-      if (postsToDiscord(command)) findings.push({ id: `hook:${file}:${event}:${index}`, kind: "hook", name: `${event} hook ${index}`, file, detail: "a hook that already posts to Discord" });
+    const seen = {};
+    for (const { event, command } of hooksOf(json(join(root, file)))) {
+      if (!postsToDiscord(command)) continue;
+      // A hash of the command names the hook, so removing another hook doesn't rename it. It can't be turned back into the command.
+      const hash = createHash("sha256").update(command).digest("hex").slice(0, 6);
+      const key = `${event}:${hash}`;
+      seen[key] = (seen[key] ?? 0) + 1;
+      const tag = seen[key] > 1 ? `${hash}-${seen[key]}` : hash;
+      findings.push({ id: `hook:${file}:${event}:${tag}`, kind: "hook", name: `${event} hook ${tag}`, file, detail: "a hook that already posts to Discord" });
     }
   }
   for (const file of ["AGENTS.md", "CLAUDE.md"]) {
@@ -171,6 +196,7 @@ const CHOICES = ["keep", "disable", "first-spec"];
 function slashOnly(text) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return `---${eol}disable-model-invocation: true${eol}---${eol}${text}`;
   const lines = match[1].split(/\r?\n/);
   const index = lines.findIndex((line) => line.startsWith("disable-model-invocation:"));
   if (index >= 0) lines[index] = "disable-model-invocation: true";
@@ -189,6 +215,7 @@ const BY_HAND = {
 
 // The request grilling starts from when the owner makes removing an item the first spec.
 const REQUESTS = {
+  command: (f) => `Remove the command \`${f.name}\` (${f.file})`,
   skill: (f) => `Remove the skill \`${f.name}\` (${f.file})`,
   plugin: (f) => `Remove the plugin \`${f.name}\``,
   hook: (f) => `Remove the hook \`${f.name}\` (${f.file})`,
@@ -216,7 +243,7 @@ if (command === "scan") {
   const finding = scan().find((f) => f.id === id);
   if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
   let result = { id, choice, applied: false };
-  if (choice === "disable" && finding.kind === "skill") {
+  if (choice === "disable" && (finding.kind === "skill" || finding.kind === "command")) {
     const path = join(root, finding.file);
     writeFileSync(path, slashOnly(readFileSync(path, "utf8")));
     result = { ...result, applied: true, note: `${finding.file} is now slash-command only.` };

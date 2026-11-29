@@ -100,9 +100,10 @@ The keys never enter this conversation: don't ask for them, and never open or pr
 
 Two agent workflows in one project compete, so find what is already there and let the owner decide what happens to each item. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" scan`. It prints `findings`, each with an `id`, a `kind`, what it is, the file it is in and a `detail`:
 
-- `skill`: a skill in `.claude/skills/` the model can trigger on its own (it doesn't set `disable-model-invocation: true`);
-- `plugin`: a plugin this project enables, other than cistack, with skills the model can trigger on its own or a hook that posts to Discord. A plugin enabled here whose installed copy the scan can't find is listed too, to check by hand;
-- `hook`: a hook in `.claude/settings.json` or `.claude/settings.local.json` that already posts to Discord, by its command or by the project script it runs. The scan names it by its event and place (`Stop hook 1`) and never prints the command, which can hold a webhook URL: never open the file to read one out either;
+- `skill`: a skill in `.claude/skills/` the model can trigger on its own (it doesn't set `disable-model-invocation: true`; a `SKILL.md` with no frontmatter counts);
+- `command`: a file in `.claude/commands/` the model can invoke on its own, on the same rule, since Claude Code treats a command as a skill;
+- `plugin`: a plugin this project enables, other than cistack, with skills or commands the model can trigger on its own or a hook that posts to Discord. A plugin enabled here whose installed copy the scan can't find is listed too, to check by hand;
+- `hook`: a hook in `.claude/settings.json` or `.claude/settings.local.json` that already posts to Discord, by its command or by the project script it runs. The scan names it by its event and a short hash of its command (`Stop hook 3fa9c1`), which stays the same when the owner removes another hook, and its `file` says where to look. The scan never prints the command, which can hold a webhook URL: never open the file to read one out either;
 - `rule`: workflow rules for agents in `CLAUDE.md` or `AGENTS.md` (subagents, dispatching, orchestrating, an agent team or pipeline), with their line numbers. cistack's own `## Agent skills` block is left out;
 - `ci`: a CI workflow tied to another agent workflow, such as an agent that answers `@claude` or reviews pull requests, with the `markers` that tie it.
 
@@ -118,7 +119,7 @@ Otherwise show the findings, then take them **one at a time**. Lead each with a 
 
 Record each answer with `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" choose --id <id> --choice keep|disable|first-spec`, using the `id` as the scan printed it. It keeps the choices in `.cistack/conflicts.json`, and a later scan shows each finding's `choice` against it.
 
-- Disabling a **skill** sets it to slash-command only: the script writes `disable-model-invocation: true` into its `SKILL.md`, so only typing its command runs it. It prints `applied: true`; show the owner the changed file in the draft.
+- Disabling a **skill** or **command** sets it to slash-command only: the script writes `disable-model-invocation: true` into its frontmatter (adding a frontmatter block when it has none), so only typing its command runs it. It prints `applied: true`; show the owner the changed file in the draft.
 - Disabling anything else, the script only records. It prints `applied: false` and a `note` saying what edit to make: turn a plugin off under `enabledPlugins` in the settings file the finding names, remove a hook, remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. Leave cistack's own `## Agent skills` block untouched.
 - **First spec** changes nothing now. Say that the coordinator will start grilling on it when it wakes up, before it takes any other request. Several first specs are grilled one at a time, in the order chosen, each once the one before is published or dropped.
 

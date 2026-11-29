@@ -85,10 +85,10 @@ test("reports hooks that already post to Discord, by their command or by the scr
   }));
   const { findings } = repo.run("scan").json;
   assert.deepEqual(
-    findings.map(({ kind, name, file }) => ({ kind, name, file })),
+    findings.map(({ kind, name, file }) => ({ kind, name: name.replace(/ [0-9a-f]{6}$/, ""), file })),
     [
-      { kind: "hook", name: "Stop hook 1", file: ".claude/settings.json" },
-      { kind: "hook", name: "SubagentStop hook 1", file: ".claude/settings.local.json" },
+      { kind: "hook", name: "Stop hook", file: ".claude/settings.json" },
+      { kind: "hook", name: "SubagentStop hook", file: ".claude/settings.local.json" },
     ],
   );
 });
@@ -238,12 +238,12 @@ test("first-spec hands the item to grilling as a request, in the order chosen, u
     ".claude/settings.json": hooks("curl $DISCORD_WEBHOOK_URL"),
   });
   assert.deepEqual(repo.run("first-specs").json.items, []);
-  const hook = "hook:.claude/settings.json:Stop:1";
+  const hook = repo.run("scan").json.findings.find((f) => f.kind === "hook").id;
   repo.run("choose", "--id", hook, "--choice", "first-spec");
   repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "first-spec");
   const { items } = repo.run("first-specs").json;
   assert.deepEqual(items.map((i) => i.id), [hook, "skill:.claude/skills/ship/SKILL.md"]);
-  assert.equal(items[0].request, "Remove the hook `Stop hook 1` (.claude/settings.json) from this project, so it no longer competes with cistack: a hook that already posts to Discord.");
+  assert.equal(items[0].request, `Remove the hook \`${items[0].name}\` (.claude/settings.json) from this project, so it no longer competes with cistack: a hook that already posts to Discord.`);
   assert.equal(repo.run("taken", "--id", hook).status, 0);
   assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), ["skill:.claude/skills/ship/SKILL.md"]);
   // Changing the choice takes it off the list.
@@ -336,4 +336,59 @@ test("an item taken with no thread, as in the terminal, doesn't hold the next on
   repo.run("choose", "--id", "skill:.claude/skills/deploy/SKILL.md", "--choice", "first-spec");
   repo.run("taken", "--id", "skill:.claude/skills/ship/SKILL.md");
   assert.equal(repo.run("first-specs").json.next.id, "skill:.claude/skills/deploy/SKILL.md");
+});
+
+test("a hook keeps its id and its choice when another hook is removed, and two hooks with one command stay apart", (t) => {
+  const post = (url) => ({ type: "command", command: `curl -s -X POST ${url} -d done` });
+  const write = (...commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands }] } });
+  const repo = repository(t, { ".claude/settings.json": write(post("https://discord.com/api/webhooks/1/AAA"), post("https://discord.com/api/webhooks/2/BBB")) });
+  const [one, two] = repo.run("scan").json.findings;
+  assert.notEqual(one.id, two.id);
+  assert.notEqual(one.name, two.name);
+  repo.run("choose", "--id", one.id, "--choice", "disable");
+  repo.run("choose", "--id", two.id, "--choice", "first-spec");
+
+  // The owner removes the first hook, as the disable note says.
+  repo.put(".claude/settings.json", write(post("https://discord.com/api/webhooks/2/BBB")));
+  const [now] = repo.run("scan").json.findings;
+  assert.equal(now.id, two.id);
+  assert.equal(now.choice, "first-spec");
+  assert.equal(repo.run("first-specs").json.next.name, two.name);
+
+  const same = repository(t, { ".claude/settings.json": write(post("https://discord.com/api/webhooks/1/AAA"), post("https://discord.com/api/webhooks/1/AAA")) });
+  const ids = same.run("scan").json.findings.map((f) => f.id);
+  assert.equal(new Set(ids).size, 2);
+});
+
+test("reports a command file the model can invoke, in a project or a plugin, with or without frontmatter", (t) => {
+  const repo = repository(
+    t,
+    {
+      ".claude/commands/deploy.md": "Deploy the thing.\n",
+      ".claude/commands/team/review.md": "---\ndescription: Review.\n---\nReview it.\n",
+      ".claude/commands/quiet.md": "---\ndescription: Quiet.\ndisable-model-invocation: true\n---\nQuiet.\n",
+      ".claude/settings.json": JSON.stringify({ enabledPlugins: { "cmds@acme": true } }),
+    },
+    { "cmds@acme": { "commands/go.md": "Go.\n" } },
+  );
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ id, kind, name }) => ({ id, kind, name })),
+    [
+      { id: "command:.claude/commands/deploy.md", kind: "command", name: "deploy" },
+      { id: "command:.claude/commands/team/review.md", kind: "command", name: "team:review" },
+      { id: "plugin:cmds@acme", kind: "plugin", name: "cmds@acme" },
+    ],
+  );
+  assert.match(findings[2].detail, /go/);
+});
+
+test("a skill with no frontmatter is reported, and disabling it adds a frontmatter block", (t) => {
+  const repo = repository(t, { ".claude/skills/plain/SKILL.md": "# Plain\n\nDo the thing.\n", ".claude/commands/deploy.md": "Deploy.\n" });
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(findings.map((f) => [f.kind, f.name]), [["skill", "plain"], ["command", "deploy"]]);
+  for (const f of findings) assert.equal(repo.run("choose", "--id", f.id, "--choice", "disable").json.applied, true);
+  assert.equal(repo.read(".claude/skills/plain/SKILL.md"), "---\ndisable-model-invocation: true\n---\n# Plain\n\nDo the thing.\n");
+  assert.equal(repo.read(".claude/commands/deploy.md"), "---\ndisable-model-invocation: true\n---\nDeploy.\n");
+  assert.deepEqual(repo.run("scan").json.findings, []);
 });

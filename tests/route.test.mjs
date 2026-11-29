@@ -144,7 +144,6 @@ test("only a role at the start of a message addresses it", (t) => {
 for (const [text, role] of [
   ["@reviewer look at the escaping", "reviewer"],
   ["@qa check an empty report", "qa"],
-  ["@teacher explain the export", "teacher"],
 ]) {
   test(`${JSON.stringify(text)} is held while no ${role} is running`, (t) => {
     const p = project(t);
@@ -236,7 +235,7 @@ test("starting a reviewer takes the place of one still recorded, and adds nothin
 
 test("start and stop are only for the reviewer: the other roles' scripts record them", (t) => {
   const p = project(t);
-  for (const args of [["start", "--issue", "41", "--role", "qa"], ["start", "--issue", "x", "--role", "reviewer"], ["stop", "--role", "reviewer"], ["start", "--role", "teacher"]]) {
+  for (const args of [["start", "--issue", "41", "--role", "qa"], ["start", "--issue", "x", "--role", "reviewer"], ["stop", "--role", "reviewer"], ["start", "--role", "teacher"], ["stop", "--role", "qa"]]) {
     const { code, stderr } = p.run(args);
     assert.equal(code, 1, args.join(" "));
     assert.match(stderr, /usage/);
@@ -383,4 +382,118 @@ test("an advisor that can't be reached is dropped with stop, so the next message
   p.ok(p.run(["stop", "--role", "advisor"]));
   assert.deepEqual(p.status().agents, [coder()]);
   assert.equal(p.ticket(ask, "8002").deliver, "start");
+});
+
+// The teacher is the session's too: named in any thread or the project channel, it starts on
+// the first message and stays running, so each explanation builds on the last.
+const teacherRun = { name: "teacher", role: "teacher" };
+const explain = "@teacher explain PR #60";
+
+for (const [name, chat, where, thread] of [
+  ["a ticket's thread", TICKET_THREAD, /#41/, TICKET_THREAD],
+  ["a spec's thread", SPEC_THREAD, /#39/, SPEC_THREAD],
+  ["a grilling thread", "7777", /thread/, "7777"],
+  ["the project channel", CHANNEL, /project channel/, null],
+]) {
+  test(`${JSON.stringify(explain)} in ${name} starts the teacher when none is running, and says where to post the page's link`, (t) => {
+    const p = project(t);
+    const json = p.send(chat, explain, "8001");
+    assert.deepEqual([json.to, json.deliver, json.agent, json.react, json.model], ["teacher", "start", "teacher", "👀", "opus"]);
+    assert.ok(json.text.includes(`> ${explain}`), json.text);
+    assert.match(json.text, where);
+    assert.match(json.text, /discord\.mjs" say --as teacher --name teacher/);
+    if (thread) assert.ok(json.text.includes(`--thread ${thread}`), json.text);
+    else assert.doesNotMatch(json.text, /--thread/);
+    assert.deepEqual(p.status().agents, [coder(), teacherRun]);
+    assert.equal(p.status().held, undefined, "nothing is held: the teacher starts now");
+  });
+}
+
+test("every teacher message asks for steps with a diagram on an Artifact page, with its link posted", (t) => {
+  const p = project(t);
+  const { text } = p.ticket(explain);
+  assert.match(text, /step by step/i);
+  assert.match(text, /diagram/i);
+  assert.match(text, /Artifact/);
+  assert.match(text, /link/i);
+});
+
+test("a message for the teacher goes to the one already running, and tells it to build on what it explained", (t) => {
+  const p = project(t);
+  const first = p.ticket(explain, "8001");
+  assert.doesNotMatch(first.text, /already explained/i, "a new teacher has explained nothing yet");
+  const json = p.send(SPEC_THREAD, "@teacher now PR #61", "8002");
+  assert.deepEqual([json.deliver, json.agent, json.react, json.model], ["send", "teacher", "👀", undefined]);
+  assert.match(json.text, /already explained/i);
+  assert.match(json.text, /#39/, "it says which thread to post in");
+  assert.deepEqual(p.status().agents, [coder(), teacherRun]);
+});
+
+test("the teacher starts on the model the owner chose for it", (t) => {
+  const p = project(t);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { teacher: "sonnet" } }));
+  assert.equal(p.ticket(explain).model, "sonnet");
+});
+
+test("a message without a role never goes to the teacher, even while it runs", (t) => {
+  const p = project(t, { agents: [coder(), teacherRun] });
+  assert.equal(p.ticket("How far are you?").agent, "coder-2");
+  const bare = project(t, { agents: [teacherRun] });
+  assert.equal(bare.ticket("How far are you?").to, "coordinator");
+});
+
+test("the teacher and the advisor run side by side, each reached by its own name", (t) => {
+  const p = project(t);
+  p.ticket(ask, "8001");
+  p.ticket(explain, "8002");
+  assert.deepEqual(p.status().agents, [coder(), advisorRun, teacherRun]);
+  assert.equal(p.ticket("@advisor and then?", "8003").agent, "advisor");
+  assert.equal(p.ticket("@teacher and then?", "8004").agent, "teacher");
+});
+
+test("the teacher is reached in the thread of a closed ticket too: a merged pull request is what it explains", (t) => {
+  const p = project(t, { agents: [], gh: { issues: [issues[0], { ...issues[1], state: "CLOSED" }] } });
+  assert.equal(p.ticket(explain).deliver, "start");
+});
+
+// The coordinator's offer after a merge, once the owner said yes, and "ask the teacher" in
+// the terminal. Neither has a message to react to.
+const teach = (p, args, text) => {
+  writeFileSync(join(p.repo, "ask.txt"), text);
+  return p.run(["teacher", "--file", join(p.repo, "ask.txt"), ...args]);
+};
+
+test("the coordinator's walkthrough, after the owner said yes to the offer, says so and names the thread to post in", (t) => {
+  const p = project(t);
+  const json = p.ok(teach(p, ["--from", "coordinator", "--chat", TICKET_THREAD], "Explain pull request #60, merged for ticket #41."));
+  assert.deepEqual([json.to, json.deliver, json.agent, json.model, json.react], ["teacher", "start", "teacher", "opus", undefined]);
+  assert.match(json.text, /coordinator asks/i);
+  assert.match(json.text, /owner said yes/i);
+  assert.ok(json.text.includes(`--thread ${TICKET_THREAD}`), json.text);
+  assert.ok(json.text.includes("> Explain pull request #60"), json.text);
+  assert.deepEqual(p.status().agents, [coder(), teacherRun]);
+});
+
+test("the owner's ask in the terminal posts the link in the project channel, since there is no thread", (t) => {
+  const p = project(t, { agents: [coder(), teacherRun] });
+  const json = p.ok(teach(p, ["--from", "owner"], "Explain how the review loop works."));
+  assert.deepEqual([json.deliver, json.agent], ["send", "teacher"]);
+  assert.match(json.text, /terminal/);
+  assert.match(json.text, /discord\.mjs" say --as teacher --name teacher/);
+  assert.doesNotMatch(json.text, /--thread/);
+});
+
+test("the teacher ask removes its message file, and refuses a missing file or a bad sender", (t) => {
+  const p = project(t);
+  teach(p, ["--from", "owner"], "hello");
+  assert.equal(existsSync(join(p.repo, "ask.txt")), false);
+  assert.equal(teach(p, ["--from", "someone"], "hello").code, 1);
+  assert.equal(p.run(["teacher", "--from", "owner", "--file", join(p.repo, "nothing.txt")]).code, 1);
+});
+
+test("a teacher that can't be reached is dropped with stop, so the next message starts a new one", (t) => {
+  const p = project(t, { agents: [coder(), advisorRun, teacherRun] });
+  p.ok(p.run(["stop", "--role", "teacher"]));
+  assert.deepEqual(p.status().agents, [coder(), advisorRun]);
+  assert.equal(p.ticket(explain, "8002").deliver, "start");
 });

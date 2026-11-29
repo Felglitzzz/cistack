@@ -36,6 +36,9 @@
 //     `.cistack/review/` and any review worktree left in `.worktrees/` for it, and shows
 //     the ticket as Done.
 //
+// `merge` and `cleanup` also print `offerTeacher`: the walkthrough the coordinator offers the
+// owner after the merge, and what to do on a yes.
+//
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
 // 3 token lacks the project scope, 4 refused.
 
@@ -244,6 +247,15 @@ function recheck(pr, freed) {
   return `Check the tickets that were waiting again:${free} the merge of #${pr.issue} may have unblocked tickets. Run dispatch.mjs check for each ticket in Todo that waited on the coder limit, a shared resource or this ticket, and dispatch those that pass.`;
 }
 
+// The coordinator's offer of the teacher's walkthrough, made once per merge. Only a yes
+// from the owner starts it, as with the advisor.
+function offerTeacher(pr) {
+  return {
+    offer: `Want a walkthrough of pull request #${pr.number}?`,
+    yes: `If the owner says yes, write "Explain pull request #${pr.number}, merged for ticket #${pr.issue}." to .cistack/teach-${pr.number}.txt and run node "\${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" teacher --from coordinator --chat <the thread the owner said yes in> --file <that path>. Then go by deliver. Anything else, or no answer, means no walkthrough.`,
+  };
+}
+
 // Removes what a merged pull request leaves behind, and shows its ticket as Done.
 function finish(pr, opts, root) {
   const done = { removed: [], kept: [] };
@@ -282,6 +294,7 @@ function finish(pr, opts, root) {
     ...done,
     freed,
     recheck: recheck(pr, freed),
+    offerTeacher: offerTeacher(pr),
     notice: `Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`,
   };
 }

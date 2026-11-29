@@ -39,7 +39,7 @@ Keep `grilling` entries: they have no issue yet, and each is a request still wai
 
 ## 4. Carry on with a recorded build
 
-`node "${CLAUDE_PLUGIN_ROOT}/scripts/build.mjs" show` prints the build in `.cistack/status.json`, if there is one. If it is running, report it in step 5 (its scope, as the owner phrased it, and when it started) and carry on with it: after step 3's cleanup, which may unblock tickets, follow the `cistack:build` skill's Chain step. That dispatches the tickets in its scope that are ready, up to the coder limit, or posts its summary when every ticket in it is already merged. Nothing is dispatched for a ticket outside the scope, and with no build recorded this step does nothing.
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/build.mjs" show` prints the build in `.cistack/status.json`, if there is one. If it is running, report it in step 5 (its scope, as the owner phrased it, and when it started) and carry on with it: after step 3's cleanup, which may unblock tickets, follow the `cistack:build` skill's Chain step. Its `resume` list is the point of doing it now: the build's tickets In progress, In review or In QA that lost their agent in step 2 get their coder, review or QA back, and only then are the `todo` tickets dispatched. The owner's build request is their asking for this, which step 2's "start nothing" waited for. Chain dispatches the tickets in its scope that are ready, up to the coder limit, or posts its summary when every ticket in it is already merged. Nothing is dispatched for a ticket outside the scope, and with no build recorded this step does nothing.
 
 ## 5. Report
 

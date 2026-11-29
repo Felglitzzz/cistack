@@ -38,6 +38,7 @@ import { readCistack, writeCistack } from "./lib/project.mjs";
 
 const USAGE = "usage: build.mjs start --owner <owner> --project <number> (--everything | --specs <n,...> | --tickets <n,...>) | show | next --owner <owner> --project <number> | stop | line --issue <n> --move <dispatched|blocked> [--by <coder>] [--reason <text>]";
 const MOVES = { dispatched: "by", blocked: "reason" };
+const RESUME = "Only after a restart or wake-up, which drops the agents: for each ticket in `resume`, with a `pr` run review.mjs next --pr <pr> and carry on with the cistack:review-loop, cistack:qa-loop or cistack:merge-loop skill as it says, and without one run dispatch.mjs start --issue <n> again, which continues in its worktree. During a running session a ticket there may be between two rounds of a loop you are driving: leave it.";
 const DISPATCH = "Run dispatch.mjs check --issue <n> on each ticket in `todo`, in this order, and dispatch each one that passes with the cistack:dispatch skill, until the coder limit says to wait. Post `build.mjs line` for each move.";
 
 function parseArgs(argv) {
@@ -82,12 +83,13 @@ const isDone = (ticket) => ticket.status.toLowerCase() === "done";
 const inScope = (scope, ticket) => (scope.everything ? true : scope.specs ? scope.specs.includes(ticket.parent) : scope.tickets.includes(ticket.number));
 
 // Every issue on the board with what GitHub says of it, and those of them in the scope that are
-// tickets (an issue with no tickets of its own).
+// tickets: a sub-issue of a spec. A spec has tickets of its own, and one still being published has
+// none yet but no spec either, so an issue with no parent is never a ticket.
 function scoped(scope, opts) {
   const items = boardItems({ owner: opts.owner, number: opts.project });
   const facts = issueFacts(items.map((item) => item.number));
   const all = items.filter((item) => facts[item.number]).map((item) => ({ ...item, ...facts[item.number] }));
-  return { all, tickets: all.filter((t) => !t.isSpec && inScope(scope, t)) };
+  return { all, tickets: all.filter((t) => t.parent !== null && inScope(scope, t)) };
 }
 
 function validate(scope, all) {
@@ -98,8 +100,19 @@ function validate(scope, all) {
   for (const number of scope.tickets ?? []) {
     const found = all.find((t) => t.number === number);
     if (found?.isSpec) refuse(`#${number} is a spec. Name its tickets, or build the spec with --specs.`);
-    if (!found) refuse(`#${number} isn't a ticket on the board.`);
+    if (!found || found.parent === null) refuse(`#${number} isn't a ticket on the board: a ticket is a sub-issue of a spec.`);
   }
+}
+
+// The build's tickets that are under way with no agent on them: after a restart nobody is
+// coding, reviewing or testing them, and nothing else brings them back.
+function unattended(tickets) {
+  const busy = new Set((readCistack("status.json").agents ?? []).map((a) => a.issue));
+  const under = ["in progress", "in review", "in qa"];
+  return tickets
+    .filter((t) => t.state === "OPEN" && under.includes(t.status.toLowerCase()) && !busy.has(t.number))
+    .sort((a, b) => a.number - b.number)
+    .map((t) => ({ number: t.number, title: t.title, status: t.status, pr: t.prs.findLast((pr) => pr.state === "OPEN")?.number ?? null }));
 }
 
 function report(build, tickets) {
@@ -111,6 +124,8 @@ function report(build, tickets) {
     tickets: tickets.map(({ number, title, status }) => ({ number, title, status })),
     todo: todo.map(({ number, title }) => ({ number, title })),
     dispatch: DISPATCH,
+    resume: unattended(tickets),
+    resumeHow: RESUME,
   };
 }
 
@@ -131,7 +146,8 @@ function next(opts) {
   const build = readBuild();
   if (!build) return { running: false, todo: [] };
   const { tickets } = scoped(build.scope, opts);
-  if (!tickets.every(isDone)) return report(build, tickets);
+  // No tickets at all is not a finished build: the board read came back short.
+  if (!tickets.length || !tickets.every(isDone)) return report(build, tickets);
   setBuild(null);
   const done = tickets.map(merged);
   const lines = done.map((t) => `#${t.number} ${quoted(t.title)}${t.pr ? ` (pull request #${t.pr})` : ""}`);

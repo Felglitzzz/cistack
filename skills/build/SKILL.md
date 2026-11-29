@@ -11,7 +11,7 @@ A build is the owner's standing request to work through exactly what they named,
 node "${CLAUDE_PLUGIN_ROOT}/scripts/build.mjs" <command> ...
 ```
 
-The board's owner and number are in `docs/agents/issue-tracker.md`. A build only dispatches published tickets: grilling and publishing stay with `cistack:grill-with-docs` and `cistack:to-tickets`, and nothing is skipped or reordered by priority.
+The board's owner and number are in `docs/agents/issue-tracker.md`. A ticket is a sub-issue of a spec, so an issue with no parent, and a spec whose tickets are still being published, are never dispatched. A build only dispatches published tickets: grilling and publishing stay with `cistack:grill-with-docs` and `cistack:to-tickets`, and nothing is skipped or reordered by priority.
 
 ## Start
 
@@ -34,6 +34,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/build.mjs" next --owner <owner> --project <n
 ```
 
 - **`todo`** lists the tickets in Todo within the scope, in number order. Run `dispatch.mjs check --issue <n>` on each, in that order, and dispatch every one that passes with the `cistack:dispatch` skill, up to the coder limit and the shared resources. A ticket that has to wait (exit code 5) is skipped and checked again next time. One that isn't ready (exit code 4) is not forced: say why in one line.
+- **`resume`** lists the build's tickets that are under way (In progress, In review or In QA) with no agent on them, each with its open pull request. In a running session leave it alone: such a ticket may be between two rounds of a loop you are driving. After a restart or wake-up, which drops every agent, it is how a ticket gets its coder, review or QA back, and without it the build stalls: for each one, follow `resumeHow`. With a `pr`, run `review.mjs next --pr <pr> --owner <owner> --project <number>` and carry on with the `cistack:review-loop`, `cistack:qa-loop` or `cistack:merge-loop` skill as it says, as after any wake-up the owner has asked to continue. Without one, run `dispatch.mjs check` and `start` again, which continues in the ticket's worktree. Do this before dispatching the `todo` tickets, so the coder places go to work already under way first.
 - **`complete`** is true when every ticket in the scope is Done. The script has already removed the build from the status file. Post its `summary` in the project channel. If a spec's last ticket was among them, `cistack:signoff` follows as after any merge.
 
 Chain again after every merge, whether `merge.mjs merge` or `cleanup` printed it: its `recheck` says so while a build is running. A ticket outside the scope is never dispatched for the build, however ready it is.

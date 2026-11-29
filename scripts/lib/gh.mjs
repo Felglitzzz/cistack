@@ -11,6 +11,8 @@ export function gh(args, { input, hint } = {}) {
     return execFileSync(ghBin, [...ghPrefix, ...args], {
       encoding: "utf8",
       input,
+      // A whole board is a long answer; the default 1 MB would fail on a big one.
+      maxBuffer: 256 * 1024 * 1024,
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {

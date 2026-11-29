@@ -7,6 +7,7 @@
 - After a merge, the merge script's `merge` and `cleanup` print a `recheck` that, while a build is running, tells the coordinator to run `build.mjs next` and dispatch what passes the dispatch check, up to the coder limit. A ticket outside the scope is never dispatched for it (#41).
 - When every ticket in the scope is Done, `build.mjs next` removes the build from the status file and returns a summary for the coordinator to post. A pull request opening, review and QA passing and the merge already post in the project channel, so a build adds a line only for a ticket dispatched or blocked (#41).
 - New `cistack:build` skill for the coordinator; the dispatch, merge-loop and wake-up skills and the coordinator's instructions point to it, and the glossary defines **Build** (#41).
+- A ticket is a sub-issue of a spec: an issue with no parent, and a spec whose tickets are still being published, are never listed or named. `build.mjs next` also lists `resume`, the build's tickets In progress, In review or In QA with no agent on them, so a wake-up after a restart gives them their coder, review or QA back instead of stalling the build. It reads a board longer than 500 items whole, and never calls a build complete when none of its tickets is found (#41).
 - Not in this version: the 5-minute check for pull requests merged by hand during a build (#42).
 
 ## 0.16.0

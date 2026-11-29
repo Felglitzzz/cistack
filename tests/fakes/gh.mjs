@@ -3,7 +3,7 @@
 // FAKE_GH_STATE; every call is appended to its `calls` list.
 // Covers only the commands cistack scripts use.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
 
 const statePath = process.env.FAKE_GH_STATE;
 const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -21,7 +21,15 @@ function save() {
 
 function out(value) {
   save();
-  process.stdout.write(JSON.stringify(value));
+  // Write it all before exiting: a pipe takes a long answer in pieces, and exit would cut it off.
+  const bytes = Buffer.from(JSON.stringify(value));
+  for (let done = 0; done < bytes.length; ) {
+    try {
+      done += writeSync(1, bytes, done);
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+    }
+  }
   process.exit(0);
 }
 
@@ -314,7 +322,8 @@ if (group === "project" && command === "item-list") {
     const issue = state.issues.find((i) => i.number === number);
     return { id: item.id, status: item.status ?? undefined, title: issue?.title, content: { type: "Issue", number, url: item.url, title: issue?.title } };
   });
-  out({ items, totalCount: items.length });
+  // Like gh, it gives the first --limit items and the count of all of them.
+  out({ items: items.slice(0, Number(flag("--limit") ?? 30)), totalCount: items.length });
 }
 
 if (group === "project" && command === "item-add") {

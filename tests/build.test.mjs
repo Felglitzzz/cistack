@@ -39,6 +39,11 @@ function seed(p, rows) {
   });
 }
 
+// Replaces the rows on the board only, leaving the issues in the repository as they are.
+function seed2(p, rows) {
+  p.patchState((s) => (s.projects[0].items = rows.map(([number, , status]) => ({ id: `PVTI_${number}`, url: `https://github.com/acme/widgets/issues/${number}`, status }))));
+}
+
 const numbers = (list) => list.map((x) => x.number);
 
 test("after the owner says build everything, the status file records a running build with that scope", (t) => {
@@ -110,11 +115,56 @@ test("a named build takes a ticket added later to a named spec, and none outside
   assert.deepEqual(numbers(tickets.ok(tickets.next()).todo), [41]);
 });
 
+test("a spec still being published, or an issue that is no sub-issue, is no ticket: nothing is dispatched on it and it can't be named", (t) => {
+  // #70 is a spec whose tickets aren't created yet, #71 a standalone issue.
+  const p = board(t, [...DAY, [70, null, "Todo"], [71, null, "Todo"]]);
+  p.ok(p.start("--everything"));
+  assert.deepEqual(numbers(p.ok(p.next()).todo), [41, 43, 51]);
+  assert.ok(!p.ok(p.next()).tickets.some((x) => [70, 71].includes(x.number)));
+  p.ok(p.stop());
+  for (const n of ["70", "71"]) {
+    const r = p.start("--tickets", n);
+    assert.equal(r.code, 4);
+    assert.match(r.stderr, new RegExp(`#${n} isn't a ticket`));
+  }
+});
+
+test("a standalone issue left open does not keep a build from completing", (t) => {
+  const p = board(t, [[39, null, "Done"], [41, 39, "Todo"], [71, null, "Todo"]]);
+  p.ok(p.start("--everything"));
+  seed(p, [[39, null, "Done"], [41, 39, "Done"], [71, null, "Todo"]]);
+  assert.equal(p.ok(p.next()).complete, true);
+});
+
 test("a ticket that has left Todo is not listed again", (t) => {
   const p = board(t);
   p.ok(p.start("--everything"));
   seed(p, DAY.map(([n, parent, status]) => [n, parent, n === 41 ? "In review" : status]));
   assert.deepEqual(numbers(p.ok(p.next()).todo), [43, 51]);
+});
+
+test("after a restart, next lists the build's tickets in progress, review or QA that no agent is working on, with their pull request", (t) => {
+  const p = board(t, [
+    [39, null, "Todo"],
+    [41, 39, "In progress"],
+    [42, 39, "In review"],
+    [43, 39, "In QA"],
+    [44, 39, "Blocked"],
+    [45, 39, "Todo"],
+    [46, 39, "In progress"],
+    [50, null, "Todo"],
+    [51, 50, "In review"],
+  ]);
+  p.patchState((s) => {
+    s.issues.find((i) => i.number === 42).closedBy = [{ number: 80, state: "OPEN", url: "https://github.com/acme/widgets/pull/80" }];
+    s.issues.find((i) => i.number === 43).closedBy = [{ number: 81, state: "OPEN", url: "https://github.com/acme/widgets/pull/81" }];
+  });
+  // Coder-1 is still on #41, so it is not unattended.
+  p.ok(p.start("--specs", "39"));
+  const json = p.ok(p.next());
+  assert.deepEqual(json.resume.map((x) => [x.number, x.status, x.pr]), [[42, "In review", 80], [43, "In QA", 81], [46, "In progress", null]]);
+  assert.deepEqual(numbers(json.todo), [45]);
+  assert.match(json.resumeHow, /review\.mjs next/);
 });
 
 test("when every ticket in the scope is Done the build is over: a summary is given and the status file no longer shows it", (t) => {
@@ -144,6 +194,28 @@ test("a build with a ticket still in progress is not over", (t) => {
   const json = p.ok(p.next());
   assert.equal(json.complete, false);
   assert.deepEqual(json.todo, []);
+  assert.ok(p.status().build);
+});
+
+test("a board longer than one page of items is read whole, so no ticket is missed", (t) => {
+  const rows = [[39, null, "Done"], [41, 39, "Done"]];
+  for (let n = 100; n < 640; n++) rows.push([n, 39, "Done"]);
+  rows.push([700, 39, "Todo"]);
+  const everything = board(t, rows);
+  everything.ok(everything.start("--everything"));
+  assert.deepEqual(numbers(everything.ok(everything.next()).todo), [700]);
+
+  const named = board(t, rows);
+  named.ok(named.start("--tickets", "700"));
+  assert.deepEqual(numbers(named.ok(named.next()).todo), [700]);
+});
+
+test("a build whose tickets can't be found on the board is not declared complete", (t) => {
+  const p = board(t);
+  p.ok(p.start("--tickets", "41"));
+  seed2(p, []);
+  const json = p.ok(p.next());
+  assert.equal(json.complete, false);
   assert.ok(p.status().build);
 });
 

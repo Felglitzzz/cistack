@@ -20,10 +20,13 @@ export function boardStatus({ owner, number, status, hint }) {
 }
 
 // The issues on the board and the status each one shows: [{ number, title, status }].
-// An item with no status has an empty one.
+// An item with no status has an empty one. A board longer than one page is read whole: when the
+// first page says there are more items than it holds, the list is asked for again with the count.
 export function boardItems({ owner, number }) {
-  const { items } = ghJson(["project", "item-list", String(number), "--owner", owner, "--format", "json", "--limit", "500"]);
-  return items
+  const list = (limit) => ghJson(["project", "item-list", String(number), "--owner", owner, "--format", "json", "--limit", String(limit)]);
+  let page = list(500);
+  if (page.totalCount > page.items.length) page = list(page.totalCount);
+  return page.items
     .filter((item) => item.content?.type === "Issue")
     .map((item) => ({ number: item.content.number, title: item.content.title ?? item.title, status: item.status ?? "" }));
 }

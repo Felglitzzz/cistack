@@ -11,6 +11,7 @@ import { startFakeR2 } from "./fakes/r2.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../scripts/qa.mjs");
 const reviewScript = resolve(here, "../scripts/review.mjs");
+const mergeScript = resolve(here, "../scripts/merge.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
@@ -221,6 +222,8 @@ function project(t, options = {}) {
     patchState,
     next: () => ok(run("next", "--pr", "60")),
     start: () => run("start", "--pr", "60", ...boardFlags),
+    // The owner's unverified acceptance, as the coordinator gives it.
+    accept: (items) => runScript(mergeScript, ["accept", "--pr", "60", "--items", items, "--reason", "The owner probed it by hand."]),
     reviewNext: () => ok(runScript(reviewScript, ["next", "--pr", "60", ...boardFlags])),
     // The coder pushes another commit to the pull request.
     push: (files = { "export.js": `export const rows = [${Math.random()}];\n` }) => {
@@ -684,6 +687,21 @@ test("an unverified run says how the owner accepts its unverified items, naming 
   assert.match(json.accept, /merge\.mjs" accept --pr 60 --items "C1,C2,End-to-end" --reason "<the owner's reason, in one line>"/);
   assert.match(json.accept, /--live "<how to confirm it live after the merge>"/);
   assert.match(json.accept, /this head commit only/i);
+});
+
+test("once the owner has accepted every unverified item, next leads on to the merge, for that head only", (t) => {
+  const p = running(t);
+  p.ok(p.post(goodReport({ criteria: [passed("C1"), unverified("C2")] })));
+  assert.equal(p.next().action, "owner");
+  assert.equal(p.accept("C1").code, 4, "a wrong item is refused and changes nothing");
+  assert.equal(p.next().action, "owner");
+  p.ok(p.accept("C2"));
+  const json = p.next();
+  assert.equal(json.action, "passed");
+  assert.equal(json.accepted, true);
+  assert.deepEqual(json.items, ["C2"]);
+  p.push();
+  assert.equal(p.next().action, "review", "a new head needs review and QA again");
 });
 
 test("a QA report posted by someone else doesn't count", (t) => {

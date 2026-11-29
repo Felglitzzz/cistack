@@ -6,7 +6,8 @@
 // Usage:
 //   node scripts/qa.mjs next --pr <n>
 //     For the coordinator: what the pull request needs now (review, qa, running,
-//     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it).
+//     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
+//     `accepted` once the owner has accepted every unverified item of this head).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in
@@ -47,7 +48,7 @@ import { git, onBase } from "./lib/git.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
-import { marker, pullRequest, qaReport, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
@@ -512,6 +513,8 @@ function next(opts) {
   if (report.result === "passed") return result("passed", { url: report.url });
   if (report.result === "failed") return result("fix", { url: report.url, message: fixMessage(pr, report) });
   const items = unverifiedItems(report);
+  // The owner accepted every unverified item for this head: the merge loop takes it from here.
+  if (qaPassed(pr)) return result("passed", { url: report.url, accepted: true, items });
   return result("owner", { url: report.url, unverified: report.unverified, items, accept: acceptMessage(pr, items) });
 }
 

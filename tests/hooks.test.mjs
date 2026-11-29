@@ -141,6 +141,170 @@ test("only the coordinator runs merge.mjs: no other role can give itself an over
   assert.equal(refusals(p).length, 4);
 });
 
+const OTHER_ROLES = ["cistack:coder", "cistack:qa", "cistack:reviewer", "cistack:advisor", "cistack:teacher", "coder"];
+const SCRIPT = "/plugin/scripts/merge.mjs";
+
+test("the merge guard lets every other role read the merge script and stage a change to it", (t) => {
+  const p = project(t);
+  const reading = [
+    "cat scripts/merge.mjs",
+    `cat "${SCRIPT}" | head -n 40`,
+    "cd /plugin && head -n 40 scripts/merge.mjs | nl | tail -5",
+    "wc -l scripts/merge.mjs && ls -l scripts/merge.mjs",
+    "grep -n override scripts/merge.mjs | wc -l",
+    "grep -rn override scripts hooks",
+    "sed -n '10,40p' scripts/merge.mjs",
+    "sed -n -e '/override/p' scripts/merge.mjs",
+    "sed -n '$p' scripts/merge.mjs",
+    "git diff origin/main -- scripts/merge.mjs",
+    "git log --oneline -- scripts/merge.mjs | head",
+    "git show HEAD:scripts/merge.mjs",
+    "git blame scripts/merge.mjs",
+    "git status --short scripts/merge.mjs",
+    "git add scripts/merge.mjs",
+    'git -C "/repo/.worktrees/ticket-36" diff origin/main -- scripts/merge.mjs',
+    'git -C "/repo/.worktrees/ticket-36" add scripts/merge.mjs',
+    'cd "/repo/.worktrees/ticket-36" && git diff --stat -- scripts/merge.mjs | cat',
+    "git diff HEAD -- scripts/merge.mjs; git status",
+  ];
+  for (const agent of OTHER_ROLES) {
+    for (const command of reading) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 0, `${agent}: ${command}\n${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+});
+
+test("the merge guard refuses every other role a command that names the merge script and does more than read it", (t) => {
+  const p = project(t);
+  const not = [
+    `node "${SCRIPT}" override --pr 60 --reason fine`,
+    "./scripts/merge.mjs merge --pr 60",
+    "scripts/merge.mjs merge",
+    "cp scripts/merge.mjs /tmp/merge-copy.mjs",
+    "mv scripts/merge.mjs /tmp/m.mjs",
+    "rm scripts/merge.mjs",
+    "touch scripts/merge.mjs",
+    "chmod +x scripts/merge.mjs",
+    "cat scripts/merge.mjs > /tmp/copy.mjs",
+    "cat scripts/merge.mjs>>/tmp/copy.mjs",
+    "cat < scripts/merge.mjs",
+    "cat scripts/merge.mjs 2>/dev/null",
+    "cat $(echo scripts/merge.mjs)",
+    "cat `echo scripts/merge.mjs`",
+    "cat scripts/merge.mjs | tee /tmp/x",
+    "cat scripts/merge.mjs | node",
+    "head scripts/merge.mjs | sh",
+    "xargs node < scripts/merge.mjs",
+    "sed -i 's/a/b/' scripts/merge.mjs",
+    "sed -n -i '1p' scripts/merge.mjs",
+    "sed -e 's/a/b/' scripts/merge.mjs",
+    "sed -n 's/a/b/p' scripts/merge.mjs",
+    "sed -n '1w /tmp/out' scripts/merge.mjs",
+    "sed -n '1e touch /tmp/x' scripts/merge.mjs",
+    "sed -n '1{p;q}' scripts/merge.mjs",
+    "sed -n -f /tmp/commands.sed scripts/merge.mjs",
+    "git commit scripts/merge.mjs -m change",
+    'git add scripts/merge.mjs && git commit -m "change it"',
+    "git checkout origin/main -- scripts/merge.mjs",
+    "git restore scripts/merge.mjs",
+    "git -c core.pager=cat log -- scripts/merge.mjs",
+    "git stash push scripts/merge.mjs",
+    'bash -c "node scripts/merge.mjs merge"',
+    'sh -c "cat scripts/merge.mjs"',
+    'eval "node scripts/merge.mjs"',
+    "cd /plugin && node scripts/merge.mjs cleanup --pr 60",
+    "env node scripts/merge.mjs merge --pr 60",
+    "FORCE=1 node scripts/merge.mjs merge --pr 60",
+    "timeout 60 node scripts/merge.mjs merge --pr 60",
+    "cat scripts/merge.mjs.bak && node scripts/merge.mjs",
+  ];
+  for (const agent of OTHER_ROLES) {
+    for (const command of not) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 2, `${agent}: ${command}`);
+      assert.match(r.stderr, /only the coordinator/i, command);
+    }
+  }
+  assert.equal(refusals(p).length, OTHER_ROLES.length * not.length);
+});
+
+test("the merge guard refuses inline code that mentions the merge script, however it reaches an interpreter", (t) => {
+  const p = project(t);
+  const inline = [
+    `node -e "import('${SCRIPT}').then((m) => m.default())"`,
+    `node -p "require('${SCRIPT}')"`,
+    `node --eval "import('scripts/merge.mjs')"`,
+    `node --input-type=module -e "await import('/plugin/scripts/merge.mjs')"`,
+    `python3 -c "import runpy; runpy.run_path('scripts/merge.mjs')"`,
+    `python -c 'print(open("scripts/merge.mjs").read())'`,
+    `perl -e 'system("node scripts/merge.mjs")'`,
+    `ruby -e 'load "scripts/merge.mjs"'`,
+    "node <<'EOF'\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    "node - <<'EOF'\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    "node << EOF\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    "cd /plugin && python3 <<EOF\nimport subprocess\nsubprocess.run(['node', 'scripts/merge.mjs'])\nEOF",
+    "node <<'EOF'\nawait import('/plugin/scripts/merge.mjs');",
+    `echo "import('/plugin/scripts/merge.mjs')" | node`,
+    `echo "import('/plugin/scripts/merge.mjs')" | node -`,
+    `printf 'x' && node <<< "import('/plugin/scripts/merge.mjs')"`,
+    "bash <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+    "sh <<EOF\nnode scripts/merge.mjs merge --pr 60\nEOF",
+    "cat <<'EOF' | node\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+  ];
+  for (const agent of OTHER_ROLES) {
+    for (const command of inline) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 2, `${agent}: ${command}`);
+      assert.match(r.stderr, /only the coordinator/i, command);
+    }
+  }
+});
+
+test("the merge guard lets a sentence that mentions the merge script through: a commit message, or a post on a script's input", (t) => {
+  const p = project(t);
+  const post = (body) => `node "/plugin/scripts/discord.mjs" say --as coder --name coder-17 --thread 1576591502170263773 <<'EOF'\n${body}\nEOF`;
+  const sentences = [
+    'git commit -m "Guard reads merge.mjs without running it"',
+    'git -C "/repo/.worktrees/ticket-36" commit -m "Allow cat scripts/merge.mjs for every role"',
+    "git commit -m 'The guard now tells reading scripts/merge.mjs from running it'",
+    'git commit -m "feat: merge guard tells reading from running" -m "Reading merge.mjs is allowed; node merge.mjs is not."',
+    "git commit -F - <<EOF\nGuard reads merge.mjs\n\nIt does not run it.\nEOF",
+    post("Changed scripts/merge.mjs? No: the guard doesn't touch it, and it can't be run by a coder."),
+    post("I read node scripts/merge.mjs override in the guard.\nLine two can't hurt."),
+    "gh pr create --title 'Guard reads merge.mjs' --body-file - <<'EOF'\nThe merge.mjs guard\nEOF",
+    'echo "The guard refuses node scripts/merge.mjs from a coder" | node "/plugin/scripts/discord.mjs" say --as coder --name coder-17',
+    "node <<'EOF'\nconsole.log('no mention here');\nEOF",
+  ];
+  for (const agent of OTHER_ROLES) {
+    for (const command of sentences) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 0, `${agent}: ${command}\n${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+});
+
+test("the merge guard leaves the coordinator, and a call that mentions nothing, as they were", (t) => {
+  const p = project(t);
+  const coordinator = [
+    `node "${SCRIPT}" override --pr 60 --reason fine`,
+    "cat scripts/merge.mjs > /tmp/copy.mjs",
+    `node -e "import('${SCRIPT}')"`,
+    "node <<'EOF'\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+  ];
+  for (const agent of [null, "cistack:coordinator"]) {
+    for (const command of coordinator) assert.equal(merge(p, command, { agent }).code, 0, `${agent}: ${command}`);
+  }
+  for (const command of ['node -e "console.log(1)"', "cat package.json > /tmp/x", "node <<< 'console.log(1)'", 'node --test "tests/**/*.test.mjs"', "git commit -m 'automerge.mjs and tests/merge.test.mjs'"]) {
+    assert.equal(merge(p, command, { agent: "cistack:coder" }).code, 0, command);
+  }
+  // The rules about gh pr merge are the same for every role.
+  const noQa = project(t, { qaPassed: false });
+  for (const agent of ["cistack:coder", "cistack:coordinator"]) assert.equal(merge(noQa, "gh pr merge 60 --squash", { agent }).code, 2, agent);
+});
+
 const push = (p, command, options) => fire(p, "push", "bash-git-push-main", { command, ...options });
 
 test("the push guard refuses any push to the base branch, however it is spelled, and logs it", (t) => {

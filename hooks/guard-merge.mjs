@@ -4,13 +4,16 @@
 // Refuses `gh pr merge` and the API calls that merge a pull request unless the reviewer
 // and QA have both passed the pull request's current head (or the owner overrode the
 // review's score for that head). Also refuses every role but the coordinator running
-// scripts/merge.mjs, so no other agent can give a pull request an override.
+// scripts/merge.mjs, so no other agent can give a pull request an override. Reading the
+// script (cat, git diff and the like) is allowed; scripts/lib/merge-script.mjs says how
+// the guard tells that from running it.
 // Reads a command line the way scripts/lib/shell.mjs can: a merge hidden where it
 // can't see (a variable, a script file) isn't caught.
 
 import { existsSync } from "node:fs";
 import { runHook } from "../scripts/lib/hook.mjs";
 import { fetchPullRequest, missingPasses } from "../scripts/lib/pr.mjs";
+import { mergeScriptReason } from "../scripts/lib/merge-script.mjs";
 import { simpleCommands } from "../scripts/lib/shell.mjs";
 
 const NOT_COORDINATOR = /(^|:)(coder|qa|reviewer|advisor|teacher)$/;
@@ -42,10 +45,11 @@ function verdict(selector) {
 
 function decide(input) {
   const command = input.tool_input?.command ?? "";
+  if (NOT_COORDINATOR.test(input.agent_type ?? "")) {
+    const reason = mergeScriptReason(command, input.cwd ?? process.cwd());
+    if (reason) return reason;
+  }
   for (const { argv, cwd } of simpleCommands(command, input.cwd ?? process.cwd())) {
-    if (NOT_COORDINATOR.test(input.agent_type ?? "") && argv.some((word) => /(^|\/)merge\.mjs$/.test(word))) {
-      return "Only the coordinator runs scripts/merge.mjs. Merging, overrides and cleanup are not for a coder, QA or a reviewer.";
-    }
     if (argv[0] !== "gh") continue;
     const selector = mergeSelector(argv);
     if (selector !== null) {

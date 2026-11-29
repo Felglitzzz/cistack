@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.1
+
+- The merge guard tells reading the merge script from running it. A `coder`, `qa`, `reviewer`, `advisor` or `teacher` can now read the script and stage a change to it: a line that names it is allowed when it is made only of `cd`, `cat`, `head`, `tail`, `nl`, `wc`, `grep`, `ls`, a print-only `sed -n` and `git diff`, `log`, `show`, `blame`, `status` or `add` (with or without `-C`), chained or piped, with no redirect or command substitution. Any other command that names it is refused, and so is inline code that mentions it: `node -e` or `-p`, `python -c`, and code piped or heredoc'd into an interpreter that was given no script file. A commit message or a post heredoc'd into a script's input that mentions it in a sentence is no longer refused. The coordinator, and the rules about `gh pr merge` and the merge APIs, are as before (#36).
+- `docs/limitations.md` says the guard does not see a script path built in a variable, matched by a wildcard, or run from a copy (#36).
+
 ## 0.18.0
 
 - Lessons. The coordinator records a lesson when you correct an agent, or when a reviewer's or QA's finding of the same kind comes back on two different pull requests. `scripts/lessons.mjs add` keeps them in `.cistack/lessons.json` (gitignored): what went wrong and what should have happened. The list holds at most 20 open lessons. The lesson that fills it prints `suggestRetro`, and a 21st is refused (exit code 5) until a retro makes room. Agents never load the list: no brief, hook or skill carries a lesson (#16).

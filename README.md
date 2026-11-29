@@ -2,7 +2,7 @@
 
 cistack is a Claude Code plugin that gives any repository a small AI software team. You talk to a coordinator. It grills you on a request until you agree on the decisions, writes a spec issue and ticket sub-issues on a GitHub Project board, and hands each ticket to a coder working in its own git worktree. Every pull request passes a fresh reviewer (code, standards, security) and then QA, which runs it from a clean checkout. The coordinator merges once both pass. You follow along, and step in, from Discord.
 
-> **Status: 0.17.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask and a teacher who explains merged work work, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
+> **Status: 0.18.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask, a teacher who explains merged work, and lessons and retros that turn mistakes into lasting fixes, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
 
 ## Install
 
@@ -72,6 +72,12 @@ It is never consulted without your OK. The coordinator offers it, "Want the advi
 The teacher explains work to you so you understand what was built and why. Start a message with `@teacher` in the project channel or any thread (`@teacher explain PR #12`, or a question about part of the codebase), or tell the coordinator in the terminal to "ask the teacher". It reads the pull request or the code and publishes a step-by-step page, with diagrams, as a private Artifact you can open on your phone, then posts the link in the thread you asked in, under its own name. The first time starts it, on the model you chose for it (Opus by default), and it stays running for the session, so each explanation builds on the last.
 
 After each merge the coordinator asks, once, "Want a walkthrough of pull request #n?", and the teacher explains it only if you say yes.
+
+## Lessons and retros
+
+When you correct an agent, or the same kind of finding from the reviewer or QA comes back on two different pull requests, the coordinator records a lesson: what went wrong and what should have happened. Lessons sit in `.cistack/lessons.json` (gitignored), capped at 20 open ones, and no agent ever loads them, so they cost nothing while the team works. When the list is full, and when a spec closes, the coordinator offers a retro.
+
+`/cistack:retro` (or a yes to that offer) reads the lessons and the session transcripts of your project and gives every open lesson one outcome: moved into a skill, a hook or a convention of your project, merged into another lesson, or dropped. It proposes first and changes nothing until you agree. A fix for your project becomes a ticket, so a coder builds it as a pull request in your repository, reviewed and QA'd like any other. A fix for cistack itself becomes a draft issue for the cistack repository: it takes out your repository's name, paths, code, secrets, links and Discord ids, links an open cistack issue that matches instead of duplicating it, and is shown to you in full. It is filed, as you, under your own `gh` login, only after you approve it. The retro is adapted from Matt Pocock's `retro`.
 
 ## Review
 

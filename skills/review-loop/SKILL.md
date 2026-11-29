@@ -28,6 +28,8 @@ Do what `action` says, then run it again. Exit code 4 means the pull request can
 - **`passed`**: the loop is over for this commit. Say so in the ticket thread and the project channel, with the pull request's link, the score and the commit. Go on to QA with the `cistack:qa-loop` skill. A later push needs a new round; `next` says whether it can start one or the owner has to allow it.
 - **`escalate`**: round 4 didn't end with a pass on the head, so the owner decides before anything else runs, a 5th review included. Post in the project channel: the pull request's link, the score, each open finding, where the coder and the reviewer disagreed (the pull request's comments hold both), and what you would do. Start nothing more on it until they answer. If they want another round, run `next` with `--owner-ok` until that round's verdict is posted, then without it.
 
+After each verdict with findings, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" findings`: when `repeats` names an item and the findings are the same kind on two different pull requests, record a lesson (see Lessons and retros in your instructions). Don't record the first occurrence.
+
 ## Who handles a round
 
 `handler` says whose round it is.

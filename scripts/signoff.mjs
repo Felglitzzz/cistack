@@ -12,13 +12,15 @@
 //     is {"<ticket>/<id>": "<evidence, in one line>"}, for a criterion QA's report doesn't
 //     cover: say what was done and where it can be seen.
 //   node scripts/signoff.mjs close --spec <n> [--evidence-file <file>]
-//     Closes the spec issue, with the summary as its comment, only when nothing is missing.
+//     Closes the spec issue, with the summary as its comment, only when nothing is missing,
+//     and prints `suggestRetro`: the coordinator offers the owner a retro (cistack:retro).
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed, 4 refused.
 
 import { acceptanceCriteria } from "./lib/criteria.mjs";
 import { die, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { specClosedMessage } from "./lib/lessons.mjs";
 import { fetchPullRequest, qaReport } from "./lib/pr.mjs";
 
 const USAGE = "usage: signoff.mjs check --spec <n> [--evidence-file <file>] | close --spec <n> [--evidence-file <file>]";
@@ -115,7 +117,7 @@ function close(opts) {
     refuse(`#${opts.spec} is not signed off: ${result.missing.length} acceptance criteria are missing evidence (${result.missing.map((m) => `#${m.ticket} ${m.id}`).join(", ")}). Propose follow-up tickets to the owner.`);
   }
   gh(["issue", "close", String(opts.spec), "--reason", "completed", "--comment", result.summary]);
-  return { spec: opts.spec, closed: true };
+  return { spec: opts.spec, closed: true, suggestRetro: specClosedMessage() };
 }
 
 const opts = parseArgs(process.argv.slice(2));

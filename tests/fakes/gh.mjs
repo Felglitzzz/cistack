@@ -179,6 +179,43 @@ if (group === "project" && (command === "view" || command === "field-list")) {
   out({ fields: [{ id: "PVTF_title", name: "Title" }, { id: project.status.id, name: "Status", options: project.status.options.map(({ id, name }) => ({ id, name })) }] });
 }
 
+// Issues of another repository, such as cistack's own: state.remote is {"owner/repo": [issue, ...]}.
+const remote = () => state.remote?.[flag("--repo")];
+const remoteIssue = (number) => remote()?.find((i) => i.number === Number(number));
+
+if (group === "issue" && command === "list" && flag("--repo")) {
+  if (!remote()) die(`GraphQL: Could not resolve to a Repository with the name '${flag("--repo")}'.`);
+  const wanted = (flag("--state") ?? "open").toUpperCase();
+  out(remote().filter((i) => wanted === "ALL" || (i.state ?? "OPEN") === wanted).map(({ number, title, url, state }) => ({ number, title, url, state: state ?? "OPEN" })));
+}
+
+if (group === "issue" && command === "view" && flag("--repo")) {
+  const issue = remoteIssue(args[2]);
+  if (!issue) die("GraphQL: Could not resolve to an issue");
+  out({ number: issue.number, title: issue.title, url: issue.url, state: issue.state ?? "OPEN" });
+}
+
+if (group === "issue" && command === "create" && flag("--repo")) {
+  if (!remote()) die(`GraphQL: Could not resolve to a Repository with the name '${flag("--repo")}'.`);
+  if (flag("--body-file") !== "-") die("fake gh: bodies come from stdin");
+  const number = (remote().at(-1)?.number ?? 0) + 1;
+  const url = `https://github.com/${flag("--repo")}/issues/${number}`;
+  remote().push({ number, title: flag("--title"), body: stdin, url, state: "OPEN", comments: [] });
+  save();
+  process.stdout.write(`${url}\n`);
+  process.exit(0);
+}
+
+if (group === "issue" && command === "comment" && flag("--repo")) {
+  const issue = remoteIssue(args[2]);
+  if (!issue) die("GraphQL: Could not resolve to an issue");
+  if (flag("--body-file") !== "-") die("fake gh: bodies come from stdin");
+  (issue.comments ??= []).push(stdin);
+  save();
+  process.stdout.write(`${issue.url}#issuecomment-${++seq}\n`);
+  process.exit(0);
+}
+
 if (group === "issue" && command === "create") {
   const title = flag("--title");
   if (state.failOn === title) die("HTTP 502: Bad Gateway");

@@ -50,6 +50,7 @@ Post one short message to the project channel with the `reply` tool, or print it
 - what is waiting on the owner, including unfinished grilling, interrupted publishing, escalated reviews and unverified QA runs;
 - the owner's messages still held for a role, and any that were never delivered;
 - a running build: its scope, when it started, and what you dispatched for it;
+- a full lesson list: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" status`, and when it prints `suggestRetro`, offer a retro;
 - anything that disagreed with GitHub and how you resolved it;
 - leftover worktrees, and the finished ones you removed.
 

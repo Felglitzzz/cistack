@@ -83,7 +83,7 @@ A recorded instance of an agent going wrong, with what should have happened inst
 _Avoid_: note, memory, learning
 
 **Retro**:
-A review of lessons and transcripts that turns repeated lessons into lasting changes to skills or hooks.
+A review of lessons and transcripts that gives every open lesson one outcome: moved into a lasting change to a skill, a hook or a project convention, merged into another lesson, or dropped.
 _Avoid_: postmortem, reflection
 
 ## Roles

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,11 @@ function repository(t, files = {}, plugins = {}) {
     const r = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, CLAUDE_CONFIG_DIR: config } });
     return { status: r.status, out: r.stdout, err: r.stderr, json: r.stdout.trim().startsWith("{") ? JSON.parse(r.stdout) : null };
   };
-  return { root, run, put, read: (path) => readFileSync(join(root, path), "utf8") };
+  const link = (path, target) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    symlinkSync(target, join(root, path));
+  };
+  return { base, root, run, put, link, read: (path) => readFileSync(join(root, path), "utf8") };
 }
 
 test("a repository with no clashing tooling reports nothing", (t) => {
@@ -391,4 +395,47 @@ test("a skill with no frontmatter is reported, and disabling it adds a frontmatt
   assert.equal(repo.read(".claude/skills/plain/SKILL.md"), "---\ndisable-model-invocation: true\n---\n# Plain\n\nDo the thing.\n");
   assert.equal(repo.read(".claude/commands/deploy.md"), "---\ndisable-model-invocation: true\n---\nDeploy.\n");
   assert.deepEqual(repo.run("scan").json.findings, []);
+});
+
+test("a skill folder that is a symlink is reported, in a project, in a plugin and under commands", (t) => {
+  const repo = repository(
+    t,
+    {
+      ".agents/skills/ship/SKILL.md": skill("ship"),
+      ".agents/commands/team/review.md": "Review.\n",
+      ".claude/settings.json": JSON.stringify({ enabledPlugins: { "linked@acme": true } }),
+    },
+    { "linked@acme": {} },
+  );
+  repo.link(".claude/skills/ship", "../../.agents/skills/ship");
+  repo.link(".claude/commands/team", "../../.agents/commands/team");
+  const installed = JSON.parse(readFileSync(join(repo.base, "claude", "plugins", "installed_plugins.json"), "utf8")).plugins["linked@acme"][0].installPath;
+  mkdirSync(join(installed, "elsewhere", "build"), { recursive: true });
+  writeFileSync(join(installed, "elsewhere", "build", "SKILL.md"), skill("build"));
+  mkdirSync(join(installed, "skills"), { recursive: true });
+  symlinkSync("../elsewhere/build", join(installed, "skills", "build"));
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(findings.map((f) => `${f.kind}:${f.name}`), ["skill:ship", "command:team:review", "plugin:linked@acme"]);
+  assert.match(findings[2].detail, /build/);
+});
+
+test("a broken link is skipped, and a link loop under commands finishes", (t) => {
+  const repo = repository(t, { ".claude/commands/deploy.md": "Deploy.\n" });
+  repo.link(".claude/skills/gone", "../../nowhere");
+  repo.link(".claude/commands/loop", "../commands");
+  repo.link(".claude/commands/self", "self");
+  const r = repo.run("scan");
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.json.findings.map((f) => f.name), ["deploy"]);
+});
+
+test("disabling a skill that is a symlink writes through it, and the note names the real file", (t) => {
+  const repo = repository(t, { ".agents/skills/ship/SKILL.md": skill("ship") });
+  repo.link(".claude/skills/ship", "../../.agents/skills/ship");
+  const r = repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "disable");
+  assert.equal(r.json.applied, true);
+  const real = join(realpathSync(repo.root), ".agents/skills/ship/SKILL.md");
+  assert.ok(r.json.note.includes(real), r.json.note);
+  assert.match(r.json.note, /link/);
+  assert.equal(repo.read(".agents/skills/ship/SKILL.md"), skill("ship", "disable-model-invocation: true\n"));
 });

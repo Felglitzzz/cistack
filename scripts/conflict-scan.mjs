@@ -9,7 +9,7 @@
 //   node scripts/conflict-scan.mjs taken --id <id> [--thread <grilling thread id>]
 // Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
 
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
@@ -21,7 +21,22 @@ const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|di
 const root = projectRoot();
 
 const read = (path) => (existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : null);
-const folders = (path) => (existsSync(path) ? readdirSync(path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : []);
+// What a folder holds, following symlinks (`npx skills add` installs skills as links) and
+// skipping a link that is broken or loops. Sorted by name.
+function entries(path) {
+  if (!existsSync(path)) return [];
+  return readdirSync(path)
+    .sort()
+    .flatMap((name) => {
+      try {
+        const stat = statSync(join(path, name));
+        return [{ name, path: join(path, name), directory: stat.isDirectory(), file: stat.isFile() }];
+      } catch {
+        return [];
+      }
+    });
+}
+const folders = (path) => entries(path).filter((e) => e.directory).map((e) => e.name);
 
 // A file's frontmatter lines: empty when it has none, since every field is optional.
 function frontmatter(text) {
@@ -43,15 +58,17 @@ function skillsIn(skillsFolder, label) {
 }
 
 // The command files in a folder of commands, subfolders included, that the model may invoke on its own.
-function commandsIn(commandsFolder, label, prefix = "") {
+// A folder is walked once, by its real path, so a link back up the tree can't make the walk loop.
+function commandsIn(commandsFolder, label, prefix = "", visited = new Set()) {
   if (!existsSync(commandsFolder)) return [];
-  return readdirSync(commandsFolder, { withFileTypes: true })
-    .sort((x, y) => (x.name < y.name ? -1 : 1))
-    .flatMap((entry) => {
-      if (entry.isDirectory()) return commandsIn(join(commandsFolder, entry.name), `${label}/${entry.name}`, `${prefix}${entry.name}:`);
-      const text = entry.name.endsWith(".md") ? read(join(commandsFolder, entry.name)) : null;
-      return text !== null && triggers(text) ? [{ name: `${prefix}${entry.name.slice(0, -3)}`, file: `${label}/${entry.name}` }] : [];
-    });
+  const real = realpathSync(commandsFolder);
+  if (visited.has(real)) return [];
+  visited.add(real);
+  return entries(commandsFolder).flatMap((entry) => {
+    if (entry.directory) return commandsIn(entry.path, `${label}/${entry.name}`, `${prefix}${entry.name}:`, visited);
+    const text = entry.file && entry.name.endsWith(".md") ? read(entry.path) : null;
+    return text !== null && triggers(text) ? [{ name: `${prefix}${entry.name.slice(0, -3)}`, file: `${label}/${entry.name}` }] : [];
+  });
 }
 
 const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
@@ -246,7 +263,9 @@ if (command === "scan") {
   if (choice === "disable" && (finding.kind === "skill" || finding.kind === "command")) {
     const path = join(root, finding.file);
     writeFileSync(path, slashOnly(readFileSync(path, "utf8")));
-    result = { ...result, applied: true, note: `${finding.file} is now slash-command only.` };
+    const real = realpathSync(path);
+    const through = real !== join(realpathSync(root), finding.file);
+    result = { ...result, applied: true, note: through ? `${finding.file} is a link, so the change was written through it into ${real}, which other projects or tools may share and which may be outside this project. It is slash-command only.` : `${finding.file} is now slash-command only.` };
   } else if (choice === "disable") {
     result = { ...result, note: BY_HAND[finding.kind](finding) };
   }

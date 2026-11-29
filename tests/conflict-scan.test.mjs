@@ -87,8 +87,8 @@ test("reports hooks that already post to Discord, by their command or by the scr
   assert.deepEqual(
     findings.map(({ kind, name, file }) => ({ kind, name, file })),
     [
-      { kind: "hook", name: "curl -s -X POST $DISCORD_WEBHOOK_URL -d done", file: ".claude/settings.json" },
-      { kind: "hook", name: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs"', file: ".claude/settings.local.json" },
+      { kind: "hook", name: "Stop hook 1", file: ".claude/settings.json" },
+      { kind: "hook", name: "SubagentStop hook 1", file: ".claude/settings.local.json" },
     ],
   );
 });
@@ -238,12 +238,12 @@ test("first-spec hands the item to grilling as a request, in the order chosen, u
     ".claude/settings.json": hooks("curl $DISCORD_WEBHOOK_URL"),
   });
   assert.deepEqual(repo.run("first-specs").json.items, []);
-  const hook = "hook:.claude/settings.json:curl $DISCORD_WEBHOOK_URL";
+  const hook = "hook:.claude/settings.json:Stop:1";
   repo.run("choose", "--id", hook, "--choice", "first-spec");
   repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "first-spec");
   const { items } = repo.run("first-specs").json;
   assert.deepEqual(items.map((i) => i.id), [hook, "skill:.claude/skills/ship/SKILL.md"]);
-  assert.equal(items[0].request, "Remove the hook `curl $DISCORD_WEBHOOK_URL` (.claude/settings.json) from this project, so it no longer competes with cistack: a hook that already posts to Discord.");
+  assert.equal(items[0].request, "Remove the hook `Stop hook 1` (.claude/settings.json) from this project, so it no longer competes with cistack: a hook that already posts to Discord.");
   assert.equal(repo.run("taken", "--id", hook).status, 0);
   assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), ["skill:.claude/skills/ship/SKILL.md"]);
   // Changing the choice takes it off the list.
@@ -266,4 +266,74 @@ test("a first-spec request for workflow rules names the file and its lines", (t)
     repo.run("first-specs").json.items[0].request,
     "Remove the workflow rules for agents in CLAUDE.md (lines 3, 4) from this project, so it no longer competes with cistack: workflow rules for agents.",
   );
+});
+
+test("a hook with a webhook URL in its command never has the URL in the scan, an id, a request or a choice's output", (t) => {
+  const secret = "https://discord.com/api/webhooks/123456/SECRETTOKEN";
+  const repo = repository(t, { ".claude/settings.local.json": hooks(`curl -s -X POST ${secret} -d done`) });
+  const scan = repo.run("scan");
+  const [finding] = scan.json.findings;
+  const chosen = repo.run("choose", "--id", finding.id, "--choice", "first-spec");
+  const specs = repo.run("first-specs");
+  for (const out of [scan.out, chosen.out, specs.out, readFileSync(join(repo.root, ".cistack", "conflicts.json"), "utf8")]) {
+    assert.ok(!out.includes("SECRETTOKEN"), out);
+  }
+  assert.equal(chosen.status, 0, chosen.err);
+});
+
+test("a rule line with a URL in it is shown without the URL", (t) => {
+  const repo = repository(t, { "CLAUDE.md": "Dispatch a subagent per ticket, then post to https://hooks.example.com/T0/SECRETTOKEN.\n" });
+  const scan = repo.run("scan");
+  assert.ok(!scan.out.includes("SECRETTOKEN"), scan.out);
+  assert.equal(scan.json.findings[0].lines[0].text, "Dispatch a subagent per ticket, then post to <url>.");
+});
+
+test("a plugin finding names the settings file that enables it, which the disable note points to", (t) => {
+  const repo = repository(
+    t,
+    {
+      ".claude/settings.json": JSON.stringify({ enabledPlugins: { "shared@acme": true, "both@acme": true } }),
+      ".claude/settings.local.json": JSON.stringify({ enabledPlugins: { "mine@acme": true, "both@acme": true } }),
+    },
+    {
+      "shared@acme": { "skills/build/SKILL.md": skill("build") },
+      "mine@acme": { "skills/build/SKILL.md": skill("build") },
+      "both@acme": { "skills/build/SKILL.md": skill("build") },
+    },
+  );
+  const files = Object.fromEntries(repo.run("scan").json.findings.map((f) => [f.name, f.file]));
+  assert.deepEqual(files, { "both@acme": ".claude/settings.local.json", "mine@acme": ".claude/settings.local.json", "shared@acme": ".claude/settings.json" });
+  const r = repo.run("choose", "--id", "plugin:mine@acme", "--choice", "disable");
+  assert.match(r.json.note, /settings\.local\.json/);
+});
+
+test("the next first spec waits while an earlier one's grilling is still open, and comes once it is published or dropped", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship"), ".claude/skills/deploy/SKILL.md": skill("deploy") });
+  const ship = "skill:.claude/skills/ship/SKILL.md";
+  const deploy = "skill:.claude/skills/deploy/SKILL.md";
+  repo.run("choose", "--id", ship, "--choice", "first-spec");
+  repo.run("choose", "--id", deploy, "--choice", "first-spec");
+  assert.equal(repo.run("first-specs").json.next.id, ship);
+
+  // Grilling on ship is open in thread 111.
+  assert.equal(repo.run("taken", "--id", ship, "--thread", "111").status, 0);
+  repo.put(".cistack/status.json", JSON.stringify({ grilling: [{ thread: "111", topic: "Remove ship" }] }));
+  let specs = repo.run("first-specs").json;
+  assert.equal(specs.next, null);
+  assert.deepEqual(specs.open.map((i) => i.id), [ship]);
+  assert.deepEqual(specs.items.map((i) => i.id), [deploy]);
+
+  // Publishing (or dropping) the spec removes its grilling entry.
+  repo.put(".cistack/status.json", JSON.stringify({ grilling: [], threads: { 111: { issue: 30 } } }));
+  specs = repo.run("first-specs").json;
+  assert.deepEqual(specs.open, []);
+  assert.equal(specs.next.id, deploy);
+});
+
+test("an item taken with no thread, as in the terminal, doesn't hold the next one", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship"), ".claude/skills/deploy/SKILL.md": skill("deploy") });
+  repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "first-spec");
+  repo.run("choose", "--id", "skill:.claude/skills/deploy/SKILL.md", "--choice", "first-spec");
+  repo.run("taken", "--id", "skill:.claude/skills/ship/SKILL.md");
+  assert.equal(repo.run("first-specs").json.next.id, "skill:.claude/skills/deploy/SKILL.md");
 });

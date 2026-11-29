@@ -102,7 +102,7 @@ Two agent workflows in one project compete, so find what is already there and le
 
 - `skill`: a skill in `.claude/skills/` the model can trigger on its own (it doesn't set `disable-model-invocation: true`);
 - `plugin`: a plugin this project enables, other than cistack, with skills the model can trigger on its own or a hook that posts to Discord. A plugin enabled here whose installed copy the scan can't find is listed too, to check by hand;
-- `hook`: a hook in `.claude/settings.json` or `.claude/settings.local.json` that already posts to Discord, by its command or by the project script it runs;
+- `hook`: a hook in `.claude/settings.json` or `.claude/settings.local.json` that already posts to Discord, by its command or by the project script it runs. The scan names it by its event and place (`Stop hook 1`) and never prints the command, which can hold a webhook URL: never open the file to read one out either;
 - `rule`: workflow rules for agents in `CLAUDE.md` or `AGENTS.md` (subagents, dispatching, orchestrating, an agent team or pipeline), with their line numbers. cistack's own `## Agent skills` block is left out;
 - `ci`: a CI workflow tied to another agent workflow, such as an agent that answers `@claude` or reviews pull requests, with the `markers` that tie it.
 
@@ -119,8 +119,8 @@ Otherwise show the findings, then take them **one at a time**. Lead each with a 
 Record each answer with `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" choose --id <id> --choice keep|disable|first-spec`, using the `id` as the scan printed it. It keeps the choices in `.cistack/conflicts.json`, and a later scan shows each finding's `choice` against it.
 
 - Disabling a **skill** sets it to slash-command only: the script writes `disable-model-invocation: true` into its `SKILL.md`, so only typing its command runs it. It prints `applied: true`; show the owner the changed file in the draft.
-- Disabling anything else, the script only records. It prints `applied: false` and a `note` saying what edit to make: turn a plugin off under `enabledPlugins` in `.claude/settings.json`, remove a hook, remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. Leave cistack's own `## Agent skills` block untouched.
-- **First spec** changes nothing now. Say that the coordinator will start grilling on it when it wakes up, before it takes any other request. Several first specs are taken one at a time, in the order chosen.
+- Disabling anything else, the script only records. It prints `applied: false` and a `note` saying what edit to make: turn a plugin off under `enabledPlugins` in the settings file the finding names, remove a hook, remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. Leave cistack's own `## Agent skills` block untouched.
+- **First spec** changes nothing now. Say that the coordinator will start grilling on it when it wakes up, before it takes any other request. Several first specs are grilled one at a time, in the order chosen, each once the one before is published or dropped.
 
 On a re-run, show each finding with its recorded `choice` and ask whether to keep it. A skill disabled earlier no longer shows, because it no longer clashes.
 

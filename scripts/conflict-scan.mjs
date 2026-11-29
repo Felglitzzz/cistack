@@ -6,7 +6,7 @@
 //   node scripts/conflict-scan.mjs scan
 //   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec
 //   node scripts/conflict-scan.mjs first-specs
-//   node scripts/conflict-scan.mjs taken --id <id>
+//   node scripts/conflict-scan.mjs taken --id <id> [--thread <grilling thread id>]
 // Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 
-const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec | first-specs | taken --id <id>`;
+const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec | first-specs | taken --id <id> [--thread <id>]`;
 
 const root = projectRoot();
 
@@ -52,9 +52,16 @@ const json = (path) => {
   }
 };
 
-// The commands a settings file's hooks run, across every event.
-const hookCommands = (settings) =>
-  Object.values(settings?.hooks ?? {}).flatMap((groups) => (Array.isArray(groups) ? groups : []).flatMap((group) => (group.hooks ?? []).map((hook) => hook.command).filter((c) => typeof c === "string")));
+// The hooks a settings file runs, each with its event and its place among that event's commands.
+// A command is only read, never reported: it can hold a webhook URL or a token.
+function hooksOf(settings) {
+  return Object.entries(settings?.hooks ?? {}).flatMap(([event, groups]) =>
+    (Array.isArray(groups) ? groups : [])
+      .flatMap((group) => (group.hooks ?? []).map((hook) => hook.command).filter((c) => typeof c === "string"))
+      .map((command, index) => ({ event, index: index + 1, command })),
+  );
+}
+const hookCommands = (settings) => hooksOf(settings).map((hook) => hook.command);
 
 // Whether a hook posts to Discord: its command says so, or a script of the project's it runs does.
 function postsToDiscord(command, dir = root) {
@@ -84,7 +91,7 @@ function ruleLines(text) {
   let own = false;
   text.split(/\r?\n/).forEach((line, index) => {
     if (/^#{1,6}\s/.test(line)) own = /^##\s+Agent skills\s*$/.test(line);
-    if (!own && RULES.some((rule) => rule.test(line))) found.push({ line: index + 1, text: line.trim() });
+    if (!own && RULES.some((rule) => rule.test(line))) found.push({ line: index + 1, text: line.trim().replace(/\bhttps?:\/\/\S*[^\s.,;:!?)'"`]/gi, "<url>") });
   });
   return found;
 }
@@ -119,12 +126,17 @@ function ciFindings() {
 // The plugins this project enables, other than cistack, that would clash with it.
 function pluginFindings() {
   const enabled = {};
-  for (const file of SETTINGS) Object.assign(enabled, json(join(root, file))?.enabledPlugins);
+  const setBy = {};
+  for (const file of SETTINGS) {
+    const plugins = json(join(root, file))?.enabledPlugins ?? {};
+    Object.assign(enabled, plugins);
+    for (const name of Object.keys(plugins)) setBy[name] = file;
+  }
   const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   const installed = json(join(config, "plugins", "installed_plugins.json"))?.plugins ?? {};
   const names = Object.keys(enabled).filter((name) => enabled[name] === true && !/^cistack@/.test(name)).sort();
   return names.flatMap((name) => {
-    const finding = (detail) => [{ id: `plugin:${name}`, kind: "plugin", name, file: ".claude/settings.json", detail }];
+    const finding = (detail) => [{ id: `plugin:${name}`, kind: "plugin", name, file: setBy[name], detail }];
     const dir = (installed[name] ?? []).map((entry) => entry.installPath).find((path) => typeof path === "string" && existsSync(path));
     if (!dir) return finding("a plugin enabled here whose installed copy was not found, so it could not be checked");
     const skills = selfTriggering(join(dir, "skills"), "skills").map((s) => s.name);
@@ -142,8 +154,8 @@ function scan() {
   }
   findings.push(...pluginFindings());
   for (const file of SETTINGS) {
-    for (const command of hookCommands(json(join(root, file)))) {
-      if (postsToDiscord(command)) findings.push({ id: `hook:${file}:${command}`, kind: "hook", name: command, file, detail: "a hook that already posts to Discord" });
+    for (const { event, index, command } of hooksOf(json(join(root, file)))) {
+      if (postsToDiscord(command)) findings.push({ id: `hook:${file}:${event}:${index}`, kind: "hook", name: `${event} hook ${index}`, file, detail: "a hook that already posts to Discord" });
     }
   }
   for (const file of ["AGENTS.md", "CLAUDE.md"]) {
@@ -214,14 +226,22 @@ if (command === "scan") {
   writeCistack("conflicts.json", { items: [...choices().filter((item) => item.id !== id), { ...finding, choice, request: request(finding) }] });
   console.log(JSON.stringify(result, null, 2));
 } else if (command === "first-specs") {
-  const items = choices().filter((item) => item.choice === "first-spec" && !item.taken);
-  console.log(JSON.stringify({ items: items.map(({ id, kind, name, file, request }) => ({ id, kind, name, file, request })) }, null, 2));
+  const brief = ({ id, kind, name, file, request }) => ({ id, kind, name, file, request });
+  const chosen = choices().filter((item) => item.choice === "first-spec");
+  // An item taken with a thread is open while the status file still lists the thread as grilling:
+  // publishing the spec or dropping the request removes the entry.
+  const grilling = (readCistack("status.json").grilling ?? []).map((g) => String(g.thread));
+  const open = chosen.filter((item) => item.taken && item.thread && grilling.includes(item.thread));
+  const items = chosen.filter((item) => !item.taken);
+  console.log(JSON.stringify({ items: items.map(brief), open: open.map(brief), next: open.length || !items.length ? null : brief(items[0]) }, null, 2));
 } else if (command === "taken") {
   const id = option(args, "--id");
+  const thread = option(args, "--thread");
   const items = choices();
   const item = items.find((i) => i.id === id && i.choice === "first-spec");
   if (!item) die(`${id ?? "That item"} was not chosen as a first-spec.\n${USAGE}`);
   item.taken = true;
+  if (thread) item.thread = String(thread);
   writeCistack("conflicts.json", { items });
   console.log(JSON.stringify({ id, taken: true }, null, 2));
 } else {

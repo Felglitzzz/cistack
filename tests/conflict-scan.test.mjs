@@ -1,0 +1,269 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const script = resolve(here, "../scripts/conflict-scan.mjs");
+
+// A repository with these tracked files, and a Claude config folder holding these installed plugins.
+function repository(t, files = {}, plugins = {}) {
+  const base = mkdtempSync(join(tmpdir(), "cistack-conflicts-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "repo");
+  const config = join(base, "claude");
+  execFileSync("git", ["init", "-q", "-b", "main", root]);
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  put("README.md", "# A project\n");
+  for (const [path, text] of Object.entries(files)) put(path, text);
+  const installed = {};
+  for (const [key, plugin] of Object.entries(plugins)) {
+    const installPath = join(config, "cache", key);
+    for (const [path, text] of Object.entries(plugin)) {
+      mkdirSync(dirname(join(installPath, path)), { recursive: true });
+      writeFileSync(join(installPath, path), text);
+    }
+    installed[key] = [{ scope: "user", installPath }];
+  }
+  mkdirSync(join(config, "plugins"), { recursive: true });
+  writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: installed }));
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, CLAUDE_CONFIG_DIR: config } });
+    return { status: r.status, out: r.stdout, err: r.stderr, json: r.stdout.trim().startsWith("{") ? JSON.parse(r.stdout) : null };
+  };
+  return { root, run, put, read: (path) => readFileSync(join(root, path), "utf8") };
+}
+
+test("a repository with no clashing tooling reports nothing", (t) => {
+  const repo = repository(t, {
+    "CLAUDE.md": "# Project\n\nRun `npm test` before you commit.\n",
+    ".claude/settings.json": JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }] } }),
+    ".github/workflows/ci.yml": "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n",
+  });
+  const r = repo.run("scan");
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.json.findings, []);
+});
+
+const skill = (name, extra = "") => `---\nname: ${name}\ndescription: Does ${name} things.\n${extra}---\n\n# ${name}\n`;
+
+test("reports a project skill the model can trigger on its own, and not one that is slash-command only", (t) => {
+  const repo = repository(t, {
+    ".claude/skills/ship/SKILL.md": skill("ship"),
+    ".claude/skills/release/SKILL.md": skill("release", "disable-model-invocation: true\n"),
+    ".claude/skills/loose/SKILL.md": skill("loose", "disable-model-invocation: false\n"),
+  });
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ id, kind, name, file }) => ({ id, kind, name, file })),
+    [
+      { id: "skill:.claude/skills/loose/SKILL.md", kind: "skill", name: "loose", file: ".claude/skills/loose/SKILL.md" },
+      { id: "skill:.claude/skills/ship/SKILL.md", kind: "skill", name: "ship", file: ".claude/skills/ship/SKILL.md" },
+    ],
+  );
+});
+
+const hooks = (command, event = "Stop") => JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: "command", command }] }] } });
+
+test("reports hooks that already post to Discord, by their command or by the script they run", (t) => {
+  const repo = repository(t, {
+    ".claude/settings.json": hooks("curl -s -X POST $DISCORD_WEBHOOK_URL -d done"),
+    ".claude/settings.local.json": hooks('node "$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs"', "SubagentStop"),
+    ".claude/hooks/notify.mjs": 'await fetch("https://discord.com/api/webhooks/1/x", { method: "POST" });\n',
+    ".claude/hooks/lint.mjs": "console.log('lint');\n",
+  });
+  repo.put(".claude/settings.json", JSON.stringify({
+    hooks: {
+      Stop: [{ hooks: [{ type: "command", command: "curl -s -X POST $DISCORD_WEBHOOK_URL -d done" }, { type: "command", command: "node .claude/hooks/lint.mjs" }] }],
+    },
+  }));
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ kind, name, file }) => ({ kind, name, file })),
+    [
+      { kind: "hook", name: "curl -s -X POST $DISCORD_WEBHOOK_URL -d done", file: ".claude/settings.json" },
+      { kind: "hook", name: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs"', file: ".claude/settings.local.json" },
+    ],
+  );
+});
+
+test("reports workflow rules for agents in CLAUDE.md and AGENTS.md, with their lines, and leaves cistack's own block alone", (t) => {
+  const repo = repository(t, {
+    "CLAUDE.md": [
+      "# Project",
+      "",
+      "Run `npm test` before you commit.",
+      "",
+      "## Agent workflow",
+      "",
+      "- Always dispatch a subagent for each ticket.",
+      "- Review every pull request with the reviewer agent before merging.",
+      "",
+      "## Agent skills",
+      "",
+      "- Commands: dispatch workers through `docs/agents/commands.md`.",
+      "",
+    ].join("\n"),
+    "AGENTS.md": "# Agents\n\nThe orchestrator spawns coders in worktrees.\n",
+  });
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ id, kind, file, lines }) => ({ id, kind, file, lines })),
+    [
+      { id: "rule:AGENTS.md", kind: "rule", file: "AGENTS.md", lines: [{ line: 3, text: "The orchestrator spawns coders in worktrees." }] },
+      {
+        id: "rule:CLAUDE.md",
+        kind: "rule",
+        file: "CLAUDE.md",
+        lines: [
+          { line: 5, text: "## Agent workflow" },
+          { line: 7, text: "- Always dispatch a subagent for each ticket." },
+          { line: 8, text: "- Review every pull request with the reviewer agent before merging." },
+        ],
+      },
+    ],
+  );
+});
+
+test("reports CI workflows tied to another agent workflow, with what ties them", (t) => {
+  const repo = repository(t, {
+    ".github/workflows/claude.yml": "name: claude\non:\n  issue_comment:\n    types: [created]\njobs:\n  claude:\n    if: contains(github.event.comment.body, '@claude')\n    steps:\n      - uses: anthropics/claude-code-action@v1\n",
+    ".github/workflows/review.yaml": "name: review\non: pull_request\njobs:\n  review:\n    steps:\n      - uses: coderabbitai/ai-pr-reviewer@latest\n",
+    ".github/workflows/ci.yml": "name: ci\non: push\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n      - run: eval $(ssh-agent) && npm i -g @anthropic-ai/claude-code && claude plugin validate .\n",
+  });
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ id, kind, file, markers }) => ({ id, kind, file, markers })),
+    [
+      { id: "ci:.github/workflows/claude.yml", kind: "ci", file: ".github/workflows/claude.yml", markers: ["@claude", "claude-code-action"] },
+      { id: "ci:.github/workflows/review.yaml", kind: "ci", file: ".github/workflows/review.yaml", markers: ["coderabbit"] },
+    ],
+  );
+});
+
+test("reports an enabled plugin with skills that trigger on their own or a hook that posts to Discord, and not cistack, an LSP plugin or a slash-command-only plugin", (t) => {
+  const repo = repository(
+    t,
+    {
+      ".claude/settings.json": JSON.stringify({
+        enabledPlugins: {
+          "factory@acme": true,
+          "notifier@acme": true,
+          "quiet@acme": true,
+          "lsp@acme": true,
+          "off@acme": false,
+          "cistack@cistack": true,
+          "gone@acme": true,
+        },
+      }),
+    },
+    {
+      "factory@acme": { "skills/build/SKILL.md": skill("build"), "skills/plan/SKILL.md": skill("plan", "disable-model-invocation: true\n") },
+      "notifier@acme": { "hooks/hooks.json": hooks("node ${CLAUDE_PLUGIN_ROOT}/post-to-discord.mjs") },
+      "quiet@acme": { "skills/plan/SKILL.md": skill("plan", "disable-model-invocation: true\n") },
+      "lsp@acme": { "README.md": "an LSP\n" },
+      "off@acme": { "skills/build/SKILL.md": skill("build") },
+      "cistack@cistack": { "skills/implement/SKILL.md": skill("implement") },
+    },
+  );
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(
+    findings.map(({ id, kind, name, detail }) => ({ id, kind, name, detail })),
+    [
+      { id: "plugin:factory@acme", kind: "plugin", name: "factory@acme", detail: "a plugin whose skills the model can trigger on its own: build" },
+      { id: "plugin:gone@acme", kind: "plugin", name: "gone@acme", detail: "a plugin enabled here whose installed copy was not found, so it could not be checked" },
+      { id: "plugin:notifier@acme", kind: "plugin", name: "notifier@acme", detail: "a plugin with a hook that already posts to Discord" },
+    ],
+  );
+});
+
+test("keep is recorded and shown against the finding on the next scan, leaving the file alone", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship") });
+  const before = repo.read(".claude/skills/ship/SKILL.md");
+  const r = repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "keep");
+  assert.equal(r.status, 0, r.err);
+  assert.equal(repo.read(".claude/skills/ship/SKILL.md"), before);
+  const [finding] = repo.run("scan").json.findings;
+  assert.equal(finding.id, "skill:.claude/skills/ship/SKILL.md");
+  assert.equal(finding.choice, "keep");
+});
+
+test("disable sets a skill to slash-command only, whether the key is missing or false", (t) => {
+  const repo = repository(t, {
+    ".claude/skills/ship/SKILL.md": skill("ship"),
+    ".claude/skills/loose/SKILL.md": skill("loose", "disable-model-invocation: false\n"),
+  });
+  for (const name of ["ship", "loose"]) {
+    const r = repo.run("choose", "--id", `skill:.claude/skills/${name}/SKILL.md`, "--choice", "disable");
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.json.applied, true);
+  }
+  assert.equal(repo.read(".claude/skills/ship/SKILL.md"), skill("ship", "disable-model-invocation: true\n"));
+  assert.equal(repo.read(".claude/skills/loose/SKILL.md"), skill("loose", "disable-model-invocation: true\n"));
+  assert.deepEqual(repo.run("scan").json.findings, []);
+});
+
+test("disable on anything but a skill is recorded and left for the owner's edit, changing no file", (t) => {
+  const repo = repository(t, { "CLAUDE.md": "Dispatch a subagent for every ticket.\n" });
+  const before = repo.read("CLAUDE.md");
+  const r = repo.run("choose", "--id", "rule:CLAUDE.md", "--choice", "disable");
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.json.applied, false);
+  assert.match(r.json.note, /CLAUDE\.md/);
+  assert.equal(repo.read("CLAUDE.md"), before);
+  assert.equal(repo.run("scan").json.findings[0].choice, "disable");
+});
+
+test("choose refuses an id the scan doesn't find and a choice that isn't one, writing nothing", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship") });
+  const unknown = repo.run("choose", "--id", "skill:.claude/skills/nope/SKILL.md", "--choice", "keep");
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.err, /nope/);
+  const bad = repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "delete");
+  assert.equal(bad.status, 1);
+  assert.match(bad.err, /keep, disable or first-spec/);
+  assert.ok(!existsSync(join(repo.root, ".cistack", "conflicts.json")));
+  assert.equal(repo.read(".claude/skills/ship/SKILL.md"), skill("ship"));
+});
+
+test("first-spec hands the item to grilling as a request, in the order chosen, until it is taken", (t) => {
+  const repo = repository(t, {
+    ".claude/skills/ship/SKILL.md": skill("ship"),
+    ".claude/settings.json": hooks("curl $DISCORD_WEBHOOK_URL"),
+  });
+  assert.deepEqual(repo.run("first-specs").json.items, []);
+  const hook = "hook:.claude/settings.json:curl $DISCORD_WEBHOOK_URL";
+  repo.run("choose", "--id", hook, "--choice", "first-spec");
+  repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "first-spec");
+  const { items } = repo.run("first-specs").json;
+  assert.deepEqual(items.map((i) => i.id), [hook, "skill:.claude/skills/ship/SKILL.md"]);
+  assert.equal(items[0].request, "Remove the hook `curl $DISCORD_WEBHOOK_URL` (.claude/settings.json) from this project, so it no longer competes with cistack: a hook that already posts to Discord.");
+  assert.equal(repo.run("taken", "--id", hook).status, 0);
+  assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), ["skill:.claude/skills/ship/SKILL.md"]);
+  // Changing the choice takes it off the list.
+  repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "keep");
+  assert.deepEqual(repo.run("first-specs").json.items, []);
+});
+
+test("taken refuses an id that was not handed to grilling", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship") });
+  repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "keep");
+  const r = repo.run("taken", "--id", "skill:.claude/skills/ship/SKILL.md");
+  assert.equal(r.status, 1);
+  assert.match(r.err, /first-spec/);
+});
+
+test("a first-spec request for workflow rules names the file and its lines", (t) => {
+  const repo = repository(t, { "CLAUDE.md": "# Project\n\nDispatch a subagent for every ticket.\nSpawn a reviewer agent per pull request.\n" });
+  repo.run("choose", "--id", "rule:CLAUDE.md", "--choice", "first-spec");
+  assert.equal(
+    repo.run("first-specs").json.items[0].request,
+    "Remove the workflow rules for agents in CLAUDE.md (lines 3, 4) from this project, so it no longer competes with cistack: workflow rules for agents.",
+  );
+});

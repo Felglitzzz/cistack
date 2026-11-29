@@ -1,0 +1,229 @@
+#!/usr/bin/env node
+// Onboarding's conflict scan: agent tooling already in a target project that would
+// clash with cistack, and the owner's choice for each item.
+//
+// Usage:
+//   node scripts/conflict-scan.mjs scan
+//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec
+//   node scripts/conflict-scan.mjs first-specs
+//   node scripts/conflict-scan.mjs taken --id <id>
+// Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
+
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
+import { die } from "./lib/cli.mjs";
+import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
+
+const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec | first-specs | taken --id <id>`;
+
+const root = projectRoot();
+
+const read = (path) => (existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : null);
+const folders = (path) => (existsSync(path) ? readdirSync(path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : []);
+
+// A skill file's frontmatter lines, or null when it has none.
+function frontmatter(text) {
+  const match = text?.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  return match ? match[1].split(/\r?\n/) : null;
+}
+
+const value = (lines, key) => lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1).trim().replace(/^["']|["']$/g, "");
+
+// The skills in a folder of skills that the model may trigger on its own.
+function selfTriggering(skillsFolder, label) {
+  const found = [];
+  for (const dir of folders(skillsFolder)) {
+    const lines = frontmatter(read(join(skillsFolder, dir, "SKILL.md")));
+    if (!lines || value(lines, "disable-model-invocation") === "true") continue;
+    found.push({ name: value(lines, "name") || dir, file: `${label}/${dir}/SKILL.md` });
+  }
+  return found;
+}
+
+const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
+const SIZE_LIMIT = 1_000_000;
+
+const json = (path) => {
+  try {
+    return JSON.parse(read(path) ?? "null");
+  } catch {
+    return null;
+  }
+};
+
+// The commands a settings file's hooks run, across every event.
+const hookCommands = (settings) =>
+  Object.values(settings?.hooks ?? {}).flatMap((groups) => (Array.isArray(groups) ? groups : []).flatMap((group) => (group.hooks ?? []).map((hook) => hook.command).filter((c) => typeof c === "string")));
+
+// Whether a hook posts to Discord: its command says so, or a script of the project's it runs does.
+function postsToDiscord(command, dir = root) {
+  if (/discord/i.test(command)) return true;
+  return command
+    .replace(/\$\{?CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)\}?/g, dir)
+    .split(/\s+/)
+    .map((word) => word.replace(/^["']|["']$/g, ""))
+    .some((word) => {
+      const path = isAbsolute(word) ? word : join(dir, word);
+      const inside = !relative(dir, path).startsWith("..");
+      return inside && existsSync(path) && statSync(path).isFile() && statSync(path).size <= SIZE_LIMIT && /discord/i.test(readFileSync(path, "utf8"));
+    });
+}
+
+// The workflow rules for agents in CLAUDE.md and AGENTS.md. cistack's own block is left out.
+const RULES = [
+  /\bsub-?agents?\b/i,
+  /\b(dispatch|orchestrat|spawn)\w*/i,
+  /\b(coordinator|reviewer|coder|QA) agents?\b/i,
+  /\bagents?\b.{0,40}\b(workflow|team|pipeline|factory|swarm)\b/i,
+  /\b(workflow|team|pipeline|factory|swarm)\b.{0,40}\bagents?\b/i,
+];
+
+function ruleLines(text) {
+  const found = [];
+  let own = false;
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (/^#{1,6}\s/.test(line)) own = /^##\s+Agent skills\s*$/.test(line);
+    if (!own && RULES.some((rule) => rule.test(line))) found.push({ line: index + 1, text: line.trim() });
+  });
+  return found;
+}
+
+// What ties a CI workflow to another agent workflow: the markers of agent tools that
+// run on pull requests and issues. The markers are names as they appear in the file.
+const CI_MARKERS = [
+  ["@claude", /@claude\b/],
+  ["claude-code-action", /claude-code-(action|security-review)/],
+  ["coderabbit", /coderabbit/i],
+  ["copilot", /copilot/i],
+  ["codex", /\bcodex\b/i],
+  ["qodo", /\b(qodo|pr-agent)\b/i],
+  ["greptile", /greptile/i],
+  ["sweep", /\bsweep(-ai)?\b/i],
+  ["devin", /\bdevin\b/i],
+  ["cursor", /\bcursor(-agent)?\b/i],
+  ["agent workflow", /\b(ai|agent)[- ](review|workflow|qa|triage)\b/i],
+];
+
+function ciFindings() {
+  const folder = join(root, ".github/workflows");
+  const files = existsSync(folder) ? readdirSync(folder).filter((name) => /\.ya?ml$/.test(name)).sort() : [];
+  return files.flatMap((name) => {
+    const text = read(join(folder, name)) ?? "";
+    const markers = CI_MARKERS.filter(([, pattern]) => pattern.test(text)).map(([marker]) => marker);
+    const file = `.github/workflows/${name}`;
+    return markers.length ? [{ id: `ci:${file}`, kind: "ci", name, file, detail: "a CI check tied to another agent workflow", markers }] : [];
+  });
+}
+
+// The plugins this project enables, other than cistack, that would clash with it.
+function pluginFindings() {
+  const enabled = {};
+  for (const file of SETTINGS) Object.assign(enabled, json(join(root, file))?.enabledPlugins);
+  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const installed = json(join(config, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  const names = Object.keys(enabled).filter((name) => enabled[name] === true && !/^cistack@/.test(name)).sort();
+  return names.flatMap((name) => {
+    const finding = (detail) => [{ id: `plugin:${name}`, kind: "plugin", name, file: ".claude/settings.json", detail }];
+    const dir = (installed[name] ?? []).map((entry) => entry.installPath).find((path) => typeof path === "string" && existsSync(path));
+    if (!dir) return finding("a plugin enabled here whose installed copy was not found, so it could not be checked");
+    const skills = selfTriggering(join(dir, "skills"), "skills").map((s) => s.name);
+    const details = [];
+    if (skills.length) details.push(`a plugin whose skills the model can trigger on its own: ${skills.join(", ")}`);
+    if (hookCommands(json(join(dir, "hooks", "hooks.json"))).some((command) => postsToDiscord(command, dir))) details.push("a plugin with a hook that already posts to Discord");
+    return details.length ? finding(details.join("; ")) : [];
+  });
+}
+
+function scan() {
+  const findings = [];
+  for (const { name, file } of selfTriggering(join(root, ".claude/skills"), ".claude/skills")) {
+    findings.push({ id: `skill:${file}`, kind: "skill", name, file, detail: "a skill the model can trigger on its own" });
+  }
+  findings.push(...pluginFindings());
+  for (const file of SETTINGS) {
+    for (const command of hookCommands(json(join(root, file)))) {
+      if (postsToDiscord(command)) findings.push({ id: `hook:${file}:${command}`, kind: "hook", name: command, file, detail: "a hook that already posts to Discord" });
+    }
+  }
+  for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+    const lines = ruleLines(read(join(root, file)) ?? "");
+    if (lines.length) findings.push({ id: `rule:${file}`, kind: "rule", name: file, file, detail: "workflow rules for agents", lines });
+  }
+  return [...findings, ...ciFindings()];
+}
+
+const CHOICES = ["keep", "disable", "first-spec"];
+
+// A skill's text with `disable-model-invocation: true` in its frontmatter, so that only a slash command runs it.
+function slashOnly(text) {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const lines = match[1].split(/\r?\n/);
+  const index = lines.findIndex((line) => line.startsWith("disable-model-invocation:"));
+  if (index >= 0) lines[index] = "disable-model-invocation: true";
+  else lines.push("disable-model-invocation: true");
+  return `---${eol}${lines.join(eol)}${eol}---${text.slice(match[0].length)}`;
+}
+
+// What the owner's "disable" means for each kind of finding that isn't a skill: the
+// edit is theirs to approve, so the script changes nothing.
+const BY_HAND = {
+  plugin: (f) => `Turn the plugin off for this project: set "${f.name}" to false under enabledPlugins in ${f.file}. Show the owner the change first.`,
+  hook: (f) => `Remove the hook from ${f.file}. Show the owner the change first.`,
+  rule: (f) => `Remove or reword the workflow rules in ${f.file} that the scan lists, leaving the Agent skills block alone. Show the owner the change first.`,
+  ci: (f) => `Edit ${f.file} so the check no longer depends on the other agent workflow, or delete the workflow. Show the owner the change first.`,
+};
+
+// The request grilling starts from when the owner makes removing an item the first spec.
+const REQUESTS = {
+  skill: (f) => `Remove the skill \`${f.name}\` (${f.file})`,
+  plugin: (f) => `Remove the plugin \`${f.name}\``,
+  hook: (f) => `Remove the hook \`${f.name}\` (${f.file})`,
+  rule: (f) => `Remove the workflow rules for agents in ${f.file} (lines ${f.lines.map((l) => l.line).join(", ")})`,
+  ci: (f) => `Remove the CI workflow \`${f.name}\` (${f.file})`,
+};
+const request = (f) => `${REQUESTS[f.kind](f)} from this project, so it no longer competes with cistack: ${f.detail}.`;
+
+function option(args, name) {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+}
+
+const [command, ...args] = process.argv.slice(2);
+const choices = () => readCistack("conflicts.json").items ?? [];
+
+if (command === "scan") {
+  const recorded = Object.fromEntries(choices().map((item) => [item.id, item.choice]));
+  const findings = scan().map((finding) => (recorded[finding.id] ? { ...finding, choice: recorded[finding.id] } : finding));
+  console.log(JSON.stringify({ findings }, null, 2));
+} else if (command === "choose") {
+  const id = option(args, "--id");
+  const choice = option(args, "--choice");
+  if (!id || !CHOICES.includes(choice)) die(`Give --id and --choice, which is keep, disable or first-spec.\n${USAGE}`);
+  const finding = scan().find((f) => f.id === id);
+  if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
+  let result = { id, choice, applied: false };
+  if (choice === "disable" && finding.kind === "skill") {
+    const path = join(root, finding.file);
+    writeFileSync(path, slashOnly(readFileSync(path, "utf8")));
+    result = { ...result, applied: true, note: `${finding.file} is now slash-command only.` };
+  } else if (choice === "disable") {
+    result = { ...result, note: BY_HAND[finding.kind](finding) };
+  }
+  writeCistack("conflicts.json", { items: [...choices().filter((item) => item.id !== id), { ...finding, choice, request: request(finding) }] });
+  console.log(JSON.stringify(result, null, 2));
+} else if (command === "first-specs") {
+  const items = choices().filter((item) => item.choice === "first-spec" && !item.taken);
+  console.log(JSON.stringify({ items: items.map(({ id, kind, name, file, request }) => ({ id, kind, name, file, request })) }, null, 2));
+} else if (command === "taken") {
+  const id = option(args, "--id");
+  const items = choices();
+  const item = items.find((i) => i.id === id && i.choice === "first-spec");
+  if (!item) die(`${id ?? "That item"} was not chosen as a first-spec.\n${USAGE}`);
+  item.taken = true;
+  writeCistack("conflicts.json", { items });
+  console.log(JSON.stringify({ id, taken: true }, null, 2));
+} else {
+  die(USAGE);
+}

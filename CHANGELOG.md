@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.0
+
+- Conflict scan, onboarding's section G. `scripts/conflict-scan.mjs scan` finds agent tooling in the project that would clash with cistack and prints it as findings: project skills and enabled plugins the model can trigger on its own, hooks that already post to Discord (by their command or the project script they run), workflow rules for agents in `CLAUDE.md` or `AGENTS.md` with their line numbers (cistack's own `## Agent skills` block left out), and CI workflows tied to another agent workflow. A repository with none gets an empty list, and onboarding says nothing more about it (#17).
+- For each finding the owner chooses keep, disable or first spec, recorded with `conflict-scan.mjs choose` in the gitignored `.cistack/conflicts.json`. Disabling a skill sets it to slash-command only (`disable-model-invocation: true` in its `SKILL.md`); disabling a plugin, hook, rule or CI workflow is recorded with a note on the edit to make, which onboarding shows the owner and makes only when approved (#17).
+- First spec: `conflict-scan.mjs first-specs` lists the items the owner chose to remove first, each with a ready request. Wake-up starts grilling on the first one before taking other requests and marks it `taken`; the rest wait their turn (#17).
+
 ## 0.18.0
 
 - Lessons. The coordinator records a lesson when you correct an agent, or when a reviewer's or QA's finding of the same kind comes back on two different pull requests. `scripts/lessons.mjs add` keeps them in `.cistack/lessons.json` (gitignored): what went wrong and what should have happened. The list holds at most 20 open lessons. The lesson that fills it prints `suggestRetro`, and a 21st is refused (exit code 5) until a retro makes room. Agents never load the list: no brief, hook or skill carries a lesson (#16).

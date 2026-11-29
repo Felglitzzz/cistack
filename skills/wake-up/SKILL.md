@@ -47,7 +47,7 @@ Post one short message to the project channel with the `reply` tool, or print it
 
 - open specs, and their tickets by status: todo, in progress, in review, in QA, blocked;
 - each open pull request's review: its round and score, or that it passed, and then where its QA stands;
-- what is waiting on the owner, including unfinished grilling, interrupted publishing, escalated reviews and unverified QA runs;
+- what is waiting on the owner, including unfinished grilling, a first spec from the conflict scan you are starting on, the ones still to come, interrupted publishing, escalated reviews and unverified QA runs;
 - the owner's messages still held for a role, and any that were never delivered;
 - a running build: its scope, when it started, and what you dispatched for it;
 - a full lesson list: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" status`, and when it prints `suggestRetro`, offer a retro;
@@ -56,4 +56,10 @@ Post one short message to the project channel with the `reply` tool, or print it
 
 Leave out anything empty. A quiet project gets a one-line "Nothing in progress. Ready for work."
 
-Write the reconciled `.cistack/status.json`. Then wait for the owner.
+Write the reconciled `.cistack/status.json`.
+
+## 6. Start with a first spec
+
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" first-specs` lists the clashing tooling the owner chose, in onboarding's conflict scan, to remove as the first spec. Read it before you post step 5's report, so the report can say you are starting on it. It prints `items`, each with a ready `request`. With none, this step does nothing. Otherwise the first item is the owner's first request: it comes before anything the owner brings. Once the report is posted, use the `cistack:grill-with-docs` skill on its `request`, exactly as for a request the owner brought. Once grilling's thread is open (or, without Discord, once you begin in the terminal), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" taken --id <id>`, so the next wake-up doesn't hand it over again; the `grilling` entry in the status file carries it from there. List the other items in the report as waiting on the owner: each is grilled in its turn, after the spec before it is published or the owner drops it. Never dispatch a coder or start a build for it: nothing is built until grilling and `cistack:to-tickets` are done.
+
+With no first spec, wait for the owner.

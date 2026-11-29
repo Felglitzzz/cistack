@@ -2,7 +2,7 @@
 
 cistack is a Claude Code plugin that gives any repository a small AI software team. You talk to a coordinator. It grills you on a request until you agree on the decisions, writes a spec issue and ticket sub-issues on a GitHub Project board, and hands each ticket to a coder working in its own git worktree. Every pull request passes a fresh reviewer (code, standards, security) and then QA, which runs it from a clean checkout. The coordinator merges once both pass. You follow along, and step in, from Discord.
 
-> **Status: 0.11.1, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff and routing your messages to a role work, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
+> **Status: 0.13.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role and an advisor you can ask work, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
 
 ## Install
 
@@ -53,9 +53,15 @@ Ask for a whole spec and the coordinator dispatches every ready ticket, several 
 
 ## Talk to a role
 
-In a ticket thread, start a message with `@qa`, `@reviewer`, `@coder-2` (or `@coder`), `@advisor` or `@teacher` and it reaches that role on that ticket. Leave the name out and it reaches whoever is working on the ticket: the reviewer or QA while one runs, otherwise the coder. The coordinator reacts 👀 to every message it passes on, and the role answers in the thread. If the role isn't running, such as a reviewer between rounds, your message is held for the next one started on that ticket. (This version has no advisor or teacher yet.)
+In a ticket thread, start a message with `@qa`, `@reviewer`, `@coder-2` (or `@coder`) or `@teacher` and it reaches that role on that ticket. (`@advisor` works in any thread and the project channel: see below.) Leave the name out and it reaches whoever is working on the ticket: the reviewer or QA while one runs, otherwise the coder. The coordinator reacts 👀 to every message it passes on, and the role answers in the thread. If the role isn't running, such as a reviewer between rounds, your message is held for the next one started on that ticket. (This version has no teacher yet.)
 
 Everything else is the coordinator's: the project channel, spec threads, `@coordinator`, a ticket nobody is working on, and your answer to a question the coordinator asked you.
+
+## The advisor
+
+The advisor is a second view for you to think alongside. Start a message with `@advisor` in the project channel or any thread, or tell the coordinator in the terminal to "ask the advisor". The first time starts it, on the model you chose for it (Fable by default), and it stays running for the session. It answers in the thread you asked in, under its own name, or to the coordinator when you asked in the terminal.
+
+It is never consulted without your OK. The coordinator offers it, "Want the advisor's view?", once after grilling and once when it takes over a pull request at review round 3, and asks it only if you say yes. The advisor advises whoever asked and never gives orders to other roles: anything it suggests for them goes through the coordinator, and you decide.
 
 ## Review
 

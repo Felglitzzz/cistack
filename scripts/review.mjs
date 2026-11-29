@@ -13,8 +13,9 @@
 // Usage:
 //   node scripts/review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok]
 //     For the coordinator: what the pull request needs now (review, answer, passed or
-//     escalate), the brief and model for a fresh reviewer or the message for the coder. A push
-//     after a pass moves the ticket back to In review.
+//     escalate), the brief and model for a fresh reviewer or the message for the coder, and
+//     `offerAdvisor` when the coordinator takes over at round 3. A push after a pass moves
+//     the ticket back to In review.
 //     --owner-ok: the owner allowed going on past round 4.
 //   node scripts/review.mjs post --pr <n> --file <verdict.json>
 //     For the reviewer, with the file its brief names. Posting deletes that file and any other
@@ -296,6 +297,8 @@ function next(opts) {
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
   if (action === "review") Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, state) });
+  // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
+  if (action === "review" && round === 3) result.offerAdvisor = true;
   if (action === "answer") result.message = answerMessage(pr, latest);
   return result;
 }

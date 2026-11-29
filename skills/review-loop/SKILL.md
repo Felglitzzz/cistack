@@ -37,3 +37,5 @@ Do what `action` says, then run it again. Exit code 4 means the pull request can
 - **`owner`** (after round 4): the owner's decision, as under `escalate`, and any round they allow past 4.
 
 Say in the ticket thread when you take over at round 3. Without Discord, say all of this in the terminal.
+
+When `next` prints `offerAdvisor` (the round 3 review is about to start), end that message with "Want the advisor's view?" Do it once for this pull request, not each time `next` runs. Consult the advisor only after the owner says yes, with `route.mjs advisor --from coordinator --chat <the ticket thread>`, giving it the pull request, the findings, where the coder and the reviewer disagree and what you would do. Its answer is advice for the owner and you. A change it suggests for the coder or the reviewer is yours to decide and send, as above: it never goes to them directly.

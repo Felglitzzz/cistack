@@ -86,7 +86,7 @@ for (const [name, chat] of [
 ]) {
   test(`a message in ${name} is the coordinator's own, even when it starts with a role`, (t) => {
     const p = project(t);
-    for (const text of ["Where are we?", "@qa check the totals", "@advisor what do you think?"]) {
+    for (const text of ["Where are we?", "@qa check the totals", "@coordinator what do you think?"]) {
       const json = p.send(chat, text);
       assert.equal(json.to, "coordinator", `${name}: ${text}`);
       assert.equal(json.react, undefined);
@@ -144,7 +144,6 @@ test("only a role at the start of a message addresses it", (t) => {
 for (const [text, role] of [
   ["@reviewer look at the escaping", "reviewer"],
   ["@qa check an empty report", "qa"],
-  ["@advisor is CSV the right format?", "advisor"],
   ["@teacher explain the export", "teacher"],
 ]) {
   test(`${JSON.stringify(text)} is held while no ${role} is running`, (t) => {
@@ -237,7 +236,7 @@ test("starting a reviewer takes the place of one still recorded, and adds nothin
 
 test("start and stop are only for the reviewer: the other roles' scripts record them", (t) => {
   const p = project(t);
-  for (const args of [["start", "--issue", "41", "--role", "qa"], ["start", "--issue", "x", "--role", "reviewer"], ["stop", "--role", "reviewer"]]) {
+  for (const args of [["start", "--issue", "41", "--role", "qa"], ["start", "--issue", "x", "--role", "reviewer"], ["stop", "--role", "reviewer"], ["start", "--role", "teacher"]]) {
     const { code, stderr } = p.run(args);
     assert.equal(code, 1, args.join(" "));
     assert.match(stderr, /usage/);
@@ -276,4 +275,112 @@ test("messages given to a reviewer that ends without a verdict are held for the 
   assert.match(p.ok(startReviewer(p)).add, /> @reviewer look at the escaping\n\n> @reviewer and the commas$/);
   // The same when a new reviewer takes the place of one still recorded.
   assert.match(p.ok(startReviewer(p)).add, /escaping/);
+});
+
+// The advisor is the session's, not a ticket's: the owner can name it in any thread or the
+// project channel, and one stays running once started.
+const advisorRun = { name: "advisor", role: "advisor" };
+const ask = "@advisor is CSV the right format?";
+
+for (const [name, chat, where, thread] of [
+  ["a ticket's thread", TICKET_THREAD, /#41/, TICKET_THREAD],
+  ["a spec's thread", SPEC_THREAD, /#39/, SPEC_THREAD],
+  ["a grilling thread", "7777", /thread/, "7777"],
+  ["the project channel", CHANNEL, /project channel/, null],
+]) {
+  test(`${JSON.stringify(ask)} in ${name} starts the advisor when none is running, and says where to answer`, (t) => {
+    const p = project(t);
+    const json = p.send(chat, ask, "8001");
+    assert.deepEqual([json.to, json.deliver, json.agent, json.react, json.model], ["advisor", "start", "advisor", "👀", "fable"]);
+    assert.ok(json.text.includes(`> ${ask}`), json.text);
+    assert.match(json.text, where);
+    assert.match(json.text, /discord\.mjs" say --as advisor --name advisor/);
+    if (thread) assert.ok(json.text.includes(`--thread ${thread}`), json.text);
+    else assert.doesNotMatch(json.text, /--thread/);
+    assert.deepEqual(p.status().agents, [coder(), advisorRun]);
+    assert.equal(p.status().held, undefined, "nothing is held: the advisor starts now");
+  });
+}
+
+test("a message for the advisor goes to the one already running, which is not started twice", (t) => {
+  const p = project(t);
+  p.ticket(ask, "8001");
+  const json = p.send(SPEC_THREAD, "@advisor and the headers?", "8002");
+  assert.deepEqual([json.deliver, json.agent, json.react, json.model], ["send", "advisor", "👀", undefined]);
+  assert.match(json.text, /#39/, "it says which thread to answer in");
+  assert.deepEqual(p.status().agents, [coder(), advisorRun]);
+});
+
+test("the advisor starts on the model the owner chose for it", (t) => {
+  const p = project(t);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { advisor: "opus" } }));
+  assert.equal(p.ticket(ask).model, "opus");
+});
+
+test("a message without a role never goes to the advisor, even while it runs", (t) => {
+  const p = project(t, { agents: [coder(), advisorRun] });
+  assert.equal(p.ticket("How far are you?").agent, "coder-2");
+  const bare = project(t, { agents: [advisorRun] });
+  assert.equal(bare.ticket("How far are you?").to, "coordinator");
+});
+
+test("the advisor is reached in the thread of a closed ticket too", (t) => {
+  const p = project(t, { agents: [], gh: { issues: [issues[0], { ...issues[1], state: "CLOSED" }] } });
+  assert.equal(p.ticket(ask).deliver, "start");
+});
+
+test("the advisor's reply goes where the owner asked: its brief carries only that thread", (t) => {
+  const p = project(t);
+  const first = p.ticket(ask, "8001");
+  assert.ok(first.text.includes(`--thread ${TICKET_THREAD}`));
+  const second = p.send(CHANNEL, "@advisor what about the export?", "8002");
+  assert.doesNotMatch(second.text, new RegExp(TICKET_THREAD));
+});
+
+// "Ask the advisor", said in the terminal, and the coordinator's own consult once the owner
+// has said yes. Neither has a message to react to.
+const advise = (p, args, text) => {
+  writeFileSync(join(p.repo, "ask.txt"), text);
+  return p.run(["advisor", "--file", join(p.repo, "ask.txt"), ...args]);
+};
+
+test("the owner's ask in the terminal starts the advisor, and it answers the coordinator, not a thread", (t) => {
+  const p = project(t);
+  const json = p.ok(advise(p, ["--from", "owner"], "Should we split this spec?"));
+  assert.deepEqual([json.to, json.deliver, json.agent, json.model, json.react], ["advisor", "start", "advisor", "fable", undefined]);
+  assert.ok(json.text.includes("> Should we split this spec?"), json.text);
+  assert.match(json.text, /terminal/);
+  assert.doesNotMatch(json.text, /discord\.mjs/);
+  assert.deepEqual(p.status().agents, [coder(), advisorRun]);
+});
+
+test("the coordinator's consult, after the owner said yes, says so and names the thread to answer in", (t) => {
+  const p = project(t, { agents: [coder(), advisorRun] });
+  const json = p.ok(advise(p, ["--from", "coordinator", "--chat", TICKET_THREAD], "Round 3 of PR 60: the coder and reviewer disagree about quoting."));
+  assert.deepEqual([json.deliver, json.agent], ["send", "advisor"]);
+  assert.match(json.text, /coordinator asks/i);
+  assert.match(json.text, /owner said yes/i);
+  assert.ok(json.text.includes(`--thread ${TICKET_THREAD}`), json.text);
+  assert.ok(json.text.includes("> Round 3 of PR 60"), json.text);
+});
+
+test("every advisor message says the advisor advises whoever asked and directs nobody", (t) => {
+  const p = project(t);
+  assert.match(p.ticket(ask).text, /never tell another role what to do/i);
+});
+
+test("the advisor ask removes its message file, and refuses a missing file or a bad sender", (t) => {
+  const p = project(t);
+  advise(p, ["--from", "owner"], "hello");
+  assert.equal(existsSync(join(p.repo, "ask.txt")), false);
+  assert.equal(advise(p, ["--from", "someone"], "hello").code, 1);
+  assert.equal(p.run(["advisor", "--from", "owner", "--file", join(p.repo, "nothing.txt")]).code, 1);
+});
+
+test("an advisor that can't be reached is dropped with stop, so the next message starts a new one", (t) => {
+  const p = project(t);
+  p.ticket(ask, "8001");
+  p.ok(p.run(["stop", "--role", "advisor"]));
+  assert.deepEqual(p.status().agents, [coder()]);
+  assert.equal(p.ticket(ask, "8002").deliver, "start");
 });

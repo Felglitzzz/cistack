@@ -419,6 +419,22 @@ test("rounds 1-2 are the coder's, 3-4 the coordinator's, and an unpassed round 4
   assert.deepEqual(p.status().reviewRounds, { 60: 4 });
 });
 
+test("the coordinator is told to offer the advisor when it takes over at round 3, and not before or after", (t) => {
+  const p = project(t);
+  const first = p.next();
+  assert.deepEqual([first.round, first.action, first.offerAdvisor], [1, "review", undefined]);
+  p.ok(p.post(verdict([finding("risk")])));
+  p.ok(p.answer([dispute("R1-1")]));
+  assert.equal(p.next().offerAdvisor, undefined, "round 2 is the coder's");
+  p.ok(p.post(verdict([finding("risk")], { rulings: [upheld("R1-1")] })));
+  p.ok(p.answer([dispute("R2-1")]));
+  const takeover = p.next();
+  assert.deepEqual([takeover.round, takeover.handler, takeover.action, takeover.offerAdvisor], [3, "coordinator", "review", true]);
+  p.ok(p.post(verdict([finding("risk")], { rulings: [upheld("R2-1")] })));
+  const answer = p.next();
+  assert.deepEqual([answer.round, answer.action, answer.offerAdvisor], [3, "answer", undefined]);
+});
+
 test("no 5th review starts before the owner answers, even once round 4 is answered", (t) => {
   const p = project(t);
   failRounds(p, 4);

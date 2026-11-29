@@ -184,14 +184,17 @@ test("after a restart, next lists the build's tickets in progress, review or QA 
   assert.match(json.resumeHow, /review\.mjs next/);
 });
 
+const later = () => new Date(Date.now() + 60_000).toISOString();
+const mergedPr = (number, mergedAt) => [{ number, state: "MERGED", url: `https://github.com/acme/widgets/pull/${number}`, mergedAt }];
+
 test("when every ticket in the scope is Done the build is over: a summary is given and the status file no longer shows it", (t) => {
   const p = board(t);
   p.ok(p.start("--specs", "50"));
   p.patchState((s) => {
     const done = s.issues.find((i) => i.number === 51);
     done.state = "CLOSED";
-    done.closedBy = [{ number: 70, state: "MERGED", url: "https://github.com/acme/widgets/pull/70" }];
-    s.issues.find((i) => i.number === 52).closedBy = [{ number: 71, state: "MERGED", url: "https://github.com/acme/widgets/pull/71" }];
+    done.closedBy = mergedPr(70, later());
+    s.issues.find((i) => i.number === 52).closedBy = mergedPr(71, later());
     s.projects[0].items.find((i) => i.id === "PVTI_51").status = "Done";
   });
   const json = p.ok(p.next());
@@ -202,6 +205,34 @@ test("when every ticket in the scope is Done the build is over: a summary is giv
   assert.match(json.summary, /#52 Ticket 52 \(pull request #71\)/);
   assert.equal(p.status().build, undefined);
   assert.deepEqual(p.ok(p.show()), { running: false });
+});
+
+test("the summary counts only what merged during the build, not the Done tickets the board already had", (t) => {
+  // #39's tickets: #80 and #81 merged before the build, #82 was closed as not planned (Done, no pull
+  // request), and #41 and #43 merge while it runs.
+  const rows = [[39, null, "Todo"], [80, 39, "Done"], [81, 39, "Done"], [82, 39, "Done"], [41, 39, "Todo"], [43, 39, "Todo"]];
+  const p = board(t, rows);
+  p.patchState((s) => {
+    s.issues.find((i) => i.number === 80).closedBy = mergedPr(90, "2020-01-01T00:00:00.000Z");
+    s.issues.find((i) => i.number === 81).closedBy = mergedPr(91, "2020-02-01T00:00:00.000Z");
+    s.issues.find((i) => i.number === 82).state = "CLOSED";
+  });
+  p.ok(p.start("--everything"));
+  assert.deepEqual(numbers(p.ok(p.next()).todo), [41, 43]);
+  p.patchState((s) => {
+    for (const [number, pr] of [[41, 92], [43, 93]]) {
+      const issue = s.issues.find((i) => i.number === number);
+      issue.state = "CLOSED";
+      issue.closedBy = mergedPr(pr, later());
+    }
+    for (const id of ["PVTI_41", "PVTI_43"]) s.projects[0].items.find((i) => i.id === id).status = "Done";
+  });
+  const json = p.ok(p.next());
+  assert.equal(json.complete, true);
+  assert.deepEqual(numbers(json.merged), [41, 43]);
+  assert.match(json.summary, /^Build done: 2 tickets merged\./);
+  assert.equal(json.summary.split("\n").length, 3);
+  assert.doesNotMatch(json.summary, /#80|#81|#82/);
 });
 
 test("a build with a ticket still in progress is not over", (t) => {

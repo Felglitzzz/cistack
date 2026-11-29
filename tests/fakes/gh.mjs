@@ -104,7 +104,7 @@ if (group === "api" && command === "graphql") {
           state: issue.state ?? "OPEN",
           parent: issue.parent ? { number: issue.parent } : null,
           subIssues: { totalCount: state.issues.filter((i) => i.parent === number).length },
-          closedByPullRequestsReferences: { nodes: (issue.closedBy ?? []).map(({ number, state, url }) => ({ number, state, url })) },
+          closedByPullRequestsReferences: { nodes: (issue.closedBy ?? []).map(({ number, state, url, mergedAt }) => ({ number, state, url, mergedAt: mergedAt ?? null })) },
         };
         return [`i${number}`, node ?? null];
       }),

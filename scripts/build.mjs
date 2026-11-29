@@ -129,7 +129,9 @@ function report(build, tickets) {
   };
 }
 
-const merged = (ticket) => ({ number: ticket.number, title: ticket.title, pr: ticket.prs.findLast((pr) => pr.state === "MERGED")?.number ?? null });
+// The pull request that merged the ticket during the build, or null: one merged before the build
+// started, and a ticket with no merged pull request, were not the build's work.
+const mergedDuring = (ticket, since) => ticket.prs.findLast((pr) => pr.state === "MERGED" && Date.parse(pr.mergedAt) >= Date.parse(since))?.number ?? null;
 
 function start(opts) {
   if (readBuild()) refuse("A build is already running. Stop it first, or let it finish.");
@@ -149,8 +151,8 @@ function next(opts) {
   // No tickets at all is not a finished build: the board read came back short.
   if (!tickets.length || !tickets.every(isDone)) return report(build, tickets);
   setBuild(null);
-  const done = tickets.map(merged);
-  const lines = done.map((t) => `#${t.number} ${quoted(t.title)}${t.pr ? ` (pull request #${t.pr})` : ""}`);
+  const done = tickets.map((t) => ({ number: t.number, title: t.title, pr: mergedDuring(t, build.startedAt) })).filter((t) => t.pr);
+  const lines = done.map((t) => `#${t.number} ${quoted(t.title)} (pull request #${t.pr})`);
   return {
     running: false,
     complete: true,

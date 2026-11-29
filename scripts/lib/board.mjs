@@ -35,11 +35,11 @@ export function boardItems({ owner, number }) {
 
 // What GitHub says about several issues at once: { <number>: { title, state, parent, isSpec, prs } }, where
 // `parent` is the spec's number or null, `isSpec` says it has tickets of its own, and `prs` are the pull
-// requests that closed or would close it.
+// requests that closed or would close it, with when each merged.
 export function issueFacts(numbers) {
   if (!numbers.length) return {};
   const [owner, name] = ghJson(["repo", "view", "--json", "nameWithOwner"]).nameWithOwner.split("/");
-  const fields = "number title state parent { number } subIssues { totalCount } closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number state url } }";
+  const fields = "number title state parent { number } subIssues { totalCount } closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number state url mergedAt } }";
   const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${numbers.map((n) => `i${n}: issue(number: ${n}) { ${fields} }`).join(" ")} } }`;
   const { repository } = ghJson(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables: { owner, name } }) }).data;
   const facts = {};

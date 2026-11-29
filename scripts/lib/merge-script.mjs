@@ -10,15 +10,15 @@
 // script. What can't be seen: a path built in a variable or by a wildcard, or a copy of
 // the script (docs/limitations.md).
 
-import { simpleCommands } from "./shell.mjs";
+import { SHELLS, simpleCommands } from "./shell.mjs";
 
 const RUNNING = "Only the coordinator runs scripts/merge.mjs. Merging, overrides and cleanup are not for a coder, QA or a reviewer.";
 const NOT_READING = `${RUNNING} Reading it is allowed: a line that names it may hold only cd, cat, head, tail, nl, wc, grep, ls, sed -n that prints, and git (with or without -C <directory>) diff, log, show, blame, status or add, with no redirect or command substitution. Run anything else on its own line, without naming the script.`;
 const TEXT_ONLY = `${RUNNING} A line that mentions it, in a message or a post, may hold only reading commands, echo, printf, git (with or without -C <directory>), gh, and an interpreter or shell given a script file, with no redirect: text could be written to a file and run. Run anything else on its own line.`;
+const UNSURE = `${RUNNING} A # right after a redirect may or may not start a comment, so the guard can't tell what the rest of the line runs.`;
 const INLINE = `${RUNNING} Code given to an interpreter on its command line or input is refused when it mentions the script.`;
 
 const MENTION = /(^|[^\w-])merge\.mjs(?![\w-])/i;
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const RUNNERS = new Set(["xargs", "parallel"]);
 const READERS = new Set(["cat", "head", "tail", "nl", "wc", "grep", "ls"]);
 const GIT_READS = new Set(["diff", "log", "show", "blame", "status", "add"]);
@@ -62,10 +62,14 @@ function names(argv) {
   return argv.some((word, i) => MENTION.test(word) && (!/\s/.test(word) || i < text));
 }
 
-// The line with what quotes hold, and escaped characters, blanked out and its length kept,
-// and the quote still open at its end.
+// The line with what quotes hold, and escaped characters, blanked out and its length kept;
+// the quote still open at its end; where a comment starts (-1 for none), and whether the
+// # that starts it follows a redirect, where a shell may not read it as a comment. A # is
+// a comment only at the start of a word outside quotes, and blanks the rest of the line.
 function blank(text, quote) {
   let out = "";
+  let comment = -1;
+  let unsure = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
@@ -84,26 +88,33 @@ function blank(text, quote) {
     } else if (ch === "\\" && i + 1 < text.length) {
       out += "__";
       i++;
+    } else if (ch === "#" && (i === 0 || /[\s;|&()<>]/.test(text[i - 1]))) {
+      comment = i;
+      unsure = i > 0 && /[<>]/.test(text[i - 1]);
+      out += " ".repeat(text.length - i);
+      break;
     } else {
       out += ch;
     }
   }
-  return [out, quote];
+  return [out, quote, comment, unsure];
 }
 
-// The command line without the bodies of its heredocs, and the bodies. A body is text on
+// The command line without its comments and the bodies of its heredocs, and the bodies. A body is text on
 // a command's input, never a command. One with no closing line runs to the end, as in a shell.
 function splitHeredocs(command) {
   const lines = command.split("\n");
   const kept = [];
   const bodies = [];
   let quote = null;
+  let unsure = false;
   let i = 0;
   while (i < lines.length) {
-    const [blanked, open] = blank(lines[i], quote);
+    const [blanked, open, comment, after] = blank(lines[i], quote);
     quote = open;
+    unsure ||= after;
     const line = lines[i++];
-    kept.push(line);
+    kept.push(comment === -1 ? line : line.slice(0, comment));
     for (const marker of blanked.matchAll(/(?<!<)<<(?!<)(-?)/g)) {
       const word = line.slice(marker.index + marker[0].length).match(/^\s*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|()<>'"]+))/);
       if (!word) continue;
@@ -114,7 +125,7 @@ function splitHeredocs(command) {
       bodies.push(body.join("\n"));
     }
   }
-  return { stripped: kept.join("\n"), bodies };
+  return { stripped: kept.join("\n"), bodies, unsure };
 }
 
 // The line with a space put before each redirect, so that `node<<EOF` is node and a redirect.
@@ -161,7 +172,7 @@ function takesCode(argv) {
 // An interpreter or shell run on a real script file: its input is the script's, not code.
 function runsFile(argv) {
   if (!INTERPRETERS.some(([name]) => name.test(argv[0])) && !SHELLS.has(argv[0])) return false;
-  return !takesCode(argv);
+  return !takesCode(argv) && !(SHELLS.has(argv[0]) && argv.some((word) => /^-[a-z]*c[a-z]*$/.test(word)));
 }
 
 // A command that may share a line with a message or a post that mentions the script:
@@ -214,7 +225,9 @@ function reads(argv) {
 
 // The reason to refuse a command line from a role other than the coordinator, or null.
 export function mergeScriptReason(command, cwd) {
-  const { stripped, bodies } = splitHeredocs(command);
+  const { stripped, bodies, unsure } = splitHeredocs(command);
+  // Past a # the guard may not be reading what the shell does, so it doesn't read it at all.
+  if (unsure && (MENTION.test(command) || MENTION.test(command.replace(/['"\\]/g, "")))) return UNSURE;
   const text = [stripped, ...bodies].join("\n");
   // Quotes and backslashes can split the name (merge.mj''s), which the shell joins again.
   if (!MENTION.test(text) && !MENTION.test(text.replace(/['"\\]/g, ""))) return null;

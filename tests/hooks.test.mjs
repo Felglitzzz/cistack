@@ -290,6 +290,19 @@ test("the merge guard refuses inline code that mentions the merge script, howeve
     'echo "node scripts/merge.mjs override --pr 69 --reason x" > /tmp/m.sh && sh /tmp/m.sh',
     `echo "node scripts/merge.mjs override --pr 69 --reason x" | tee /tmp/m.sh`,
     "printf 'node scripts/merge.mjs override' >> /tmp/m.sh",
+    // A # that starts a comment hides a heredoc marker from the shell, so the next line runs.
+    "echo # <<true\nnode scripts/merge.mjs override --pr 69 --reason x\ntrue",
+    "echo hi # <<true\nnode scripts/merge.mjs override --pr 69 --reason x\ntrue",
+    "git status;# <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "echo hi # it's here\nnode scripts/merge.mjs override --pr 69 --reason x",
+    "cat x >#c <<EOF\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    // A shell the guard knows reads its -c script and its input like any other.
+    "ksh -c sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "fish -c sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "dash<<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    // One it doesn't know is not let through when code with the script goes to it.
+    "somesh -c sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "unknown-shell <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
     // The path split by quotes in code the shell runs.
     "bash<<EOF\nnode scripts/merge.mj''s merge --pr 60\nEOF",
   ];
@@ -319,6 +332,9 @@ test("the merge guard lets a sentence that mentions the merge script through: a 
     'git add tests/hooks.test.mjs && git commit -m "Guard reads merge.mjs"',
     'git commit -m "Guard reads merge.mjs" && git push origin ticket/36-merge-guard',
     'cd /repo && git -C /repo commit -q -m "mention merge.mjs"',
+    'git commit -m "Guard reads merge.mjs" # it\'s only a message',
+    "git commit -m \"a # b <<EOF\" -m \"mention merge.mjs\"",
+    "git status # mentions scripts/merge.mjs here\ngit diff",
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of sentences) {

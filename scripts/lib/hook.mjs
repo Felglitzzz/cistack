@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { appendCistack } from "./project.mjs";
 
 // The main checkout's root from a directory inside it or inside one of its worktrees.
-function rootOf(dir) {
+export function rootOf(dir) {
   if (!dir || !existsSync(dir)) return null;
   try {
     const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+- After each compaction of the coordinator's context, a `SessionStart` hook (`hooks/after-compaction.mjs`, registered for the `compact` source only) adds instructions to reconcile with GitHub and `.cistack/status.json`, as wake-up does. A startup, resume or `/clear` adds nothing, nor does a project that isn't onboarded or a session started as another role (#51).
+- The coordinator posts after a compaction only if something disagreed with GitHub, or a review, QA run or merge it was running has to be picked up again. Unlike wake-up, it keeps the entries for agents still running, since the session didn't end (#51).
+- Not yet confirmed live: that Claude Code runs the hook after a real compaction, and that it gives the hook `agent_type` for a session started with `--agent` (#51).
+
 ## 0.13.0
 
 - The advisor. Write `@advisor` at the start of a message in the project channel or any thread, or tell the coordinator in the terminal to "ask the advisor", and the coordinator starts it on the first message, on the model you chose for it (Fable by default). It then stays running for the session and keeps its place in `.cistack/status.json` as an agent with no ticket. `scripts/route.mjs message` routes it, and the new `route.mjs advisor --from owner|coordinator --file <path> [--chat <id>]` covers the terminal and the coordinator's own consult. `route.mjs stop --role advisor` drops one that can't be reached. A message with no role never goes to the advisor (#14).

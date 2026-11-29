@@ -136,6 +136,23 @@ test("a standalone issue left open does not keep a build from completing", (t) =
   assert.equal(p.ok(p.next()).complete, true);
 });
 
+test("another repository's cards on a shared board are left out: they neither break the build nor lend their status", (t) => {
+  const p = board(t);
+  // #99 has no issue in this repository; #42 here is In progress, but the other repository's #42 is Done.
+  p.patchState((s) => {
+    s.projects[0].items.push(
+      { id: "PVTI_x99", url: "https://github.com/other/thing/issues/99", status: "Todo", repository: "other/thing" },
+      { id: "PVTI_x42", url: "https://github.com/other/thing/issues/42", status: "Done", repository: "other/thing" },
+      { id: "PVTI_x41", url: "https://github.com/other/thing/issues/41", status: "In review", repository: "other/thing" },
+    );
+  });
+  p.ok(p.start("--everything"));
+  const json = p.ok(p.next());
+  assert.deepEqual(numbers(json.todo), [41, 43, 51]);
+  assert.deepEqual(json.tickets.filter((x) => x.number === 42).map((x) => x.status), ["In progress"]);
+  assert.equal(json.tickets.filter((x) => x.number === 41).length, 1);
+});
+
 test("a ticket that has left Todo is not listed again", (t) => {
   const p = board(t);
   p.ok(p.start("--everything"));

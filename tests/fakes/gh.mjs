@@ -320,7 +320,7 @@ if (group === "project" && command === "item-list") {
   const items = (project.items ?? []).map((item) => {
     const number = Number(item.url.split("/").at(-1));
     const issue = state.issues.find((i) => i.number === number);
-    return { id: item.id, status: item.status ?? undefined, title: issue?.title, content: { type: "Issue", number, url: item.url, title: issue?.title } };
+    return { id: item.id, status: item.status ?? undefined, title: issue?.title, content: { type: "Issue", number, repository: item.repository ?? state.repo, url: item.url, title: issue?.title } };
   });
   // Like gh, it gives the first --limit items and the count of all of them.
   out({ items: items.slice(0, Number(flag("--limit") ?? 30)), totalCount: items.length });

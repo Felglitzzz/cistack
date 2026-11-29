@@ -142,6 +142,16 @@ export function project(t, options = {}) {
       ],
       ...extra,
     });
+  // QA's report when it could not exercise some items: nothing failed, and each is named by id.
+  const qaUnverified = (items = ["C2"]) =>
+    qa("unverified", {
+      unverified: items.map((item) => `${item} unverified: needs a live Claude Code session`),
+      unverifiedItems: items,
+      criteria: [
+        { id: "C1", criterion: "The button downloads a CSV file.", verdict: items.includes("C1") ? "unverified" : "passed", evidence: "Clicked it, got a CSV." },
+        { id: "C2", criterion: "An empty report downloads only the header row.", verdict: items.includes("C2") ? "unverified" : "passed", evidence: "Downloaded an empty report." },
+      ],
+    });
   if (reviewed) review();
   if (qaPassed) qa();
 
@@ -186,6 +196,7 @@ export function project(t, options = {}) {
     ok,
     review,
     qa,
+    qaUnverified,
     addComment,
     commit,
     moveBase,
@@ -201,6 +212,7 @@ export function project(t, options = {}) {
     overrides: () => (existsSync(join(repo, ".cistack/overrides.json")) ? JSON.parse(readFileSync(join(repo, ".cistack/overrides.json"), "utf8")) : {}),
     column: () => state().projects[0].items?.find((i) => i.url.endsWith("/41"))?.status ?? null,
     comments: () => state().prs[0].comments,
+    labels: () => state().prs[0].labels ?? [],
     worktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)),
     branches: () => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split("\n"),
     remoteBranches: () => git(repo, "ls-remote", "--heads", "origin").split("\n").map((l) => l.split("\t")[1]),

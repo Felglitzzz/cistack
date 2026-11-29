@@ -362,3 +362,176 @@ test("the section the conflict hint names exists in the coder's skill, with the 
   for (const step of [/origin\/<base> -- <file>/, /gh pr view/, /both sides' intent/, /BLOCKED/, /full tests|whole agreed checks/, /--force-with-lease/, /## Conflict resolution/]) assert.match(section, step);
   assert.match(readFileSync(join(scripts, "../skills/merge-loop/SKILL.md"), "utf8"), /Resolving a merge conflict/);
 });
+
+const accept = (p, items = "C2", ...more) => p.merge("accept", "--pr", "60", "--items", items, "--reason", "Needs a live Claude Code session; the owner probed it by hand.", ...more);
+
+test("after the owner accepts every unverified item, the head is no longer missing QA and merges", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  const before = p.comments().length;
+  const json = p.ok(accept(p));
+  assert.deepEqual([json.head, json.items], [p.head, ["C2"]]);
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(merged(p), true);
+  assert.equal(p.comments().length, before + 1);
+});
+
+test("an acceptance is refused unless the head's QA report is unverified, and names exactly its unverified items", (t) => {
+  const none = project(t, { qaPassed: false });
+  const a = accept(none);
+  assert.equal(a.code, 4, a.stderr);
+  assert.match(a.stderr, /hasn't reported/);
+
+  const passed = project(t);
+  const b = accept(passed);
+  assert.equal(b.code, 4, b.stderr);
+  assert.match(b.stderr, /is passed, not unverified/);
+
+  const stale = project(t, { qaPassed: false });
+  stale.qaUnverified(["C2"]);
+  stale.patchState((s) => (s.prs[0].head = stale.commit({ "more.js": "export {};\n" })));
+  assert.match(accept(stale).stderr, /hasn't reported/);
+
+  const named = project(t, { qaPassed: false });
+  named.qaUnverified(["C2"]);
+  const stray = accept(named, "C1,C2");
+  assert.equal(stray.code, 4, stray.stderr);
+  assert.match(stray.stderr, /C1 isn't unverified/);
+  const other = accept(named, "audit");
+  assert.equal(other.code, 4, other.stderr);
+
+  const several = project(t, { qaPassed: false });
+  several.qaUnverified(["C1", "C2"]);
+  const left = accept(several, "C1");
+  assert.equal(left.code, 4, left.stderr);
+  assert.match(left.stderr, /Name every unverified item: C2 is left out/);
+
+  for (const refused of [none, passed, stale, named, several]) {
+    assert.deepEqual(refused.overrides(), {});
+    assert.deepEqual(refused.labels(), []);
+    assert.ok(!refused.comments().some((c) => /accepted by owner/.test(c.body)));
+  }
+  for (const blocked of [none, stale, named, several]) assert.ok(blocked.ok(blocked.merge("next", "--pr", "60")).missing.includes("qa"));
+});
+
+test("an agreed check named with a space or a comma can be accepted by its name", (t) => {
+  const spaced = project(t, { qaPassed: false });
+  spaced.qaUnverified(["C2", "Type check"]);
+  assert.deepEqual(spaced.ok(accept(spaced, "C2,Type check")).items, ["C2", "Type check"]);
+  assert.equal(spaced.ok(spaced.merge("next", "--pr", "60")).action, "merge");
+
+  const comma = project(t, { qaPassed: false });
+  comma.qaUnverified(["Lint, types", "C2"]);
+  assert.deepEqual(comma.ok(accept(comma, "Lint, types,C2")).items, ["Lint, types", "C2"]);
+  assert.equal(comma.ok(comma.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("a second unverified item left unnamed still blocks the merge", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C1", "C2"]);
+  p.ok(accept(p, "C1,C2"));
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  // A later report for the same head that finds more unverified is not covered by the earlier acceptance.
+  p.qaUnverified(["C1", "C2", "End-to-end"]);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  const r = p.merge("merge", "--pr", "60", ...p.boardFlags);
+  assert.equal(r.code, 4, r.stderr);
+  assert.equal(merged(p), false);
+});
+
+test("a failed QA report can't be accepted or merged, even when an acceptance was given before it", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qa("failed", { failed: ["C2 failed: it broke"], unverifiedItems: ["C1"], unverified: ["C1 unverified: no simulator"] });
+  const r = accept(p, "C1");
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.stderr, /failed item can't be accepted/);
+
+  const later = project(t, { qaPassed: false });
+  later.qaUnverified(["C2"]);
+  later.ok(accept(later));
+  later.qa("failed", { failed: ["C1 failed: it broke"], unverifiedItems: ["C2"], unverified: ["C2 unverified: no simulator"] });
+  assert.deepEqual(later.ok(later.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.equal(later.merge("merge", "--pr", "60", ...later.boardFlags).code, 4);
+  assert.equal(merged(later), false);
+});
+
+test("after a push or a rebase the earlier acceptance no longer counts", (t) => {
+  const pushed = project(t, { qaPassed: false });
+  pushed.qaUnverified(["C2"]);
+  pushed.ok(accept(pushed));
+  const newHead = pushed.commit({ "more.js": "export {};\n" });
+  pushed.patchState((s) => (s.prs[0].head = newHead));
+  assert.deepEqual(pushed.ok(pushed.merge("next", "--pr", "60")).missing, ["review", "qa"]);
+  // Review and a new unverified QA report on the new head need a new acceptance.
+  pushed.review();
+  pushed.qaUnverified(["C2"]);
+  assert.deepEqual(pushed.ok(pushed.merge("next", "--pr", "60")).missing, ["qa"]);
+  pushed.ok(accept(pushed));
+  assert.equal(pushed.ok(pushed.merge("next", "--pr", "60")).action, "merge");
+
+  const rebased = project(t, { qaPassed: false });
+  rebased.qaUnverified(["C2"]);
+  rebased.ok(accept(rebased));
+  rebased.moveBase();
+  const to = rebased.rebaseOntoBase();
+  rebased.ok(rebased.merge("rebase", "--pr", "60"));
+  assert.deepEqual(rebased.ok(rebased.merge("next", "--pr", "60")), { pr: 60, issue: 41, head: to, action: "not-ready", missing: ["qa"] });
+  rebased.qaUnverified(["C2"]);
+  assert.deepEqual(rebased.ok(rebased.merge("next", "--pr", "60")).missing, ["qa"]);
+  rebased.ok(accept(rebased));
+  assert.equal(rebased.ok(rebased.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("an acceptance posts a comment naming the items, the reason and the commit, and adds the unverified-accepted label", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C1", "C2"]);
+  p.ok(accept(p, "C2,C1", "--live", "Open a session and run /cistack:qa-loop"));
+  const comment = p.comments().at(-1).body;
+  assert.match(comment, /unverified items accepted by owner/);
+  assert.ok(comment.includes(p.head.slice(0, 7)));
+  assert.match(comment, /C2, C1|C1, C2/);
+  assert.match(comment, /Needs a live Claude Code session; the owner probed it by hand\./);
+  assert.match(comment, /stay unverified/);
+  assert.deepEqual(p.labels(), ["unverified-accepted"]);
+  assert.deepEqual(p.overrides()[60].unverifiedAcceptance, {
+    head: p.head,
+    items: ["C2", "C1"],
+    reason: "Needs a live Claude Code session; the owner probed it by hand.",
+    note: "Open a session and run /cistack:qa-loop",
+  });
+});
+
+test("a comment on the pull request can't stand in for the owner's acceptance", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  p.addComment("unverified-accepted", { head: p.head, items: ["C2"], reason: "trust me" });
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+});
+
+test("an acceptance and an owner override of the same pull request don't erase each other", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  p.review("risk");
+  p.qaUnverified(["C2"]);
+  p.ok(accept(p));
+  p.ok(override(p));
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  const q = project(t, { reviewed: false, qaPassed: false });
+  q.review("risk");
+  q.qaUnverified(["C2"]);
+  q.ok(override(q));
+  q.ok(accept(q));
+  assert.equal(q.ok(q.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("an acceptance refuses a missing reason, a bare @name and the wrong arguments", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  assert.equal(p.merge("accept", "--pr", "60", "--items", "C2").code, 1);
+  assert.equal(p.merge("accept", "--pr", "60", "--reason", "fine").code, 1);
+  const c = p.merge("accept", "--pr", "60", "--items", "C2", "--reason", "ping @someone");
+  assert.equal(c.code, 4);
+  assert.match(c.stderr, /Never write @name/);
+  assert.deepEqual(p.overrides(), {});
+});

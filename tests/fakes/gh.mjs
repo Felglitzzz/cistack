@@ -202,6 +202,25 @@ if (group === "pr" && command === "comment") {
   process.exit(0);
 }
 
+// A label has to exist before a pull request can carry it.
+if (group === "label" && command === "create") {
+  const labels = (state.labels ??= []);
+  if (labels.includes(args[2]) && !args.includes("--force")) die("label already exists");
+  if (!labels.includes(args[2])) labels.push(args[2]);
+  save();
+  process.exit(0);
+}
+
+if (group === "pr" && command === "edit") {
+  const pr = findPr(args[2]);
+  if (!pr) die("GraphQL: Could not resolve to a PullRequest");
+  const label = flag("--add-label");
+  if (label && !(state.labels ?? []).includes(label)) die(`'${label}' not found`);
+  if (label && !(pr.labels ??= []).includes(label)) pr.labels.push(label);
+  save();
+  process.exit(0);
+}
+
 if (group === "pr" && command === "merge") {
   const pr = findPr(args[2]);
   if (!pr) die("GraphQL: Could not resolve to a PullRequest");

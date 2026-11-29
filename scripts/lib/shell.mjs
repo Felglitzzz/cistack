@@ -58,8 +58,8 @@ function program(words) {
   return words.slice(i);
 }
 
-// The simple commands in a command line, each as {argv, cwd}. `cwd` follows `cd` and
-// `pushd` earlier in the line. A shell's -c script and `eval` are read too.
+// The simple commands in a command line, each as {argv, cwd, prefix}. `cwd` follows `cd` and
+// `pushd` earlier in the line. `prefix` is what `program` dropped (VAR=value, sudo, env). A shell's -c script and `eval` are read too.
 export function simpleCommands(command, cwd) {
   const found = [];
   let here = cwd;
@@ -71,7 +71,7 @@ export function simpleCommands(command, cwd) {
       if (argv[1]) here = resolve(here, argv[1]);
       continue;
     }
-    found.push({ argv: [name, ...argv.slice(1)], cwd: here });
+    found.push({ argv: [name, ...argv.slice(1)], cwd: here, prefix: words.slice(0, words.length - argv.length) });
     if (SHELLS.has(name)) {
       const flag = argv.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
       if (flag !== -1 && argv[flag + 1]) found.push(...simpleCommands(argv[flag + 1], here));

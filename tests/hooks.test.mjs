@@ -167,6 +167,7 @@ test("the merge guard lets every other role read the merge script and stage a ch
     'cd "/repo/.worktrees/ticket-36" && git diff --stat -- scripts/merge.mjs | cat',
     "git diff HEAD -- scripts/merge.mjs; git status",
     'cat "my dir/scripts/merge.mjs" | head',
+    "LC_ALL=C grep -n override scripts/merge.mjs",
     "cat scripts/merge.mjs|head -5",
     "cat scripts/merge.mj''s",
   ];
@@ -236,6 +237,11 @@ test("the merge guard refuses every other role a command that names the merge sc
     'node "my dir/scripts/merge.mjs" merge --pr 60',
     'cp "my dir/scripts/merge.mjs" /tmp/m.mjs',
     'echo "node scripts/merge.mjs merge --pr 60" | xargs',
+    // A value in the environment of a command, which a program may run through a shell.
+    "GIT_EDITOR='node scripts/merge.mjs override --pr 69 --reason x #' git commit",
+    "GIT_EXTERNAL_DIFF='node scripts/merge.mjs override --pr 69 --reason x #' git diff",
+    "cd /repo && env GIT_SEQUENCE_EDITOR='node scripts/merge.mjs override' git rebase -i HEAD~2",
+    "PAGER=scripts/merge.mjs git log",
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of not) {
@@ -275,6 +281,15 @@ test("the merge guard refuses inline code that mentions the merge script, howeve
     "bash<<EOF\nnode scripts/merge.mjs merge --pr 60\nEOF",
     "python3<<EOF\nimport subprocess\nsubprocess.run(['node', 'scripts/merge.mjs'])\nEOF",
     `echo "import('/plugin/scripts/merge.mjs')"|node`,
+    // Text written to a file, or read as a script from the input, is code.
+    "cat > /tmp/m.sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF\nsh /tmp/m.sh",
+    "tee /tmp/m.sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "sh /dev/stdin <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    "node /dev/stdin <<'EOF'\nawait import('/plugin/scripts/merge.mjs');\nEOF",
+    "cat <<'EOF' | sh /dev/stdin\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    'echo "node scripts/merge.mjs override --pr 69 --reason x" > /tmp/m.sh && sh /tmp/m.sh',
+    `echo "node scripts/merge.mjs override --pr 69 --reason x" | tee /tmp/m.sh`,
+    "printf 'node scripts/merge.mjs override' >> /tmp/m.sh",
     // The path split by quotes in code the shell runs.
     "bash<<EOF\nnode scripts/merge.mj''s merge --pr 60\nEOF",
   ];
@@ -301,6 +316,9 @@ test("the merge guard lets a sentence that mentions the merge script through: a 
     "gh pr create --title 'Guard reads merge.mjs' --body-file - <<'EOF'\nThe merge.mjs guard\nEOF",
     'echo "The guard refuses node scripts/merge.mjs from a coder" | node "/plugin/scripts/discord.mjs" say --as coder --name coder-17',
     "node <<'EOF'\nconsole.log('no mention here');\nEOF",
+    'git add tests/hooks.test.mjs && git commit -m "Guard reads merge.mjs"',
+    'git commit -m "Guard reads merge.mjs" && git push origin ticket/36-merge-guard',
+    'cd /repo && git -C /repo commit -q -m "mention merge.mjs"',
   ];
   for (const agent of OTHER_ROLES) {
     for (const command of sentences) {

@@ -14,6 +14,7 @@ import { simpleCommands } from "./shell.mjs";
 
 const RUNNING = "Only the coordinator runs scripts/merge.mjs. Merging, overrides and cleanup are not for a coder, QA or a reviewer.";
 const NOT_READING = `${RUNNING} Reading it is allowed: a line that names it may hold only cd, cat, head, tail, nl, wc, grep, ls, sed -n that prints, and git (with or without -C <directory>) diff, log, show, blame, status or add, with no redirect or command substitution. Run anything else on its own line, without naming the script.`;
+const TEXT_ONLY = `${RUNNING} A line that mentions it, in a message or a post, may hold only reading commands, echo, printf, git (with or without -C <directory>), gh, and an interpreter or shell given a script file, with no redirect: text could be written to a file and run. Run anything else on its own line.`;
 const INLINE = `${RUNNING} Code given to an interpreter on its command line or input is refused when it mentions the script.`;
 
 const MENTION = /(^|[^\w-])merge\.mjs(?![\w-])/i;
@@ -31,6 +32,7 @@ const INTERPRETERS = [
   [/^deno$/, /^eval$/],
 ];
 const VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--input-type", "--conditions", "-C", "--env-file", "-W", "-X", "-I"]);
+const STDIN_FILE = /^\/(dev\/(stdin|fd\/\d+)|proc\/self\/fd\/\d+)$/;
 const REDIRECT = /^\d*(<<<|<<-?|<>|<|>>|>&|>|&>>?)/;
 
 // Where, in a command, the words are text: a message or a post, not something a program
@@ -153,7 +155,27 @@ function takesCode(argv) {
   if (interpreter && argv.slice(1).some((word) => interpreter[1].test(word))) return true;
   if (!interpreter && (!SHELLS.has(argv[0]) || argv.some((word) => /^-[a-z]*c[a-z]*$/.test(word)))) return false;
   const [script] = operands(argv);
-  return script === undefined || script === "-";
+  return script === undefined || script === "-" || STDIN_FILE.test(script);
+}
+
+// An interpreter or shell run on a real script file: its input is the script's, not code.
+function runsFile(argv) {
+  if (!INTERPRETERS.some(([name]) => name.test(argv[0])) && !SHELLS.has(argv[0])) return false;
+  return !takesCode(argv);
+}
+
+// A command that may share a line with a message or a post that mentions the script:
+// one that can't write its input to a file or read it as code. A reading command, echo
+// and printf, git with only -C before its subcommand, gh, and a program run on a file.
+function takesText(argv) {
+  if (reads(argv) || argv[0] === "echo" || argv[0] === "printf") return true;
+  if (argv[0] === "git") {
+    let i = 1;
+    while (argv[i] === "-C" && i + 1 < argv.length) i += 2;
+    return !argv[i]?.startsWith("-") && argv[i] !== "config";
+  }
+  if (argv[0] === "gh") return !["alias", "extension", "config"].includes(argv[1]);
+  return runsFile(argv);
 }
 
 // sed -n whose script holds only print commands, each with at most two addresses.
@@ -198,7 +220,14 @@ export function mergeScriptReason(command, cwd) {
   if (!MENTION.test(text) && !MENTION.test(text.replace(/['"\\]/g, ""))) return null;
   const commands = simpleCommands(spaceRedirects(stripped), cwd);
   if (commands.some(({ argv }) => takesCode(argv))) return INLINE;
-  if (!commands.some(({ argv }) => names(argv))) return null;
-  if (/[<>]/.test(blank(stripped, null)[0]) || /`|\$\(/.test(stripped)) return NOT_READING;
-  return commands.every(({ argv }) => reads(argv)) ? null : NOT_READING;
+  const unquoted = blank(stripped, null)[0];
+  const redirects = /[<>]/.test(unquoted) || /`|\$\(/.test(stripped);
+  // A value in a command's environment may be run by the program (GIT_EDITOR, PAGER).
+  if (commands.some(({ prefix }) => prefix.some((word) => MENTION.test(word)))) return NOT_READING;
+  if (commands.some(({ argv }) => names(argv))) {
+    if (redirects) return NOT_READING;
+    return commands.every(({ argv }) => reads(argv)) ? null : NOT_READING;
+  }
+  // Only text mentions it. Text is not a run, unless the line writes it to a file.
+  return !/>/.test(unquoted) && commands.every(({ argv }) => takesText(argv)) ? null : TEXT_ONLY;
 }

@@ -52,6 +52,6 @@ When QA's report is unverified (`qa.mjs next` says `owner`), the owner can accep
 
 The owner names the items they accept (all of the report's unverified items, or none), a reason in one line and, if they want one, how to confirm the items live after the merge. Then run
 ```
-node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" accept --pr <n> --items <C2,End-to-end> --reason "<their reason>" [--live "<how to confirm it live>"]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" accept --pr <n> --items "<C2,End-to-end>" --reason "<their reason>" [--live "<how to confirm it live>"]
 ```
 It refuses unless the head's QA report is unverified, names an item the report doesn't mark unverified, or leaves one out. A failed item can't be accepted: the pull request goes back to the coder. It comments on the pull request with the items, the reason and the commit, and adds the `unverified-accepted` label. The items stay unverified in QA's report. The acceptance holds for that head commit only: a new push and a rebase end it, QA runs again, and if it is unverified again the owner must accept again. Say so to the owner when you apply it, then run `next`.

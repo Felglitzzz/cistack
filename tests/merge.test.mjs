@@ -416,6 +416,18 @@ test("an acceptance is refused unless the head's QA report is unverified, and na
   for (const blocked of [none, stale, named, several]) assert.ok(blocked.ok(blocked.merge("next", "--pr", "60")).missing.includes("qa"));
 });
 
+test("an agreed check named with a space or a comma can be accepted by its name", (t) => {
+  const spaced = project(t, { qaPassed: false });
+  spaced.qaUnverified(["C2", "Type check"]);
+  assert.deepEqual(spaced.ok(accept(spaced, "C2,Type check")).items, ["C2", "Type check"]);
+  assert.equal(spaced.ok(spaced.merge("next", "--pr", "60")).action, "merge");
+
+  const comma = project(t, { qaPassed: false });
+  comma.qaUnverified(["Lint, types", "C2"]);
+  assert.deepEqual(comma.ok(accept(comma, "Lint, types,C2")).items, ["Lint, types", "C2"]);
+  assert.equal(comma.ok(comma.merge("next", "--pr", "60")).action, "merge");
+});
+
 test("a second unverified item left unnamed still blocks the merge", (t) => {
   const p = project(t, { qaPassed: false });
   p.qaUnverified(["C1", "C2"]);

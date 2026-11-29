@@ -681,7 +681,7 @@ test("an unverified run says how the owner accepts its unverified items, naming 
   assert.equal(json.unverified.length, 3);
   assert.deepEqual(json.items, ["C1", "C2", "End-to-end"]);
   assert.match(json.accept, /only on the owner's own message/i);
-  assert.match(json.accept, /merge\.mjs" accept --pr 60 --items C1,C2,End-to-end --reason "<the owner's reason, in one line>"/);
+  assert.match(json.accept, /merge\.mjs" accept --pr 60 --items "C1,C2,End-to-end" --reason "<the owner's reason, in one line>"/);
   assert.match(json.accept, /--live "<how to confirm it live after the merge>"/);
   assert.match(json.accept, /this head commit only/i);
 });

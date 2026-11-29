@@ -140,6 +140,26 @@ function override(opts) {
   return { pr: pr.number, head: pr.head, score, reason, securityAccepted: accepted };
 }
 
+// The ids in a comma-separated list. An agreed check's name may hold a comma, so pieces
+// that together make an unverified item's name are that one item.
+function itemsNamed(list, unverified) {
+  const pieces = list.split(",");
+  const items = [];
+  for (let i = 0; i < pieces.length; ) {
+    const name = (n) => pieces.slice(i, i + n).join(",").trim();
+    let length = 1;
+    for (let n = pieces.length - i; n > 1; n--) {
+      if (unverified.includes(name(n))) {
+        length = n;
+        break;
+      }
+    }
+    items.push(name(length));
+    i += length;
+  }
+  return items.filter(Boolean);
+}
+
 // The owner accepts what QA couldn't exercise, for this head only. The items stay
 // unverified in QA's report; the pull request's gate counts them as accepted.
 function accept(opts) {
@@ -152,7 +172,7 @@ function accept(opts) {
     refuse(`QA's report on ${pr.head} is ${report.result}, not unverified: there is nothing to accept${report.result === "failed" ? ", and a failed item can't be accepted" : ""}.`);
   }
   const unverified = unverifiedItems(report);
-  const items = [...new Set(opts.items.split(",").map((item) => item.trim()).filter(Boolean))];
+  const items = [...new Set(itemsNamed(opts.items, unverified))];
   const stray = items.filter((item) => !unverified.includes(item));
   if (stray.length) refuse(`${stray.join(", ")} ${stray.length > 1 ? "aren't" : "isn't"} unverified in QA's report. Its unverified items: ${unverified.join(", ") || "none"}.`);
   const left = unverified.filter((item) => !items.includes(item));

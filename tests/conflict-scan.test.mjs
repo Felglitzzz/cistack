@@ -44,11 +44,23 @@ function repository(t, files = {}, plugins = {}) {
   return { base, root, run, put, link, read: (path) => readFileSync(join(root, path), "utf8") };
 }
 
+// Lines that share words with agent tooling and mean something else.
+const ORDINARY_LINES = [
+  "Tests spawn a local server on port 3000.",
+  "Use `dispatch` from the store hook.",
+  "Docker compose orchestrates the services.",
+  "The pipeline runs on a self-hosted agent.",
+  "Set the user agent in the pipeline config.",
+  "Support agents are assigned to a team.",
+  "Our release workflow and the QA team agree on a checklist.",
+];
+
 test("a repository with no clashing tooling reports nothing", (t) => {
   const repo = repository(t, {
-    "CLAUDE.md": "# Project\n\nRun `npm test` before you commit.\n",
+    "CLAUDE.md": ["# Project", "", "Run `npm test` before you commit.", ...ORDINARY_LINES, ""].join("\n"),
+    "AGENTS.md": ORDINARY_LINES.join("\n") + "\n",
     ".claude/settings.json": JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }] } }),
-    ".github/workflows/ci.yml": "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n",
+    ".github/workflows/ci.yml": `name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n${ORDINARY_LINES.map((line) => `      # ${line}\n`).join("")}      - run: ./train --cursor last\n      - run: echo Nightly hyperparameter sweep\n      - run: echo Devin and Codex are people here\n`,
   });
   const r = repo.run("scan");
   assert.equal(r.status, 0, r.err);
@@ -104,7 +116,7 @@ test("reports workflow rules for agents in CLAUDE.md and AGENTS.md, with their l
       "",
       "Run `npm test` before you commit.",
       "",
-      "## Agent workflow",
+      "## Working with agents",
       "",
       "- Always dispatch a subagent for each ticket.",
       "- Review every pull request with the reviewer agent before merging.",
@@ -126,7 +138,6 @@ test("reports workflow rules for agents in CLAUDE.md and AGENTS.md, with their l
         kind: "rule",
         file: "CLAUDE.md",
         lines: [
-          { line: 5, text: "## Agent workflow" },
           { line: 7, text: "- Always dispatch a subagent for each ticket." },
           { line: 8, text: "- Review every pull request with the reviewer agent before merging." },
         ],
@@ -438,4 +449,72 @@ test("disabling a skill that is a symlink writes through it, and the note names 
   assert.ok(r.json.note.includes(real), r.json.note);
   assert.match(r.json.note, /link/);
   assert.equal(repo.read(".agents/skills/ship/SKILL.md"), skill("ship", "disable-model-invocation: true\n"));
+});
+
+test("each phrase that can only mean a coding agent is reported as a rule", (t) => {
+  const real = [
+    "Always dispatch a subagent for each ticket.",
+    "Use AI agents for the first pass.",
+    "A coding agent opens the pull request.",
+    "The reviewer agent checks every change.",
+    "The orchestrator spawns coders in worktrees.",
+    "Dispatch sub-agents in parallel.",
+    "Claude agents never touch main.",
+  ];
+  const repo = repository(t, { "CLAUDE.md": real.join("\n") + "\n" });
+  const [finding] = repo.run("scan").json.findings;
+  assert.deepEqual(finding.lines.map((l) => l.text), real);
+});
+
+test("each agent tool a CI workflow can be tied to is reported by its action or bot name", (t) => {
+  const uses = {
+    "claude.yml": "      - uses: anthropics/claude-code-action@v1\n",
+    "ask.yml": "    if: contains(github.event.comment.body, '@claude')\n",
+    "rabbit.yml": "      - uses: coderabbitai/ai-pr-reviewer@latest\n",
+    "copilot.yml": "      - run: echo copilot-setup-steps\n",
+    "codex.yml": "      - uses: openai/codex-action@v1\n",
+    "qodo.yml": "      - uses: qodo-ai/pr-agent@main\n",
+    "greptile.yml": "      - uses: greptileai/greptile-action@v1\n",
+    "sweep.yml": "      - uses: sweepai/sweep@v1\n",
+    "devin.yml": "      - uses: devin-ai/review@v1\n",
+    "cursor.yml": "      - run: cursor-agent --print review\n",
+  };
+  const repo = repository(t, Object.fromEntries(Object.entries(uses).map(([name, line]) => [`.github/workflows/${name}`, `name: x\non: pull_request\njobs:\n  x:\n    steps:\n${line}`])));
+  const { findings } = repo.run("scan").json;
+  assert.deepEqual(findings.map((f) => f.name).sort(), Object.keys(uses).sort());
+});
+
+test("choosing the same first-spec again changes nothing, and a different choice updates the item in place", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship"), ".claude/skills/deploy/SKILL.md": skill("deploy") });
+  const ship = "skill:.claude/skills/ship/SKILL.md";
+  const deploy = "skill:.claude/skills/deploy/SKILL.md";
+  repo.run("choose", "--id", ship, "--choice", "first-spec");
+  repo.run("choose", "--id", deploy, "--choice", "first-spec");
+  repo.run("taken", "--id", ship, "--thread", "111");
+  repo.put(".cistack/status.json", JSON.stringify({ grilling: [{ thread: "111" }] }));
+  const stored = () => readFileSync(join(repo.root, ".cistack", "conflicts.json"), "utf8");
+  const before = stored();
+
+  // Recording the same choice again, as a re-run of onboarding can, is a no-op.
+  assert.equal(repo.run("choose", "--id", ship, "--choice", "first-spec").status, 0);
+  assert.equal(stored(), before);
+  assert.deepEqual(repo.run("first-specs").json.open.map((i) => i.id), [ship]);
+
+  // A different choice keeps the item's place and clears what grilling had taken.
+  repo.run("choose", "--id", ship, "--choice", "keep");
+  repo.run("choose", "--id", ship, "--choice", "first-spec");
+  const items = JSON.parse(stored()).items;
+  assert.deepEqual(items.map((i) => i.id), [ship, deploy]);
+  assert.equal(items[0].taken, undefined);
+  assert.equal(items[0].thread, undefined);
+});
+
+test("a different choice for an item keeps its place in the order", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship"), ".claude/skills/deploy/SKILL.md": skill("deploy") });
+  const ship = "skill:.claude/skills/ship/SKILL.md";
+  const deploy = "skill:.claude/skills/deploy/SKILL.md";
+  repo.run("choose", "--id", ship, "--choice", "keep");
+  repo.run("choose", "--id", deploy, "--choice", "first-spec");
+  repo.run("choose", "--id", ship, "--choice", "first-spec");
+  assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), [ship, deploy]);
 });

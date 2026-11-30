@@ -107,7 +107,7 @@ Two agent workflows in one project compete, so find what is already there and le
 - `rule`: workflow rules for agents in `CLAUDE.md` or `AGENTS.md` (subagents, dispatching, orchestrating, an agent team or pipeline), with their line numbers. cistack's own `## Agent skills` block is left out;
 - `ci`: a CI workflow tied to another agent workflow, such as an agent that answers `@claude` or reviews pull requests, with the `markers` that tie it.
 
-The scan is a floor: it reads names and patterns, so a clash it can't see isn't reported. The owner may know of more.
+The scan is a floor: it matches only phrases that can only mean coding agents and the action or bot names of known agent tools, so a clash it can't see isn't reported. The owner can name one it missed, at any point in this section. Handle it by hand: for disable, show the edit as a draft and make it only when approved; for first spec, the script can't record an item it didn't find, so tell the owner to bring it to the coordinator as their first request. Don't ask the owner for missed ones when the scan finds nothing.
 
 If `findings` is empty, say that nothing clashes and go on to the next section: say no more about it and ask nothing.
 

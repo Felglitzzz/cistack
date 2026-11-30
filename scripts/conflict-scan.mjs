@@ -108,12 +108,14 @@ function postsToDiscord(command, dir = root) {
 }
 
 // The workflow rules for agents in CLAUDE.md and AGENTS.md. cistack's own block is left out.
+// Each pattern is a phrase that can only mean a coding agent: "agent" next to "team" or
+// "pipeline", or "spawn" on its own, also fit a CI runner, a user agent or a support team.
+const CODING_AGENT = "(?:sub-?agents?|(?:ai|llm|coding|autonomous|claude|codex|copilot|cursor|gemini) (?:code )?agents?|coders?)";
 const RULES = [
   /\bsub-?agents?\b/i,
-  /\b(dispatch|orchestrat|spawn)\w*/i,
-  /\b(coordinator|reviewer|coder|QA) agents?\b/i,
-  /\bagents?\b.{0,40}\b(workflow|team|pipeline|factory|swarm)\b/i,
-  /\b(workflow|team|pipeline|factory|swarm)\b.{0,40}\bagents?\b/i,
+  /\b(?:ai|llm|coding|autonomous|claude|codex|copilot|cursor|gemini) (?:code )?agents?\b/i,
+  /\b(?:coordinator|reviewer|coder|orchestrator) agents?\b/i,
+  new RegExp(`\\b(?:dispatch|orchestrat|spawn)\\w*\\b.{0,40}\\b${CODING_AGENT}\\b`, "i"),
 ];
 
 function ruleLines(text) {
@@ -126,20 +128,21 @@ function ruleLines(text) {
   return found;
 }
 
-// What ties a CI workflow to another agent workflow: the markers of agent tools that
-// run on pull requests and issues. The markers are names as they appear in the file.
+// What ties a CI workflow to another agent workflow: the action or bot name of an agent tool
+// that runs on pull requests and issues. A plain word such as sweep, cursor or devin also
+// names ordinary things (a parameter sweep, `--cursor last`), so it is never a marker alone.
 const CI_MARKERS = [
   ["@claude", /@claude\b/],
-  ["claude-code-action", /claude-code-(action|security-review)/],
+  ["claude-code-action", /claude-code-(base-)?action|claude-code-security-review/],
   ["coderabbit", /coderabbit/i],
-  ["copilot", /copilot/i],
-  ["codex", /\bcodex\b/i],
-  ["qodo", /\b(qodo|pr-agent)\b/i],
+  ["copilot", /copilot-(setup-steps|swe-agent|pull-request-reviewer)|@copilot\b|github\/copilot-/i],
+  ["codex", /openai\/codex|codex-action|@codex\b/i],
+  ["qodo", /qodo-ai|codium-?ai|pr-agent/i],
   ["greptile", /greptile/i],
-  ["sweep", /\bsweep(-ai)?\b/i],
-  ["devin", /\bdevin\b/i],
-  ["cursor", /\bcursor(-agent)?\b/i],
-  ["agent workflow", /\b(ai|agent)[- ](review|workflow|qa|triage)\b/i],
+  ["sweep", /sweepai|sweep-ai/i],
+  ["devin", /devin-ai|@devin\b/i],
+  ["cursor", /cursor-agent|cursor\/bugbot|@cursor\b/i],
+  ["ai review", /\bai[- ](code[- ])?(review(er)?|triage)\b/i],
 ];
 
 function ciFindings() {
@@ -269,7 +272,15 @@ if (command === "scan") {
   } else if (choice === "disable") {
     result = { ...result, note: BY_HAND[finding.kind](finding) };
   }
-  writeCistack("conflicts.json", { items: [...choices().filter((item) => item.id !== id), { ...finding, choice, request: request(finding) }] });
+  // The same choice again changes nothing, the item's place included. A different one updates it in place.
+  const stored = choices();
+  const at = stored.findIndex((item) => item.id === id);
+  if (at < 0 || stored[at].choice !== choice) {
+    const item = { ...finding, choice, request: request(finding) };
+    if (at < 0) stored.push(item);
+    else stored[at] = item;
+    writeCistack("conflicts.json", { items: stored });
+  }
   console.log(JSON.stringify(result, null, 2));
 } else if (command === "first-specs") {
   const brief = ({ id, kind, name, file, request }) => ({ id, kind, name, file, request });

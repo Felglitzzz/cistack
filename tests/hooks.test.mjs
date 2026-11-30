@@ -296,6 +296,17 @@ test("the merge guard refuses inline code that mentions the merge script, howeve
     "git status;# <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
     "echo hi # it's here\nnode scripts/merge.mjs override --pr 69 --reason x",
     "cat x >#c <<EOF\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    // A command substitution runs the script wherever the shell expands it.
+    'echo "$(node scripts/merge.mjs merge --pr 60)"',
+    "git commit -m \"Refuse `node scripts/merge.mjs cleanup`\"",
+    'git commit -m "Guard reads `merge.mjs`"',
+    'out="$(node scripts/merge.mjs merge --pr 60)"; echo "$out"',
+    'cd "$(dirname scripts/merge.mjs)" && ls',
+    "cat <<EOF\n$(node scripts/merge.mjs cleanup --pr 60)\nEOF",
+    "node /plugin/scripts/discord.mjs say --as coder --name coder-17 <<EOF\nI ran `node scripts/merge.mjs cleanup` by mistake.\nEOF",
+    "cat <(node scripts/merge.mjs merge --pr 60)",
+    "diff <(git show HEAD:scripts/merge.mjs) scripts/merge.mjs",
+    "tee >(node scripts/merge.mjs merge) < /dev/null",
     // A backslash at the end of a line joins it to the next, which the guard reads on its own.
     "echo x\\\n#; node scripts/merge.mjs override --pr 69 --reason x",
     "cat <<EOF \\\n; node scripts/merge.mjs override --pr 69 --reason x\nEOF",
@@ -336,6 +347,10 @@ test("the merge guard lets a sentence that mentions the merge script through: a 
     'git commit -m "Guard reads merge.mjs" && git push origin ticket/36-merge-guard',
     'cd /repo && git -C /repo commit -q -m "mention merge.mjs"',
     'git commit -m "Guard reads merge.mjs" # it\'s only a message',
+    "git commit -m 'Refuse `node scripts/merge.mjs cleanup` and $(merge.mjs)'",
+    'echo "a <(b) and >(c) about merge.mjs" | node /plugin/scripts/discord.mjs say --as coder --name coder-17',
+    "node /plugin/scripts/discord.mjs say --as coder --name coder-17 <<'EOF'\nI ran `node scripts/merge.mjs cleanup` and $(merge.mjs) as text.\nEOF",
+    "node /plugin/scripts/discord.mjs say --as coder --name coder-17 <<EOF\nThe guard reads scripts/merge.mjs; costs $5 (about).\nEOF",
     "git commit -m \"a # b <<EOF\" -m \"mention merge.mjs\"",
     "git status # mentions scripts/merge.mjs here\ngit diff",
   ];

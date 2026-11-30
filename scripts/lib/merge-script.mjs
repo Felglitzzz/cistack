@@ -10,16 +10,19 @@
 // script. What can't be seen: a path built in a variable or by a wildcard, or a copy of
 // the script (docs/limitations.md).
 
-import { SHELLS, simpleCommands } from "./shell.mjs";
+import { SHELLS as READ_SHELLS, simpleCommands } from "./shell.mjs";
 
 const RUNNING = "Only the coordinator runs scripts/merge.mjs. Merging, overrides and cleanup are not for a coder, QA or a reviewer.";
 const NOT_READING = `${RUNNING} Reading it is allowed: a line that names it may hold only cd, cat, head, tail, nl, wc, grep, ls, sed -n that prints, and git (with or without -C <directory>) diff, log, show, blame, status or add, with no redirect or command substitution. Run anything else on its own line, without naming the script.`;
 const TEXT_ONLY = `${RUNNING} A line that mentions it, in a message or a post, may hold only reading commands, echo, printf, git (with or without -C <directory>), gh, and an interpreter or shell given a script file, with no redirect: text could be written to a file and run. Run anything else on its own line.`;
 const UNSURE = `${RUNNING} A # right after a redirect may or may not start a comment, so the guard can't tell what the rest of the line runs.`;
 const CONTINUED = `${RUNNING} A backslash at the end of a line joins it to the next, which the guard reads on its own, so a line that mentions the script and has one is refused. Put the command on one line.`;
+const SUBSTITUTION = `${RUNNING} A line that mentions the script may not hold a command substitution the shell would run: $( ), backticks, or <( ) and >( ) outside quotes, also inside double quotes or the body of a heredoc whose delimiter is not quoted. Put the text in single quotes.`;
 const INLINE = `${RUNNING} Code given to an interpreter on its command line or input is refused when it mentions the script.`;
 
 const MENTION = /(^|[^\w-])merge\.mjs(?![\w-])/i;
+// The shells shell.mjs reads a -c script of, and others that run code from their input.
+const SHELLS = new Set([...READ_SHELLS, "ksh", "mksh", "ash", "fish", "csh", "tcsh"]);
 const RUNNERS = new Set(["xargs", "parallel"]);
 const READERS = new Set(["cat", "head", "tail", "nl", "wc", "grep", "ls"]);
 const GIT_READS = new Set(["diff", "log", "show", "blame", "status", "add"]);
@@ -107,6 +110,7 @@ function splitHeredocs(command) {
   const lines = command.split("\n");
   const kept = [];
   const bodies = [];
+  const live = [];
   let quote = null;
   let unsure = false;
   let continued = false;
@@ -119,16 +123,36 @@ function splitHeredocs(command) {
     const line = lines[i++];
     kept.push(comment === -1 ? line : line.slice(0, comment));
     for (const marker of blanked.matchAll(/(?<!<)<<(?!<)(-?)/g)) {
-      const word = line.slice(marker.index + marker[0].length).match(/^\s*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|()<>'"]+))/);
+      const rest = line.slice(marker.index + marker[0].length);
+      const word = rest.match(/^\s*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|()<>'"]+))/);
       if (!word) continue;
       const delimiter = word[1] ?? word[2] ?? word[3];
       const body = [];
       while (i < lines.length && (marker[1] ? lines[i].replace(/^\t+/, "") : lines[i]) !== delimiter) body.push(lines[i++]);
       i++;
       bodies.push(body.join("\n"));
+      // A shell expands what a heredoc holds unless its delimiter is quoted.
+      if (word[1] === undefined && word[2] === undefined && !/^\s*\\/.test(rest)) live.push(body.join("\n"));
     }
   }
-  return { stripped: kept.join("\n"), bodies, unsure, continued };
+  return { stripped: kept.join("\n"), bodies, live, unsure, continued };
+}
+
+// Whether a command substitution would run: $( ) or a backtick outside single quotes, or
+// <( ) and >( ) outside quotes. A backslash escapes the next character.
+function substitutes(text) {
+  let single = false;
+  let double = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (single) single = ch !== "'";
+    else if (ch === "\\") i++;
+    else if (ch === "'" && !double) single = true;
+    else if (ch === '"') double = !double;
+    else if (ch === "`" || (ch === "$" && text[i + 1] === "(")) return true;
+    else if (!double && (ch === "<" || ch === ">") && text[i + 1] === "(") return true;
+  }
+  return false;
 }
 
 // The line with a space put before each redirect, so that `node<<EOF` is node and a redirect.
@@ -228,13 +252,15 @@ function reads(argv) {
 
 // The reason to refuse a command line from a role other than the coordinator, or null.
 export function mergeScriptReason(command, cwd) {
-  const { stripped, bodies, unsure, continued } = splitHeredocs(command);
+  const { stripped, bodies, live, unsure, continued } = splitHeredocs(command);
   // Past a # after a redirect, or a backslash at the end of a line, the guard may not be
   // reading what the shell does, so a line that mentions the script is refused.
   if ((unsure || continued) && (MENTION.test(command) || MENTION.test(command.replace(/['"\\]/g, "")))) return unsure ? UNSURE : CONTINUED;
   const text = [stripped, ...bodies].join("\n");
   // Quotes and backslashes can split the name (merge.mj''s), which the shell joins again.
   if (!MENTION.test(text) && !MENTION.test(text.replace(/['"\\]/g, ""))) return null;
+  // Decided on the whole line, before assignments, cd and heredoc bodies are set aside.
+  if (substitutes(stripped) || live.some((body) => /`|\$\(/.test(body))) return SUBSTITUTION;
   const commands = simpleCommands(spaceRedirects(stripped), cwd);
   if (commands.some(({ argv }) => takesCode(argv))) return INLINE;
   const unquoted = blank(stripped, null)[0];

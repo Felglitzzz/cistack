@@ -5,8 +5,7 @@
 import { resolve } from "node:path";
 
 const WRAPPERS = new Set(["sudo", "time", "nohup", "command", "exec", "env", "nice", "builtin"]);
-// Every shell whose -c script is read, and that merge-script.mjs treats as a shell.
-export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh"]);
+export const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 
 // Splits into words and separators. Quotes group, a backslash escapes, and the
 // operators ; | & ( ) { } and a newline, outside quotes, end a command.

@@ -16,6 +16,7 @@ const RUNNING = "Only the coordinator runs scripts/merge.mjs. Merging, overrides
 const NOT_READING = `${RUNNING} Reading it is allowed: a line that names it may hold only cd, cat, head, tail, nl, wc, grep, ls, sed -n that prints, and git (with or without -C <directory>) diff, log, show, blame, status or add, with no redirect or command substitution. Run anything else on its own line, without naming the script.`;
 const TEXT_ONLY = `${RUNNING} A line that mentions it, in a message or a post, may hold only reading commands, echo, printf, git (with or without -C <directory>), gh, and an interpreter or shell given a script file, with no redirect: text could be written to a file and run. Run anything else on its own line.`;
 const UNSURE = `${RUNNING} A # right after a redirect may or may not start a comment, so the guard can't tell what the rest of the line runs.`;
+const CONTINUED = `${RUNNING} A backslash at the end of a line joins it to the next, which the guard reads on its own, so a line that mentions the script and has one is refused. Put the command on one line.`;
 const INLINE = `${RUNNING} Code given to an interpreter on its command line or input is refused when it mentions the script.`;
 
 const MENTION = /(^|[^\w-])merge\.mjs(?![\w-])/i;
@@ -108,11 +109,13 @@ function splitHeredocs(command) {
   const bodies = [];
   let quote = null;
   let unsure = false;
+  let continued = false;
   let i = 0;
   while (i < lines.length) {
     const [blanked, open, comment, after] = blank(lines[i], quote);
     quote = open;
     unsure ||= after;
+    continued ||= open === null && blanked.endsWith("\\");
     const line = lines[i++];
     kept.push(comment === -1 ? line : line.slice(0, comment));
     for (const marker of blanked.matchAll(/(?<!<)<<(?!<)(-?)/g)) {
@@ -125,7 +128,7 @@ function splitHeredocs(command) {
       bodies.push(body.join("\n"));
     }
   }
-  return { stripped: kept.join("\n"), bodies, unsure };
+  return { stripped: kept.join("\n"), bodies, unsure, continued };
 }
 
 // The line with a space put before each redirect, so that `node<<EOF` is node and a redirect.
@@ -225,9 +228,10 @@ function reads(argv) {
 
 // The reason to refuse a command line from a role other than the coordinator, or null.
 export function mergeScriptReason(command, cwd) {
-  const { stripped, bodies, unsure } = splitHeredocs(command);
-  // Past a # the guard may not be reading what the shell does, so it doesn't read it at all.
-  if (unsure && (MENTION.test(command) || MENTION.test(command.replace(/['"\\]/g, "")))) return UNSURE;
+  const { stripped, bodies, unsure, continued } = splitHeredocs(command);
+  // Past a # after a redirect, or a backslash at the end of a line, the guard may not be
+  // reading what the shell does, so a line that mentions the script is refused.
+  if ((unsure || continued) && (MENTION.test(command) || MENTION.test(command.replace(/['"\\]/g, "")))) return unsure ? UNSURE : CONTINUED;
   const text = [stripped, ...bodies].join("\n");
   // Quotes and backslashes can split the name (merge.mj''s), which the shell joins again.
   if (!MENTION.test(text) && !MENTION.test(text.replace(/['"\\]/g, ""))) return null;

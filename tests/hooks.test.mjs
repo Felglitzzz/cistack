@@ -296,6 +296,9 @@ test("the merge guard refuses inline code that mentions the merge script, howeve
     "git status;# <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
     "echo hi # it's here\nnode scripts/merge.mjs override --pr 69 --reason x",
     "cat x >#c <<EOF\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
+    // A backslash at the end of a line joins it to the next, which the guard reads on its own.
+    "echo x\\\n#; node scripts/merge.mjs override --pr 69 --reason x",
+    "cat <<EOF \\\n; node scripts/merge.mjs override --pr 69 --reason x\nEOF",
     // A shell the guard knows reads its -c script and its input like any other.
     "ksh -c sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",
     "fish -c sh <<'EOF'\nnode scripts/merge.mjs override --pr 69 --reason x\nEOF",

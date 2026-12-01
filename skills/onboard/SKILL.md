@@ -98,32 +98,40 @@ The keys never enter this conversation: don't ask for them, and never open or pr
 
 ### G. Conflict scan
 
-Two agent workflows in one project compete, so find what is already there and let the owner decide what happens to each item. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" scan`. It prints `findings`, each with an `id`, a `kind`, what it is, the file it is in and a `detail`:
+Two agent workflows in one project compete. The script lists what the project already has; you judge what clashes with cistack, and the owner decides what happens to each item that does. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" scan`. It prints `findings`, a plain list that judges nothing, each with an `id`, a `kind`, a `name`, the `file` it is in and a `detail`:
 
-- `skill`: a skill in `.claude/skills/` the model can trigger on its own (it doesn't set `disable-model-invocation: true`; a `SKILL.md` with no frontmatter counts);
-- `command`: a file in `.claude/commands/` the model can invoke on its own, on the same rule, since Claude Code treats a command as a skill;
-- `plugin`: a plugin this project enables, other than cistack, with skills or commands the model can trigger on its own or a hook that posts to Discord. A plugin enabled here whose installed copy the scan can't find is listed too, to check by hand;
-- `hook`: a hook in `.claude/settings.json` or `.claude/settings.local.json` that already posts to Discord, by its command or by the project script it runs. The scan names it by its event and a short hash of its command (`Stop hook 3fa9c1`), which stays the same when the owner removes another hook, and its `file` says where to look. The scan never prints the command, which can hold a webhook URL: never open the file to read one out either;
-- `rule`: workflow rules for agents in `CLAUDE.md` or `AGENTS.md` (subagents, AI or coding agents, a coordinator, reviewer or coder agent, dispatching, orchestrating or spawning one), with their line numbers. A file reached through a link, such as `CLAUDE.md` linked to `AGENTS.md`, is one finding. cistack's own `## Agent skills` block is left out;
-- `ci`: a CI workflow tied to another agent workflow, such as an agent that answers `@claude` or reviews pull requests, with the `markers` that tie it.
+- `skill`: a skill in `.claude/skills/` that doesn't set `disable-model-invocation: true` (a `SKILL.md` with no frontmatter counts);
+- `command`: a file in `.claude/commands/` that doesn't set it, on the same rule, since Claude Code treats a command as a skill;
+- `plugin`: a plugin other than cistack that `.claude/settings.json` or `.claude/settings.local.json` enables, by name, with the settings file that enables it. The scan never reads the plugin;
+- `hook`: a hook in those two settings files, of any type or form (a command, a command with args, a type with a URL). It is named by its `event` and a short `hash` (`Stop hook 3fa9c1`), which stays the same when another hook is removed. `files` lists the git-tracked project files whose path appears in its command or args, and `discord` says whether its command, args or URL contain "discord". That is all the scan prints about a hook, on purpose: the command, the args and the URL can hold a webhook URL or a token;
+- `rule`: `CLAUDE.md` or `AGENTS.md`, when it holds more than cistack's own `## Agent skills` block. A file reached through a link, such as `CLAUDE.md` linked to `AGENTS.md`, is one entry, under the real file's name;
+- `ci`: a workflow file in `.github/workflows/`.
 
-The scan is a floor: it matches only phrases that can only mean coding agents and the action or bot names of known agent tools, so a clash it can't see isn't reported. The owner can name one it missed, at any point in this section. Handle it by hand: for disable, show the edit as a draft and make it only when approved; for first spec, the script can't record an item it didn't find, so tell the owner to bring it to the coordinator as their first request. Don't ask the owner for missed ones when the scan finds nothing.
+A skill or command that is a symlink has `linksTo`, the file the link leads to, and says so in its `detail` when that file is outside the project. Anything set outside the project (user settings, user-level plugins and hooks) is out of scope: the scan doesn't look there.
 
-If `findings` is empty, say that nothing clashes and go on to the next section: say no more about it and ask nothing.
+**Never read a hook's command out of a settings file**, or its args or URL, and never ask the owner for them. Judge a hook from what the scan prints: its event, its `files` and `discord`. Open a file in `files` when you need to know what the hook runs; those are the project's own tracked files. Judge a `skill`, `command` or `rule` by reading its file, a `ci` entry by reading the workflow, and a `plugin` by its name and what you know of it. You may open any of them; only a hook's command, args and URL stay unread.
 
-Otherwise show the findings, then take them **one at a time**. Lead each with a recommended choice, and read the item out before asking: what it is, where, and for a `rule` the lines. The owner chooses:
+If `findings` is empty, say that nothing was found and go on to the next section: ask nothing.
 
-1. **keep**: it stays, and both workflows run. Recommend this for something harmless, such as a skill that has nothing to do with agents' workflow.
+Otherwise decide for each item whether it clashes with cistack: whether it competes with cistack's job (grilling a request into a spec, dispatching coders, review, QA, merging), runs agents on the owner's pull requests or issues, or posts to the same Discord channel. A skill about the project's own domain, a lint hook or a test workflow doesn't clash. Then:
+
+- Show the owner **only the items you judge to clash**, **one at a time**, each with its reason in a sentence: what it is, where it is (and for a `rule` the lines you found), and why it competes with cistack. Lead each with a recommended choice, and read the item out before asking.
+- Name every other item in **one line** as left alone, so the owner can ask about one you passed over. Don't ask about those, and don't record a choice for them. If the owner brings one up, handle it like the rest.
+- When none clash, say so in a line, name the items you left alone, and ask nothing.
+
+The owner chooses:
+
+1. **keep**: it stays, and both workflows run. Recommend this when the clash is mild or the owner depends on the item.
 2. **disable**: it stays in the project but stops competing.
 3. **first spec**: removing it becomes the first thing the coordinator grills the owner on. Recommend this when it overlaps with cistack's own job, such as an agent factory in the repository.
 
-Record each answer with `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" choose --id <id> --choice keep|disable|first-spec`, using the `id` as the scan printed it. It keeps the choices in `.cistack/conflicts.json`, and a later scan shows each finding's `choice` against it.
+Record each answer with `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" choose --id <id> --choice keep|disable|first-spec`, using the `id` as the scan printed it. For a first spec add `--reason "<why it clashes>"`, one sentence in your own words, which becomes part of the request grilling starts from. Put no command, args, URL or token in it: the script cuts URLs out, but it can't tell a token. The choices go in `.cistack/conflicts.json`, and a later scan shows each finding's `choice` against it.
 
-- Disabling a **skill** or **command** sets it to slash-command only: the script writes `disable-model-invocation: true` into its frontmatter (adding a frontmatter block when it has none). A skill or command installed as a symlink is scanned like any other, and its finding has `linksTo`, the file the link leads to, and says so in its `detail`. Read that out before asking. When the file is inside the project, disabling writes through the link and prints `applied: true`; show the owner the changed file in the draft. When it is outside the project (say `~/.agents/skills/ship/SKILL.md`, which other projects use too), the script never writes it: it prints `applied: false` and a `note` with the edit for that real file. Tell the owner that the change would reach every project that uses the file, show them the edit, and make it only when they approve.
-- Disabling anything else, the script only records. It prints `applied: false` and a `note` saying what edit to make: turn a plugin off under `enabledPlugins` in the settings file the finding names, remove a hook, remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. Leave cistack's own `## Agent skills` block untouched.
+- Disabling a **skill** or **command** sets it to slash-command only: the script writes `disable-model-invocation: true` into its frontmatter (adding a frontmatter block when it has none). When it is a link to a file inside the project, the script writes through the link and prints `applied: true`; show the owner the changed file in the draft. When it is a link to a file outside the project (say `~/.agents/skills/ship/SKILL.md`, which other projects use too), the script never writes it: it prints `applied: false` and a `note` with the edit for that real file. Tell the owner that the change would reach every project that uses the file, show them the edit, and make it only when they approve.
+- Disabling anything else, the script only records. It prints `applied: false` and a `note` saying what edit to make: turn a plugin off under `enabledPlugins` in the settings file the finding names, remove a hook, remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. For a hook, say which hook by its event, hash and file, and do not read its command back to the owner. Leave cistack's own `## Agent skills` block untouched.
 - **First spec** changes nothing now. Say that the coordinator will start grilling on it when it wakes up, before it takes any other request. Several first specs are grilled one at a time, in the order chosen, each once the one before is published or dropped. Choosing first spec again on an item whose grilling is over (its spec published or the request dropped) hands it to grilling afresh; while it is untaken or still being grilled, the same choice changes nothing.
 
-On a re-run, show each finding with its recorded `choice` and ask whether to keep it. A skill disabled earlier no longer shows, because it no longer clashes.
+On a re-run, show each item you judge to clash with its recorded `choice` and ask whether to keep it; items you judge not to clash are named in the one line again. A skill disabled earlier no longer shows, because it no longer matches.
 
 ### H. Models and coder limit
 

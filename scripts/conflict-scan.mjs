@@ -1,22 +1,22 @@
 #!/usr/bin/env node
-// Onboarding's conflict scan: agent tooling already in a target project that would
-// clash with cistack, and the owner's choice for each item.
+// Onboarding's conflict scan: it lists, without judging, the agent tooling a target project already has,
+// and records the owner's choice for each item. The onboarding agent judges which items clash with cistack.
 //
 // Usage:
 //   node scripts/conflict-scan.mjs scan
-//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec
+//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec [--reason <why it clashes>]
 //   node scripts/conflict-scan.mjs first-specs
 //   node scripts/conflict-scan.mjs taken --id <id> [--thread <grilling thread id>]
 // Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { isAbsolute, join, relative } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 
-const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec | first-specs | taken --id <id> [--thread <id>]`;
+const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec [--reason <why>] | first-specs | taken --id <id> [--thread <id>]`;
 
 const root = projectRoot();
 
@@ -72,7 +72,6 @@ function commandsIn(commandsFolder, label, prefix = "", visited = new Set()) {
 }
 
 const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
-const SIZE_LIMIT = 1_000_000;
 
 const json = (path) => {
   try {
@@ -82,131 +81,58 @@ const json = (path) => {
   }
 };
 
-// The hooks a settings file runs, each with its event. A command is only read, never reported:
-// it can hold a webhook URL or a token.
+// The files git tracks in the project, as paths from its root.
+function trackedFiles() {
+  try {
+    return execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean).sort();
+  } catch {
+    die("git could not list the project's tracked files.", 2);
+  }
+}
+
+// What a hook is, whatever its type or form (a command, a command with args, a type with a URL). Only an
+// event, a short hash, the tracked project files its command or args name, and whether they say "discord"
+// leave this function: the command, the args and the URL never do, because they can hold a token.
+function hookFacts(hook, tracked) {
+  const texts = [hook.command, ...(Array.isArray(hook.args) ? hook.args : [])].filter((t) => typeof t === "string");
+  const hashed = JSON.stringify(hook);
+  return {
+    // A hash of the whole hook names it, so removing another hook doesn't rename it. It can't be turned back into the hook.
+    hash: createHash("sha256").update(hashed).digest("hex").slice(0, 6),
+    // Plain text: a tracked path counts when it appears anywhere in the command or the args.
+    files: tracked.filter((path) => texts.some((text) => text.includes(path))),
+    // A hook of a type with a URL counts its URL as what it runs.
+    discord: [...texts, hook.url].some((t) => typeof t === "string" && /discord/i.test(t)),
+  };
+}
+
+// The hooks in the two settings files, each with its event.
 function hooksOf(settings) {
   return Object.entries(settings?.hooks ?? {}).flatMap(([event, groups]) =>
-    (Array.isArray(groups) ? groups : [])
-      .flatMap((group) => (group.hooks ?? []).map((hook) => hook.command).filter((c) => typeof c === "string"))
-      .map((command) => ({ event, command })),
+    (Array.isArray(groups) ? groups : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []).filter((h) => h && typeof h === "object").map((hook) => ({ event, hook }))),
   );
 }
-const hookCommands = (settings) => hooksOf(settings).map((hook) => hook.command);
 
-// Stands for the project's (or plugin's) folder inside a command until its words are cut, so that a
-// folder with a space in its path stays one word.
-const HERE = "\u0000";
-const FOLDER_FORMS = [
-  /\$\{(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|PWD)(?::?[-=][^}]*)?\}/g,
-  /\$(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|PWD)\b/g,
-  /\$\((?:\s*git\s+rev-parse\s+--show-toplevel\s*|\s*pwd\s*)\)/g,
-  /`\s*(?:git\s+rev-parse\s+--show-toplevel|pwd)\s*`/g,
-];
-
-// The words of a shell command as the shell would cut them: quotes and backslashes join text into one word,
-// and whitespace, `;`, `|`, `&`, `<`, `>` and brackets end one. The text of every quoted part that holds a
-// space is cut again, for `bash -c '...'`. `--flag=path` gives the path as a word too.
-function words(command) {
-  const found = [];
-  let word = "";
-  let started = false;
-  const end = () => {
-    if (started) {
-      found.push(word);
-      const eq = word.indexOf("=");
-      if (eq > 0) found.push(word.slice(eq + 1));
-    }
-    word = "";
-    started = false;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (c === "\\") {
-      started = true;
-      if (i + 1 < command.length) word += command[++i];
-    } else if (c === "'" || c === '"') {
-      started = true;
-      let inner = "";
-      for (i++; i < command.length && command[i] !== c; i++) {
-        if (c === '"' && command[i] === "\\" && i + 1 < command.length) i++;
-        inner += command[i];
-      }
-      word += inner;
-      if (/\s/.test(inner)) found.push(...words(inner));
-    } else if (/[\s;|&<>()]/.test(c)) {
-      end();
-    } else {
-      started = true;
-      word += c;
-    }
-  }
-  end();
-  return found;
-}
-
-// Whether a hook posts to Discord: its command says so, or a script of the project's it runs does.
-function postsToDiscord(command, dir = root) {
-  if (/discord/i.test(command)) return true;
-  const marked = FOLDER_FORMS.reduce((text, form) => text.replace(form, HERE), command);
-  return words(marked)
-    .map((word) => word.split(HERE).join(dir))
-    .some((word) => {
-      const path = isAbsolute(word) ? word : join(dir, word);
-      const inside = !relative(dir, path).startsWith("..");
-      return inside && existsSync(path) && statSync(path).isFile() && statSync(path).size <= SIZE_LIMIT && /discord/i.test(readFileSync(path, "utf8"));
-    });
-}
-
-// The workflow rules for agents in CLAUDE.md and AGENTS.md. cistack's own block is left out.
-// Each pattern is a phrase that can only mean a coding agent: "agent" next to "team" or
-// "pipeline", or "spawn" on its own, also fit a CI runner, a user agent or a support team.
-const CODING_AGENT = "(?:sub-?agents?|(?:ai|llm|coding|autonomous|claude|codex|copilot|cursor|gemini) (?:code )?agents?|coders?)";
-const RULES = [
-  /\bsub-?agents?\b/i,
-  /\b(?:ai|llm|coding|autonomous|claude|codex|copilot|cursor|gemini) (?:code )?agents?\b/i,
-  /\b(?:coordinator|reviewer|coder|orchestrator) agents?\b/i,
-  new RegExp(`\\b(?:dispatch|orchestrat|spawn)\\w*\\b.{0,40}\\b${CODING_AGENT}\\b`, "i"),
-];
-
-function ruleLines(text) {
-  const found = [];
+// Whether a rules file holds anything beside cistack's own `## Agent skills` block. A line that only imports another file adds no rules of its own.
+function holdsMoreThanOwnBlock(text) {
   let own = false;
-  text.split(/\r?\n/).forEach((line, index) => {
-    if (/^#{1,6}\s/.test(line)) own = /^##\s+Agent skills\s*$/.test(line);
-    if (!own && RULES.some((rule) => rule.test(line))) found.push({ line: index + 1, text: line.trim().replace(/\bhttps?:\/\/\S*[^\s.,;:!?)'"`]/gi, "<url>") });
+  return text.split(/\r?\n/).some((line) => {
+    const heading = line.match(/^(#{1,6})\s+(.*?)\s*$/);
+    if (heading) {
+      if (heading[1] === "##" && heading[2] === "Agent skills") own = true;
+      else if (heading[1].length <= 2) own = false;
+    }
+    return !own && line.trim() !== "" && !/^@\S+$/.test(line.trim());
   });
-  return found;
 }
 
-// What ties a CI workflow to another agent workflow: the action or bot name of an agent tool
-// that runs on pull requests and issues. A plain word such as sweep, cursor or devin also
-// names ordinary things (a parameter sweep, `--cursor last`), so it is never a marker alone.
-const CI_MARKERS = [
-  ["@claude", /@claude\b/],
-  ["claude-code-action", /claude-code-(base-)?action|claude-code-security-review/],
-  ["coderabbit", /coderabbit/i],
-  ["copilot", /copilot-(setup-steps|swe-agent|pull-request-reviewer)|@copilot\b|github\/copilot-/i],
-  ["codex", /openai\/codex|codex-action|@codex\b/i],
-  ["qodo", /qodo-ai|codium-?ai|pr-agent/i],
-  ["greptile", /greptile/i],
-  ["sweep", /sweepai|sweep-ai/i],
-  ["devin", /devin-ai|@devin\b/i],
-  ["cursor", /cursor-agent|cursor\/bugbot|@cursor\b/i],
-  ["ai review", /\bai[- ](code[- ])?(review(er)?|triage)\b/i],
-];
-
-function ciFindings() {
+function workflowFindings() {
   const folder = join(root, ".github/workflows");
-  const files = existsSync(folder) ? readdirSync(folder).filter((name) => /\.ya?ml$/.test(name)).sort() : [];
-  return files.flatMap((name) => {
-    const text = read(join(folder, name)) ?? "";
-    const markers = CI_MARKERS.filter(([, pattern]) => pattern.test(text)).map(([marker]) => marker);
-    const file = `.github/workflows/${name}`;
-    return markers.length ? [{ id: `ci:${file}`, kind: "ci", name, file, detail: "a CI check tied to another agent workflow", markers }] : [];
-  });
+  const files = existsSync(folder) ? readdirSync(folder).filter((name) => /\.ya?ml$/.test(name) && statSync(join(folder, name)).isFile()).sort() : [];
+  return files.map((name) => ({ id: `ci:.github/workflows/${name}`, kind: "ci", name, file: `.github/workflows/${name}`, detail: "a CI workflow" }));
 }
 
-// The plugins this project enables, other than cistack, that would clash with it.
+// The plugins the project enables, other than cistack, by name. The plugin itself is never read.
 function pluginFindings() {
   const enabled = {};
   const setBy = {};
@@ -215,21 +141,10 @@ function pluginFindings() {
     Object.assign(enabled, plugins);
     for (const name of Object.keys(plugins)) setBy[name] = file;
   }
-  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-  const installed = json(join(config, "plugins", "installed_plugins.json"))?.plugins ?? {};
-  const names = Object.keys(enabled).filter((name) => enabled[name] === true && !/^cistack@/.test(name)).sort();
-  return names.flatMap((name) => {
-    const finding = (detail) => [{ id: `plugin:${name}`, kind: "plugin", name, file: setBy[name], detail }];
-    const dir = (installed[name] ?? []).map((entry) => entry.installPath).find((path) => typeof path === "string" && existsSync(path));
-    if (!dir) return finding("a plugin enabled here whose installed copy was not found, so it could not be checked");
-    const skills = skillsIn(join(dir, "skills"), "skills").map((s) => s.name);
-    const commands = commandsIn(join(dir, "commands"), "commands").map((c) => c.name);
-    const details = [];
-    if (skills.length) details.push(`a plugin whose skills the model can trigger on its own: ${skills.join(", ")}`);
-    if (commands.length) details.push(`a plugin whose commands the model can invoke on its own: ${commands.join(", ")}`);
-    if (hookCommands(json(join(dir, "hooks", "hooks.json"))).some((command) => postsToDiscord(command, dir))) details.push("a plugin with a hook that already posts to Discord");
-    return details.length ? finding(details.join("; ")) : [];
-  });
+  return Object.keys(enabled)
+    .filter((name) => enabled[name] === true && !/^cistack@/.test(name))
+    .sort()
+    .map((name) => ({ id: `plugin:${name}`, kind: "plugin", name, file: setBy[name], detail: "a plugin enabled for this project" }));
 }
 
 // Where a project file really is, and whether that is inside the project. A skill or command can be a
@@ -261,33 +176,32 @@ function oneEach(findings) {
 function scan() {
   const findings = [];
   const files = oneEach([
-    ...skillsIn(join(root, ".claude/skills"), ".claude/skills").map((s) => fileFinding("skill", s, "a skill the model can trigger on its own")),
-    ...commandsIn(join(root, ".claude/commands"), ".claude/commands").map((c) => fileFinding("command", c, "a command the model can invoke on its own")),
+    ...skillsIn(join(root, ".claude/skills"), ".claude/skills").map((s) => fileFinding("skill", s, "a skill that does not set disable-model-invocation: true")),
+    ...commandsIn(join(root, ".claude/commands"), ".claude/commands").map((c) => fileFinding("command", c, "a command that does not set disable-model-invocation: true")),
   ]);
   findings.push(...files.map(({ real, ...rest }) => rest));
   findings.push(...pluginFindings());
+  let tracked = null;
   for (const file of SETTINGS) {
     const seen = {};
-    for (const { event, command } of hooksOf(json(join(root, file)))) {
-      if (!postsToDiscord(command)) continue;
-      // A hash of the command names the hook, so removing another hook doesn't rename it. It can't be turned back into the command.
-      const hash = createHash("sha256").update(command).digest("hex").slice(0, 6);
+    for (const { event, hook } of hooksOf(json(join(root, file)))) {
+      tracked ??= trackedFiles();
+      const { hash, files, discord } = hookFacts(hook, tracked);
       const key = `${event}:${hash}`;
       seen[key] = (seen[key] ?? 0) + 1;
       const tag = seen[key] > 1 ? `${hash}-${seen[key]}` : hash;
-      findings.push({ id: `hook:${file}:${event}:${tag}`, kind: "hook", name: `${event} hook ${tag}`, file, detail: "a hook that already posts to Discord" });
+      findings.push({ id: `hook:${file}:${event}:${tag}`, kind: "hook", name: `${event} hook ${tag}`, file, event, hash: tag, files, discord, detail: "a hook" });
     }
   }
-  // CLAUDE.md is often a link to AGENTS.md: the file is one finding, under the name of the file itself.
+  // CLAUDE.md is often a link to AGENTS.md: the file is one entry, under the name of the file itself.
   const rules = ["AGENTS.md", "CLAUDE.md"].filter((file) => read(join(root, file)) !== null).map((file) => ({ file, real: realpathSync(join(root, file)) }));
   const byFile = new Map();
   for (const rule of rules) byFile.set(rule.real, [...(byFile.get(rule.real) ?? []), rule.file]);
   for (const [real, names] of byFile) {
     const file = names.find((name) => real === join(realRoot, name)) ?? names[0];
-    const lines = ruleLines(read(join(root, file)));
-    if (lines.length) findings.push({ id: `rule:${file}`, kind: "rule", name: file, file, detail: "workflow rules for agents", lines });
+    if (holdsMoreThanOwnBlock(read(join(root, file)))) findings.push({ id: `rule:${file}`, kind: "rule", name: file, file, detail: "a file of instructions for agents" });
   }
-  return [...findings, ...ciFindings()];
+  return [...findings, ...workflowFindings()];
 }
 
 const CHOICES = ["keep", "disable", "first-spec"];
@@ -309,7 +223,7 @@ function slashOnly(text) {
 const BY_HAND = {
   plugin: (f) => `Turn the plugin off for this project: set "${f.name}" to false under enabledPlugins in ${f.file}. Show the owner the change first.`,
   hook: (f) => `Remove the hook from ${f.file}. Show the owner the change first.`,
-  rule: (f) => `Remove or reword the workflow rules in ${f.file} that the scan lists, leaving the Agent skills block alone. Show the owner the change first.`,
+  rule: (f) => `Remove or reword the workflow rules for agents in ${f.file}, leaving the Agent skills block alone. Show the owner the change first.`,
   ci: (f) => `Edit ${f.file} so the check no longer depends on the other agent workflow, or delete the workflow. Show the owner the change first.`,
 };
 
@@ -319,10 +233,12 @@ const REQUESTS = {
   skill: (f) => `Remove the skill \`${f.name}\` (${f.file})`,
   plugin: (f) => `Remove the plugin \`${f.name}\``,
   hook: (f) => `Remove the hook \`${f.name}\` (${f.file})`,
-  rule: (f) => `Remove the workflow rules for agents in ${f.file} (lines ${f.lines.map((l) => l.line).join(", ")})`,
+  rule: (f) => `Remove the workflow rules for agents in ${f.file}`,
   ci: (f) => `Remove the CI workflow \`${f.name}\` (${f.file})`,
 };
-const request = (f) => `${REQUESTS[f.kind](f)} from this project, so it no longer competes with cistack: ${f.detail}.`;
+// Why the onboarding agent judged an item to clash, as the owner will read it in the request. One line, and no URL: it is free text.
+const cleanReason = (text) => (text ?? "").replace(/\bhttps?:\/\/[^\s<>"'`)]*/gi, "<url>").replace(/\s+/g, " ").trim().slice(0, 300).replace(/[.\s]+$/, "");
+const request = (f, reason) => `${REQUESTS[f.kind](f)} from this project, so it no longer competes with cistack${reason ? `: ${reason}` : ""}.`;
 
 function option(args, name) {
   const at = args.indexOf(name);
@@ -340,6 +256,7 @@ if (command === "scan") {
   const id = option(args, "--id");
   const choice = option(args, "--choice");
   if (!id || !CHOICES.includes(choice)) die(`Give --id and --choice, which is keep, disable or first-spec.\n${USAGE}`);
+  const reason = cleanReason(option(args, "--reason"));
   const finding = scan().find((f) => f.id === id);
   if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
   let result = { id, choice, applied: false };
@@ -363,7 +280,7 @@ if (command === "scan") {
   const grilling = (readCistack("status.json").grilling ?? []).map((g) => String(g.thread));
   const stillGrilling = old?.choice === "first-spec" && (!old.taken || (old.thread && grilling.includes(old.thread)));
   if (at < 0 || old.choice !== choice || (choice === "first-spec" && !stillGrilling)) {
-    const item = { ...finding, choice, request: request(finding) };
+    const item = { ...finding, choice, ...(choice === "first-spec" && reason ? { reason } : {}), request: request(finding, reason) };
     if (at < 0) stored.push(item);
     else stored[at] = item;
     writeCistack("conflicts.json", { items: stored });

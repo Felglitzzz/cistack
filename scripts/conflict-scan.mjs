@@ -4,10 +4,10 @@
 //
 // Usage:
 //   node scripts/conflict-scan.mjs scan
-//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec [--reason <why it clashes>]
+//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec [--reason <why it clashes>] [--approval <owner's words>]
 //   node scripts/conflict-scan.mjs first-specs
 //   node scripts/conflict-scan.mjs taken --id <id> [--thread <grilling thread id>]
-// Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed.
+// Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed, 3 a file could not be written, 4 refused.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -16,31 +16,39 @@ import { isAbsolute, join, relative } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 
-const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec [--reason <why>] | first-specs | taken --id <id> [--thread <id>]`;
+const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec [--reason <why>] [--approval <words>] | first-specs | taken --id <id> [--thread <id>]`;
 
 const root = projectRoot();
 
-const read = (path) => (existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : null);
+// A project's files can be anything: a link that is broken or loops, a folder where a file should be, a file
+// nobody can read. Every read the scan makes goes through these, so none of them can stop it.
+const attempt = (fn, otherwise) => {
+  try {
+    return fn();
+  } catch {
+    return otherwise;
+  }
+};
+const read = (path) => attempt(() => (statSync(path).isFile() ? readFileSync(path, "utf8") : null), null);
+const isFile = (path) => attempt(() => statSync(path).isFile(), false);
+const list = (path) => attempt(() => readdirSync(path).sort(), []);
 // What a folder holds, following symlinks (`npx skills add` installs skills as links) and
 // skipping a link that is broken or loops. Sorted by name.
 function entries(path) {
-  if (!existsSync(path)) return [];
-  return readdirSync(path)
-    .sort()
-    .flatMap((name) => {
-      try {
-        const stat = statSync(join(path, name));
-        return [{ name, path: join(path, name), directory: stat.isDirectory(), file: stat.isFile() }];
-      } catch {
-        return [];
-      }
-    });
+  return list(path).flatMap((name) => {
+    const stat = attempt(() => statSync(join(path, name)), null);
+    return stat ? [{ name, path: join(path, name), directory: stat.isDirectory(), file: stat.isFile() }] : [];
+  });
 }
 const folders = (path) => entries(path).filter((e) => e.directory).map((e) => e.name);
 
-// A file's frontmatter lines: empty when it has none, since every field is optional.
+// Claude Code's own rule for a file's frontmatter, used for listing and for disabling alike so the two can't
+// disagree: after an optional BOM, a first line of `---` and anything after it that is only spaces, then
+// everything up to the next `---`. Every field is optional, so a file with none has no frontmatter.
+const FRONTMATTER = /^---\s*\n([\s\S]*?)---\s*\n?/d;
+const BOM = "\uFEFF";
 function frontmatter(text) {
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const match = text.replace(/^\uFEFF/, "").match(FRONTMATTER);
   return match ? match[1].split(/\r?\n/) : [];
 }
 
@@ -60,9 +68,8 @@ function skillsIn(skillsFolder, label) {
 // The command files in a folder of commands, subfolders included, that the model may invoke on its own.
 // A folder is walked once, by its real path, so a link back up the tree can't make the walk loop.
 function commandsIn(commandsFolder, label, prefix = "", visited = new Set()) {
-  if (!existsSync(commandsFolder)) return [];
-  const real = realpathSync(commandsFolder);
-  if (visited.has(real)) return [];
+  const real = attempt(() => realpathSync(commandsFolder), null);
+  if (real === null || visited.has(real)) return [];
   visited.add(real);
   return entries(commandsFolder).flatMap((entry) => {
     if (entry.directory) return commandsIn(entry.path, `${label}/${entry.name}`, `${prefix}${entry.name}:`, visited);
@@ -73,13 +80,7 @@ function commandsIn(commandsFolder, label, prefix = "", visited = new Set()) {
 
 const SETTINGS = [".claude/settings.json", ".claude/settings.local.json"];
 
-const json = (path) => {
-  try {
-    return JSON.parse(read(path) ?? "null");
-  } catch {
-    return null;
-  }
-};
+const json = (path) => attempt(() => JSON.parse(read(path) ?? "null"), null);
 
 // The files git tracks in the project, as paths from its root.
 function trackedFiles() {
@@ -90,15 +91,11 @@ function trackedFiles() {
   }
 }
 
-// What a hook is, whatever its type or form (a command, a command with args, a type with a URL). Only an
-// event, a short hash, the tracked project files its command or args name, and whether they say "discord"
-// leave this function: the command, the args and the URL never do, because they can hold a token.
+// What a hook is, whatever its type or form (a command, a command with args, a type with a URL). Only the
+// tracked project files its command or args name, and whether they say "discord", leave this function: the command, the args and the URL never do, because they can hold a token.
 function hookFacts(hook, tracked) {
   const texts = [hook.command, ...(Array.isArray(hook.args) ? hook.args : [])].filter((t) => typeof t === "string");
-  const hashed = JSON.stringify(hook);
   return {
-    // A hash of the whole hook names it, so removing another hook doesn't rename it. It can't be turned back into the hook.
-    hash: createHash("sha256").update(hashed).digest("hex").slice(0, 6),
     // Plain text: a tracked path counts when it appears anywhere in the command or the args.
     files: tracked.filter((path) => texts.some((text) => text.includes(path))),
     // A hook of a type with a URL counts its URL as what it runs.
@@ -106,29 +103,44 @@ function hookFacts(hook, tracked) {
   };
 }
 
-// The hooks in the two settings files, each with its event.
-function hooksOf(settings) {
-  return Object.entries(settings?.hooks ?? {}).flatMap(([event, groups]) =>
-    (Array.isArray(groups) ? groups : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []).filter((h) => h && typeof h === "object").map((hook) => ({ event, hook }))),
+// The hooks of a settings file, each with its event and where it sits: the group of the event it is in and its
+// place in that group, counted from 0 here and from 1 where the owner reads them. A hook is named by a hash of
+// itself, with a count when two are alike, so removing another hook doesn't rename it.
+function hookEntries(file) {
+  const seen = {};
+  return Object.entries(json(join(root, file))?.hooks ?? {}).flatMap(([event, groups]) =>
+    (Array.isArray(groups) ? groups : []).flatMap((group, g) =>
+      (Array.isArray(group?.hooks) ? group.hooks : []).flatMap((hook, h) => {
+        if (!hook || typeof hook !== "object" || Array.isArray(hook)) return [];
+        const hash = createHash("sha256").update(JSON.stringify(hook)).digest("hex").slice(0, 6);
+        const key = `${event}:${hash}`;
+        seen[key] = (seen[key] ?? 0) + 1;
+        const tag = seen[key] > 1 ? `${hash}-${seen[key]}` : hash;
+        return [{ id: `hook:${file}:${event}:${tag}`, event, group: g, index: h, hook, tag }];
+      }),
+    ),
   );
 }
 
-// Whether a rules file holds anything beside cistack's own `## Agent skills` block. An import line counts: the file it names can hold rules.
-function holdsMoreThanOwnBlock(text) {
-  let own = false;
-  return text.split(/\r?\n/).some((line) => {
-    const heading = line.match(/^(#{1,6})\s+(.*?)\s*$/);
-    if (heading) {
-      if (heading[1] === "##" && heading[2] === "Agent skills") own = true;
-      else if (heading[1].length <= 2) own = false;
-    }
-    return !own && line.trim() !== "";
-  });
-}
+// The lines of cistack's own `## Agent skills` block, the fixed text of skills/onboard/templates/agent-skills-block.md.
+// The block is recognised by this text and not by its heading: another tool writes a block under the same heading too.
+// The project's board title and link, and the domain layout, are what onboarding fills in.
+const OWN_BLOCK = [
+  /^## Agent skills$/,
+  /^cistack works on this repo\. Read these before acting:$/,
+  /^- \*\*Issue tracker and board\*\*: GitHub issues on the project board \[.*\]\(.*\)\. See `docs\/agents\/issue-tracker\.md`\.$/,
+  /^- \*\*Commands\*\*: install, test, lint, build and end-to-end commands, plus worktree setup\. See `docs\/agents\/commands\.md`\.$/,
+  /^- \*\*Environments\*\*: where coders and QA run code, and what they may not touch\. See `docs\/agents\/environments\.md`\.$/,
+  /^- \*\*Domain docs\*\*: (?:single|multi)-context\b.*\. See `docs\/agents\/domain\.md`\.$/,
+];
+
+// Whether a rules file holds anything beside cistack's own block: any line that isn't blank and isn't one of
+// the block's own, wherever it is. An import line counts: the file it names can hold rules.
+const holdsMoreThanOwnBlock = (text) => text.split(/\r?\n/).some((line) => line.trim() !== "" && !OWN_BLOCK.some((own) => own.test(line.trimEnd())));
 
 function workflowFindings() {
   const folder = join(root, ".github/workflows");
-  const files = existsSync(folder) ? readdirSync(folder).filter((name) => /\.ya?ml$/.test(name) && statSync(join(folder, name)).isFile()).sort() : [];
+  const files = list(folder).filter((name) => /\.ya?ml$/.test(name) && isFile(join(folder, name)));
   return files.map((name) => ({ id: `ci:.github/workflows/${name}`, kind: "ci", name, file: `.github/workflows/${name}`, detail: "a CI workflow" }));
 }
 
@@ -151,20 +163,23 @@ function pluginFindings() {
 // link to a file that other projects or tools share, outside this repository.
 const realRoot = realpathSync(root);
 function resolved(file) {
-  const real = realpathSync(join(root, file));
+  const real = attempt(() => realpathSync(join(root, file)), null);
+  if (real === null) return null;
   const rel = relative(realRoot, real);
   return { real, inside: !rel.startsWith("..") && !isAbsolute(rel), moved: real !== join(realRoot, file), rel };
 }
 
 // A skill or command finding. A link names the file it leads to, so the owner sees it before choosing.
 function fileFinding(kind, { name, file }, what) {
-  const { real, inside, moved, rel } = resolved(file);
+  const where = resolved(file);
+  if (!where) return [];
+  const { real, inside, moved, rel } = where;
   const finding = { id: `${kind}:${file}`, kind, name, file, detail: what, real };
   if (moved) {
     finding.linksTo = inside ? rel : real;
     if (!inside) finding.detail += ` (a link to ${real}, outside this project)`;
   }
-  return finding;
+  return [finding];
 }
 
 // Findings with one file behind them once: several links to a file are one finding, the first of them.
@@ -176,25 +191,24 @@ function oneEach(findings) {
 function scan() {
   const findings = [];
   const files = oneEach([
-    ...skillsIn(join(root, ".claude/skills"), ".claude/skills").map((s) => fileFinding("skill", s, "a skill that does not set disable-model-invocation: true")),
-    ...commandsIn(join(root, ".claude/commands"), ".claude/commands").map((c) => fileFinding("command", c, "a command that does not set disable-model-invocation: true")),
+    ...skillsIn(join(root, ".claude/skills"), ".claude/skills").flatMap((s) => fileFinding("skill", s, "a skill that does not set disable-model-invocation: true")),
+    ...commandsIn(join(root, ".claude/commands"), ".claude/commands").flatMap((c) => fileFinding("command", c, "a command that does not set disable-model-invocation: true")),
   ]);
   findings.push(...files.map(({ real, ...rest }) => rest));
   findings.push(...pluginFindings());
   let tracked = null;
   for (const file of SETTINGS) {
-    const seen = {};
-    for (const { event, hook } of hooksOf(json(join(root, file)))) {
+    for (const { id, event, group, index, hook, tag } of hookEntries(file)) {
       tracked ??= trackedFiles();
-      const { hash, files, discord } = hookFacts(hook, tracked);
-      const key = `${event}:${hash}`;
-      seen[key] = (seen[key] ?? 0) + 1;
-      const tag = seen[key] > 1 ? `${hash}-${seen[key]}` : hash;
-      findings.push({ id: `hook:${file}:${event}:${tag}`, kind: "hook", name: `${event} hook ${tag}`, file, event, hash: tag, files, discord, detail: "a hook" });
+      const { files, discord } = hookFacts(hook, tracked);
+      findings.push({ id, kind: "hook", name: `${event} hook ${tag}`, file, event, hash: tag, position: { group: group + 1, hook: index + 1 }, files, discord, detail: "a hook" });
     }
   }
   // CLAUDE.md is often a link to AGENTS.md: the file is one entry, under the name of the file itself.
-  const rules = ["AGENTS.md", "CLAUDE.md"].filter((file) => read(join(root, file)) !== null).map((file) => ({ file, real: realpathSync(join(root, file)) }));
+  const rules = ["AGENTS.md", "CLAUDE.md"].flatMap((file) => {
+    const real = read(join(root, file)) === null ? null : attempt(() => realpathSync(join(root, file)), null);
+    return real === null ? [] : [{ file, real }];
+  });
   const byFile = new Map();
   for (const rule of rules) byFile.set(rule.real, [...(byFile.get(rule.real) ?? []), rule.file]);
   for (const [real, names] of byFile) {
@@ -207,25 +221,55 @@ function scan() {
 const CHOICES = ["keep", "disable", "first-spec"];
 
 // A skill's text with `disable-model-invocation: true` in its frontmatter, so that only a slash command runs it.
+// It finds the frontmatter by the same rule as listing does, and keeps the file's BOM, line endings and other fields.
 function slashOnly(text) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!match) return `---${eol}disable-model-invocation: true${eol}---${eol}${text}`;
-  const lines = match[1].split(/\r?\n/);
-  const index = lines.findIndex((line) => line.startsWith("disable-model-invocation:"));
-  if (index >= 0) lines[index] = "disable-model-invocation: true";
-  else lines.push("disable-model-invocation: true");
-  return `---${eol}${lines.join(eol)}${eol}---${text.slice(match[0].length)}`;
+  const bom = text.startsWith(BOM) ? BOM : "";
+  const body = text.slice(bom.length);
+  const field = "disable-model-invocation: true";
+  const match = body.match(FRONTMATTER);
+  if (!match) return `${bom}---${eol}${field}${eol}---${eol}${body}`;
+  const [start, end] = match.indices[1];
+  const key = /^disable-model-invocation:.*$/m;
+  const block = match[1];
+  const next = key.test(block) ? block.replace(key, field) : `${block}${block === "" || block.endsWith("\n") ? "" : eol}${field}${eol}`;
+  return `${bom}${body.slice(0, start)}${next}${body.slice(end)}`;
 }
 
 // What the owner's "disable" means for each kind of finding that isn't a skill: the
 // edit is theirs to approve, so the script changes nothing.
 const BY_HAND = {
   plugin: (f) => `Turn the plugin off for this project: set "${f.name}" to false under enabledPlugins in ${f.file}. Show the owner the change first.`,
-  hook: (f) => `Remove the hook from ${f.file}. Show the owner the change first.`,
   rule: (f) => `Remove or reword the workflow rules for agents in ${f.file}, leaving the Agent skills block alone. Show the owner the change first.`,
   ci: (f) => `Edit ${f.file} so the check no longer depends on the other agent workflow, or delete the workflow. Show the owner the change first.`,
 };
+
+// Writes a file, or stops with a message instead of a stack trace: a file can be read-only.
+function writeOrDie(path, text, file) {
+  try {
+    writeFileSync(path, text);
+  } catch (error) {
+    die(`Could not write ${file}: ${error.code ?? error.message}. Nothing was changed.`, 3);
+  }
+}
+
+// What the owner needs to know before a hook goes: where it is and whether git can show or undo the change.
+const whereIs = (f) => `the ${f.event} hook at group ${f.position.group}, hook ${f.position.hook} of ${f.file}`;
+const gitNote = (f) => (trackedFiles().includes(f.file) ? `${f.file} is tracked by git, so git diff shows the removal and git can undo it.` : `${f.file} is not tracked by git (a settings.local.json usually isn't), so git can't show or undo the removal: tell the owner so before they approve.`);
+
+// The settings file with one hook taken out. Only that hook goes: a group left with no hooks goes with it, and
+// an event left with no groups too, and the rest of the file keeps its meaning, its indentation and its line endings.
+function withoutHook(text, entry) {
+  const settings = JSON.parse(text);
+  const groups = settings.hooks[entry.event];
+  const hooks = groups[entry.group].hooks;
+  hooks.splice(entry.index, 1);
+  if (hooks.length === 0) groups.splice(entry.group, 1);
+  if (groups.length === 0) delete settings.hooks[entry.event];
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const indent = text.match(/^[ \t]+(?=\S)/m)?.[0] ?? 2;
+  return JSON.stringify(settings, null, indent).replace(/\n/g, eol) + (text.endsWith("\n") ? eol : "");
+}
 
 // The request grilling starts from when the owner makes removing an item the first spec.
 const REQUESTS = {
@@ -261,13 +305,29 @@ if (command === "scan") {
   if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
   let result = { id, choice, applied: false };
   const file = finding.kind === "skill" || finding.kind === "command" ? resolved(finding.file) : null;
+  const approval = (option(args, "--approval") ?? "").trim();
   if (choice === "disable" && file?.inside) {
     const path = join(root, finding.file);
-    writeFileSync(path, slashOnly(readFileSync(path, "utf8")));
+    writeOrDie(path, slashOnly(read(path) ?? ""), finding.file);
     result = { ...result, applied: true, note: file.moved ? `${finding.file} is a link, so the change was written through it into ${file.real}, inside this project. It is slash-command only.` : `${finding.file} is now slash-command only.` };
   } else if (choice === "disable" && file) {
     // Never written: the file is outside this project, shared with other projects or tools, and git here can't show or undo a change to it.
     result = { ...result, note: `${finding.file} is a link to ${file.real}, outside this project, so the script changed nothing. Other projects or tools may use that file, and the change would reach them too. To make it slash-command only, add disable-model-invocation: true to the frontmatter of ${file.real} (adding a frontmatter block if it has none). First show the owner that edit and that it reaches beyond this project, and make it only when they approve.` };
+  } else if (choice === "disable" && finding.kind === "hook") {
+    // The script removes the hook, only once the owner has approved, so nobody has to read the file that holds its command.
+    const where = resolved(finding.file);
+    const entry = hookEntries(finding.file).find((e) => e.id === id);
+    if (!approval) {
+      result = { ...result, note: `Ask the owner before anything changes. Disabling removes ${whereIs(finding)} by the script, and nothing else in the file. Tell them the event, the position and the file, never the command. ${gitNote(finding)} Once they approve, run this same choose command again with --approval "<their words>". Never edit the settings file yourself.` };
+    } else if (!where?.inside) {
+      result = { ...result, note: `${finding.file} is a link to ${where?.real ?? "a file that can't be resolved"}, outside this project, so the script changed nothing. Removing the hook there would change it for every project that uses that file: tell the owner, and leave the removal to them.` };
+    } else if (!entry) {
+      die(`The hook ${id} is no longer in ${finding.file}. Nothing was changed. Run scan again.`, 4);
+    } else {
+      const path = join(root, finding.file);
+      writeOrDie(path, withoutHook(readFileSync(path, "utf8"), entry), finding.file);
+      result = { ...result, applied: true, note: `Removed ${whereIs(finding)}. ${gitNote(finding)}` };
+    }
   } else if (choice === "disable") {
     result = { ...result, note: BY_HAND[finding.kind](finding) };
   }

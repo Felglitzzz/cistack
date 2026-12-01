@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -341,7 +341,7 @@ test("a link to a file inside the project is shown with its target and still wri
 
 test("a project with none of these lists nothing", (t) => {
   const repo = repository(t, {
-    "CLAUDE.md": "## Agent skills\n\ncistack works on this repo.\n\n- **Commands**: see `docs/agents/commands.md`.\n",
+    "CLAUDE.md": onboarded(),
     ".claude/skills/release/SKILL.md": skill("release", "disable-model-invocation: true\n"),
     ".claude/commands/quiet.md": "---\ndisable-model-invocation: true\n---\nQuiet.\n",
     ".claude/settings.json": JSON.stringify({ enabledPlugins: { "cistack@cistack": true, "off@acme": false }, permissions: { allow: [] } }),
@@ -395,17 +395,17 @@ test("every hook in the two settings files is listed, whatever its form, with on
   const hooksFound = repo.run("scan").json.findings.filter((f) => f.kind === "hook");
   assert.equal(hooksFound.length, 5);
   for (const f of hooksFound) {
-    assert.deepEqual(Object.keys(f).sort(), ["detail", "discord", "event", "file", "files", "hash", "id", "kind", "name"]);
+    assert.deepEqual(Object.keys(f).sort(), ["detail", "discord", "event", "file", "files", "hash", "id", "kind", "name", "position"]);
     assert.match(f.hash, /^[0-9a-f]{6}$/);
     assert.equal(f.name, `${f.event} hook ${f.hash}`);
   }
-  const summary = hooksFound.map(({ event, file, files, discord }) => ({ event, file, files, discord }));
+  const summary = hooksFound.map(({ event, file, position, files, discord }) => ({ event, file, position, files, discord }));
   assert.deepEqual(summary, [
-    { event: "Stop", file: ".claude/settings.json", files: [".claude/hooks/notify.mjs"], discord: false },
-    { event: "Stop", file: ".claude/settings.json", files: [".claude/hooks/lint.mjs", "src/discord/bot.mjs"], discord: true },
-    { event: "PreToolUse", file: ".claude/settings.json", files: [], discord: false },
-    { event: "PreToolUse", file: ".claude/settings.json", files: [], discord: false },
-    { event: "SubagentStop", file: ".claude/settings.local.json", files: [], discord: true },
+    { event: "Stop", file: ".claude/settings.json", position: { group: 1, hook: 1 }, files: [".claude/hooks/notify.mjs"], discord: false },
+    { event: "Stop", file: ".claude/settings.json", position: { group: 1, hook: 2 }, files: [".claude/hooks/lint.mjs", "src/discord/bot.mjs"], discord: true },
+    { event: "PreToolUse", file: ".claude/settings.json", position: { group: 1, hook: 1 }, files: [], discord: false },
+    { event: "PreToolUse", file: ".claude/settings.json", position: { group: 1, hook: 2 }, files: [], discord: false },
+    { event: "SubagentStop", file: ".claude/settings.local.json", position: { group: 1, hook: 1 }, files: [], discord: true },
   ]);
 });
 
@@ -446,8 +446,14 @@ test("a hook's command, args and URL never reach the scan, a choice, a request o
   for (const out of outputs) {
     for (const secret of ["SECRETTOKEN", "SECRETBEARER", "webhooks", "123456", "curl", "Authorization"]) assert.ok(!out.includes(secret), `${secret} in ${out}`);
   }
-  // A hook that is disabled by hand prints its note, which carries no command either.
-  assert.ok(!repo.run("choose", "--id", found[0].id, "--choice", "disable").out.includes("SECRETTOKEN"));
+  // Disabling a hook, asked and approved, prints a note and a result that carry no command either.
+  for (const f of found) {
+    for (const extra of [[], ["--approval", "yes, remove it"]]) {
+      const r = repo.run("choose", "--id", f.id, "--choice", "disable", ...extra);
+      assert.equal(r.status, 0, r.err);
+      for (const secret of ["SECRETTOKEN", "SECRETBEARER", "webhooks", "123456", "curl", "Authorization"]) assert.ok(!r.out.includes(secret), `${secret} in ${r.out}`);
+    }
+  }
 });
 
 test("a hook keeps its id and its choice when another hook is removed, and two identical hooks stay apart", (t) => {
@@ -472,7 +478,7 @@ test("a hook keeps its id and its choice when another hook is removed, and two i
 });
 
 test("a rules file is listed only when it holds more than cistack's own block, once per real file", (t) => {
-  const own = "## Agent skills\n\ncistack works on this repo.\n\n### Commands\n\nSee docs.\n";
+  const own = onboarded();
   const only = repository(t, { "CLAUDE.md": own });
   assert.deepEqual(only.run("scan").json.findings, []);
 
@@ -540,4 +546,219 @@ test("choosing first spec again hands an item over once its grilling is over, wi
   assert.equal(stored().thread, undefined);
   assert.match(stored().request, /: new reason\.$/);
   assert.equal(repo.run("first-specs").json.next.id, id);
+});
+
+// R7-1: cistack's block is recognised by its own text.
+const BLOCK_TEMPLATE = readFileSync(resolve(here, "../skills/onboard/templates/agent-skills-block.md"), "utf8");
+const onboarded = (layout = "single-context (one `GLOSSARY.md` and `docs/adr/` at the repo root)") =>
+  BLOCK_TEMPLATE.replace("{{title}}", "cistack").replace("{{url}}", "https://github.com/users/acme/projects/1").replace("{{layout}}", layout);
+const ruleIds = (repo) => repo.run("scan").json.findings.filter((f) => f.kind === "rule").map((f) => f.id);
+
+test("the block onboarding writes, and the one in this repository, list nothing, whatever the layout, line endings or blank lines", (t) => {
+  assert.deepEqual(ruleIds(repository(t, { "CLAUDE.md": onboarded() })), []);
+  assert.deepEqual(ruleIds(repository(t, { "AGENTS.md": onboarded("multi-context (a `CONTEXT-MAP.md` at the root)") })), []);
+  assert.deepEqual(ruleIds(repository(t, { "AGENTS.md": onboarded().replace(/\n/g, "\r\n") })), []);
+  assert.deepEqual(ruleIds(repository(t, { "AGENTS.md": `\n\n${onboarded()}\n\n\n` })), []);
+  assert.deepEqual(ruleIds(repository(t, { "AGENTS.md": readFileSync(resolve(here, "../AGENTS.md"), "utf8") })), []);
+});
+
+test("anything in a rules file that is not cistack's own text counts as more, under the Agent skills heading or after it", (t) => {
+  const cases = {
+    "an import line after the block": `${onboarded()}\n@docs/rules.md\n`,
+    "a paragraph after the block": `${onboarded()}\nAlways use tabs.\n`,
+    "a setext-titled section after the block": `${onboarded()}\nStyle\n=====\n\nUse tabs.\n`,
+    "a section after the block": `${onboarded()}\n## Style\n\nUse tabs.\n`,
+    "another tool's block under the same heading": "## Agent skills\n\n### Issue tracker\n\nIssues live in GitHub.\n\n### Triage labels\n\nneeds-triage.\n",
+    "a rule under the same heading": "## Agent skills\n\nDispatch a subagent for every ticket.\n",
+    "an extra bullet inside the block": onboarded().replace("- **Domain docs**", "- **Subagents**: dispatch one per ticket.\n- **Domain docs**"),
+    "one of the lines reworded": onboarded().replace("Read these before acting:", "Read these, then dispatch subagents:"),
+    "a line before the block": `Use tabs.\n\n${onboarded()}`,
+  };
+  for (const [what, text] of Object.entries(cases)) assert.deepEqual(ruleIds(repository(t, { "CLAUDE.md": text })), ["rule:CLAUDE.md"], what);
+});
+
+// R7-2: nothing in a project may crash the scan or choose.
+test("links that are broken, looping or lead to a folder, and files that can't be read, never crash the scan or choose", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship"), ".github/workflows/real.yml": "name: real\n" });
+  repo.link(".github/workflows/broken.yml", "nowhere.yml");
+  repo.link(".github/workflows/loop.yml", "loop.yml");
+  repo.link(".github/workflows/folder.yml", "../../docs");
+  mkdirSync(join(repo.root, "docs"), { recursive: true });
+  repo.link(".claude/skills/dangling", "../../nowhere");
+  repo.link(".claude/skills/spin", "spin");
+  repo.link(".claude/commands", "../README.md");
+  repo.put(".claude/skills/filelike/SKILL.md", "# x\n");
+  mkdirSync(join(repo.root, ".claude", "skills", "emptydir", "SKILL.md"), { recursive: true });
+  mkdirSync(join(repo.root, "CLAUDE.md"));
+  repo.link("AGENTS.md", "AGENTS.md");
+  repo.link(".claude/settings.json", "settings.json");
+  repo.link(".claude/settings.local.json", "../docs");
+  const r = repo.run("scan");
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.json.findings.map((f) => f.id), ["skill:.claude/skills/filelike/SKILL.md", "skill:.claude/skills/ship/SKILL.md", "ci:.github/workflows/real.yml"]);
+  assert.equal(repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "keep").status, 0);
+});
+
+test("a skills or commands folder that is a file, and a skill file that can't be read, don't crash the scan", (t) => {
+  const repo = repository(t, { ".claude/skills": "not a folder\n", ".claude/commands/deploy.md": "Deploy.\n", ".claude/commands/locked.md": "Locked.\n" });
+  chmodSync(join(repo.root, ".claude/commands/locked.md"), 0o000);
+  t.after(() => { try { chmodSync(join(repo.root, ".claude/commands/locked.md"), 0o644); } catch {} });
+  const r = repo.run("scan");
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.json.findings.map((f) => f.name), ["deploy"]);
+});
+
+test("disabling a skill that can't be written says so and exits cleanly, without a stack trace", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship") });
+  chmodSync(join(repo.root, ".claude/skills/ship/SKILL.md"), 0o444);
+  t.after(() => { try { chmodSync(join(repo.root, ".claude/skills/ship/SKILL.md"), 0o644); } catch {} });
+  const r = repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "disable");
+  assert.equal(r.status, 3);
+  assert.match(r.err, /ship\/SKILL\.md/);
+  assert.ok(!/\n\s+at /.test(r.err), r.err);
+  assert.equal(repo.read(".claude/skills/ship/SKILL.md"), skill("ship"));
+});
+
+// R7-3: one frontmatter rule, Claude Code's, for listing and for disabling.
+test("listing and disabling read frontmatter the same way, with a trailing space, CRLF, a BOM or an empty block", (t) => {
+  const forms = {
+    "trailing space after the opening line": "--- \nname: ship\ndescription: Ships.\nallowed-tools: Bash\n---\n# Ship\n",
+    "CRLF line endings": "---\r\nname: ship\r\ndescription: Ships.\r\nallowed-tools: Bash\r\n---\r\n# Ship\r\n",
+    "a BOM": "\uFEFF---\nname: ship\ndescription: Ships.\nallowed-tools: Bash\n---\n# Ship\n",
+    "a BOM and CRLF": "\uFEFF---\r\nname: ship\r\ndescription: Ships.\r\nallowed-tools: Bash\r\n---\r\n# Ship\r\n",
+    "an empty block": "---\n---\n# Ship\n",
+    "an empty block with CRLF": "---\r\n---\r\n# Ship\r\n",
+    "a key set to false": "---\nname: ship\ndisable-model-invocation: false\nallowed-tools: Bash\n---\n# Ship\n",
+  };
+  for (const [what, text] of Object.entries(forms)) {
+    const repo = repository(t, { ".claude/skills/ship/SKILL.md": text });
+    const id = "skill:.claude/skills/ship/SKILL.md";
+    assert.deepEqual(repo.run("scan").json.findings.map((f) => f.id), [id], `${what}: listed`);
+    assert.equal(repo.run("choose", "--id", id, "--choice", "disable").json.applied, true, what);
+    const after = repo.read(".claude/skills/ship/SKILL.md");
+    assert.equal(after.match(/disable-model-invocation: true/g).length, 1, `${what}: ${JSON.stringify(after)}`);
+    assert.equal(after.match(/^(?:\uFEFF)?---/gm).length >= 2, true);
+    assert.equal(after.replace(/^\uFEFF/, "").split(/^---\s*$/m).length, 3, `${what}: one frontmatter block in ${JSON.stringify(after)}`);
+    if (text.includes("allowed-tools")) assert.match(after, /allowed-tools: Bash/);
+    assert.ok(after.endsWith(text.slice(text.lastIndexOf("# Ship"))), `${what}: body kept`);
+    assert.equal(after.startsWith("\uFEFF"), text.startsWith("\uFEFF"), `${what}: BOM kept`);
+    assert.equal(after.includes("\r\n"), text.includes("\r\n"), `${what}: line endings kept`);
+    assert.deepEqual(repo.run("scan").json.findings, [], `${what}: no longer listed`);
+  }
+});
+
+test("a skill that sets the key to true is not listed whichever way its frontmatter is written", (t) => {
+  for (const text of ["--- \ndisable-model-invocation: true\n---\nx\n", "\uFEFF---\r\ndisable-model-invocation: true\r\n---\r\nx\r\n", "---\nname: a\ndisable-model-invocation: \"true\"\n---\nx\n"]) {
+    assert.deepEqual(repository(t, { ".claude/skills/ship/SKILL.md": text }).run("scan").json.findings, [], JSON.stringify(text));
+  }
+});
+
+// R7-4: a hook is found by its position, and removed by the script after the owner approves.
+const stopHook = (n) => ({ type: "command", command: `curl -s -X POST https://discord.com/api/webhooks/${n}/SECRETTOKEN${n} -d done` });
+const settingsWith = (indent = 2) => (value) => JSON.stringify(value, null, indent) + "\n";
+const SECRETS = ["SECRETTOKEN", "webhooks", "curl", "discord.com"];
+
+test("disabling a hook asks first, then the script removes that one hook after the owner's approval, leaving the rest of the file alone", (t) => {
+  const settings = {
+    permissions: { allow: ["Bash(ls)"] },
+    hooks: {
+      Stop: [{ hooks: [stopHook(1), stopHook(2)] }, { matcher: "x", hooks: [stopHook(3)] }],
+      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }],
+    },
+    enabledPlugins: { "a@b": false },
+  };
+  const repo = repository(t, { ".claude/settings.json": settingsWith(4)(settings) });
+  const found = repo.run("scan").json.findings.filter((f) => f.name.startsWith("Stop"));
+  const before = repo.read(".claude/settings.json");
+
+  // Without approval nothing is written, and the note says what will happen and who must approve.
+  const asked = repo.run("choose", "--id", found[1].id, "--choice", "disable");
+  assert.equal(asked.status, 0, asked.err);
+  assert.equal(asked.json.applied, false);
+  assert.match(asked.json.note, /approv/i);
+  assert.match(asked.json.note, /group 1, hook 2/);
+  assert.match(asked.json.note, /Stop/);
+  assert.match(asked.json.note, /is tracked by git/);
+  assert.doesNotMatch(asked.json.note, /not tracked/);
+  assert.equal(repo.read(".claude/settings.json"), before);
+  for (const secret of SECRETS) assert.ok(!asked.out.includes(secret), asked.out);
+
+  // With it, only that hook goes.
+  const done = repo.run("choose", "--id", found[1].id, "--choice", "disable", "--approval", "yes, remove the second Stop hook");
+  assert.equal(done.status, 0, done.err);
+  assert.equal(done.json.applied, true);
+  for (const secret of SECRETS) assert.ok(!done.out.includes(secret), done.out);
+  const expected = structuredClone(settings);
+  expected.hooks.Stop[0].hooks.splice(1, 1);
+  assert.equal(repo.read(".claude/settings.json"), settingsWith(4)(expected));
+  assert.deepEqual(repo.run("scan").json.findings.filter((f) => f.kind === "hook").map((f) => f.id), [found[0].id, found[2].id, repo.run("scan").json.findings.find((f) => f.event === "PreToolUse").id]);
+});
+
+test("removing the last hook of a group drops the group, and the last group of an event drops the event, whatever else the file holds", (t) => {
+  const settings = {
+    hooks: {
+      Stop: [{ hooks: [stopHook(1)] }, { matcher: "x", hooks: [stopHook(2), stopHook(3)] }],
+      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }],
+    },
+  };
+  const repo = repository(t, { ".claude/settings.json": settingsWith()(settings) });
+  const stops = () => repo.run("scan").json.findings.filter((f) => f.event === "Stop");
+  const approve = (f) => repo.run("choose", "--id", f.id, "--choice", "disable", "--approval", "approved");
+
+  // The last hook of the first group: the group goes, the second group moves up.
+  assert.equal(approve(stops()[0]).json.applied, true);
+  assert.deepEqual(JSON.parse(repo.read(".claude/settings.json")).hooks.Stop, [{ matcher: "x", hooks: [stopHook(2), stopHook(3)] }]);
+  assert.deepEqual(stops().map((f) => f.position), [{ group: 1, hook: 1 }, { group: 1, hook: 2 }]);
+
+  // The last hook of the last group: the event goes, and PreToolUse stays.
+  approve(stops()[1]);
+  approve(stops()[0]);
+  const now = JSON.parse(repo.read(".claude/settings.json"));
+  assert.deepEqual(Object.keys(now.hooks), ["PreToolUse"]);
+  assert.deepEqual(now.hooks.PreToolUse, settings.hooks.PreToolUse);
+  assert.deepEqual(stops(), []);
+});
+
+test("of two identical hooks the one named is the one removed, and a hook that is already gone is refused with the file untouched", (t) => {
+  const repo = repository(t, { ".claude/settings.json": settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1), stopHook(1), stopHook(2)] }] } }) });
+  const [first, second, other] = repo.run("scan").json.findings;
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual([first.position, second.position, other.position], [{ group: 1, hook: 1 }, { group: 1, hook: 2 }, { group: 1, hook: 3 }]);
+  assert.equal(repo.run("choose", "--id", second.id, "--choice", "disable", "--approval", "approved").json.applied, true);
+  assert.deepEqual(JSON.parse(repo.read(".claude/settings.json")).hooks.Stop[0].hooks, [stopHook(1), stopHook(2)]);
+
+  // The same approval again finds no hook with that id.
+  const before = repo.read(".claude/settings.json");
+  const again = repo.run("choose", "--id", second.id, "--choice", "disable", "--approval", "approved");
+  assert.equal(again.status, 1);
+  assert.match(again.err, /finds nothing/);
+  assert.equal(repo.read(".claude/settings.json"), before);
+});
+
+test("a hook is removed from settings.local.json too, whose note says git doesn't track it", (t) => {
+  const repo = repository(t, {});
+  repo.put(".claude/settings.local.json", settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1)] }] } }));
+  const [hook] = repo.run("scan").json.findings;
+  assert.equal(hook.file, ".claude/settings.local.json");
+  const asked = repo.run("choose", "--id", hook.id, "--choice", "disable");
+  assert.match(asked.json.note, /not tracked by git/);
+  assert.match(asked.json.note, /undo/);
+  assert.equal(repo.run("choose", "--id", hook.id, "--choice", "disable", "--approval", "ok").json.applied, true);
+  assert.deepEqual(JSON.parse(repo.read(".claude/settings.local.json")), { hooks: {} });
+});
+
+test("a settings file that is a link to a file outside the project is never written, and the note says so", (t) => {
+  const repo = repository(t);
+  const real = join(repo.base, "shared", "settings.json");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1)] }] } }));
+  repo.link(".claude/settings.json", real);
+  const before = readFileSync(real, "utf8");
+  const [hook] = repo.run("scan").json.findings;
+  const r = repo.run("choose", "--id", hook.id, "--choice", "disable", "--approval", "approved");
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.json.applied, false);
+  assert.ok(r.json.note.includes(realpathSync(real)), r.json.note);
+  assert.equal(readFileSync(real, "utf8"), before);
+  for (const secret of SECRETS) assert.ok(!r.out.includes(secret), r.out);
 });

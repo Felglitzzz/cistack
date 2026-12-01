@@ -342,7 +342,6 @@ test("a link to a file inside the project is shown with its target and still wri
 test("a project with none of these lists nothing", (t) => {
   const repo = repository(t, {
     "CLAUDE.md": "## Agent skills\n\ncistack works on this repo.\n\n- **Commands**: see `docs/agents/commands.md`.\n",
-    "AGENTS.md": "@CLAUDE.md\n",
     ".claude/skills/release/SKILL.md": skill("release", "disable-model-invocation: true\n"),
     ".claude/commands/quiet.md": "---\ndisable-model-invocation: true\n---\nQuiet.\n",
     ".claude/settings.json": JSON.stringify({ enabledPlugins: { "cistack@cistack": true, "off@acme": false }, permissions: { allow: [] } }),
@@ -474,8 +473,14 @@ test("a hook keeps its id and its choice when another hook is removed, and two i
 
 test("a rules file is listed only when it holds more than cistack's own block, once per real file", (t) => {
   const own = "## Agent skills\n\ncistack works on this repo.\n\n### Commands\n\nSee docs.\n";
-  const only = repository(t, { "CLAUDE.md": own, "AGENTS.md": "@CLAUDE.md\n" });
+  const only = repository(t, { "CLAUDE.md": own });
   assert.deepEqual(only.run("scan").json.findings, []);
+
+  // A line that imports another file is more than the block: that file can hold rules the scan doesn't open.
+  const imports = repository(t, { "CLAUDE.md": "@docs/rules.md\n", "AGENTS.md": `@docs/more.md\n\n${own}`, "docs/rules.md": "Dispatch a subagent.\n" });
+  assert.deepEqual(imports.run("scan").json.findings.map((f) => f.id), ["rule:AGENTS.md", "rule:CLAUDE.md"]);
+  const lone = repository(t, { "AGENTS.md": own, "CLAUDE.md": "@AGENTS.md\n" });
+  assert.deepEqual(lone.run("scan").json.findings.map((f) => f.id), ["rule:CLAUDE.md"]);
 
   const more = repository(t, { "CLAUDE.md": `# Project\n\nUse tabs.\n\n${own}` });
   assert.deepEqual(more.run("scan").json.findings.map(({ id, kind, name, file }) => ({ id, kind, name, file })), [{ id: "rule:CLAUDE.md", kind: "rule", name: "CLAUDE.md", file: "CLAUDE.md" }]);

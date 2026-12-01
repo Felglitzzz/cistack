@@ -113,7 +113,7 @@ function hooksOf(settings) {
   );
 }
 
-// Whether a rules file holds anything beside cistack's own `## Agent skills` block. A line that only imports another file adds no rules of its own.
+// Whether a rules file holds anything beside cistack's own `## Agent skills` block. An import line counts: the file it names can hold rules.
 function holdsMoreThanOwnBlock(text) {
   let own = false;
   return text.split(/\r?\n/).some((line) => {
@@ -122,7 +122,7 @@ function holdsMoreThanOwnBlock(text) {
       if (heading[1] === "##" && heading[2] === "Agent skills") own = true;
       else if (heading[1].length <= 2) own = false;
     }
-    return !own && line.trim() !== "" && !/^@\S+$/.test(line.trim());
+    return !own && line.trim() !== "";
   });
 }
 

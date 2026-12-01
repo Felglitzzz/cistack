@@ -93,13 +93,63 @@ function hooksOf(settings) {
 }
 const hookCommands = (settings) => hooksOf(settings).map((hook) => hook.command);
 
+// Stands for the project's (or plugin's) folder inside a command until its words are cut, so that a
+// folder with a space in its path stays one word.
+const HERE = "\u0000";
+const FOLDER_FORMS = [
+  /\$\{(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|PWD)(?::?[-=][^}]*)?\}/g,
+  /\$(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|PWD)\b/g,
+  /\$\((?:\s*git\s+rev-parse\s+--show-toplevel\s*|\s*pwd\s*)\)/g,
+  /`\s*(?:git\s+rev-parse\s+--show-toplevel|pwd)\s*`/g,
+];
+
+// The words of a shell command as the shell would cut them: quotes and backslashes join text into one word,
+// and whitespace, `;`, `|`, `&`, `<`, `>` and brackets end one. The text of every quoted part that holds a
+// space is cut again, for `bash -c '...'`. `--flag=path` gives the path as a word too.
+function words(command) {
+  const found = [];
+  let word = "";
+  let started = false;
+  const end = () => {
+    if (started) {
+      found.push(word);
+      const eq = word.indexOf("=");
+      if (eq > 0) found.push(word.slice(eq + 1));
+    }
+    word = "";
+    started = false;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\") {
+      started = true;
+      if (i + 1 < command.length) word += command[++i];
+    } else if (c === "'" || c === '"') {
+      started = true;
+      let inner = "";
+      for (i++; i < command.length && command[i] !== c; i++) {
+        if (c === '"' && command[i] === "\\" && i + 1 < command.length) i++;
+        inner += command[i];
+      }
+      word += inner;
+      if (/\s/.test(inner)) found.push(...words(inner));
+    } else if (/[\s;|&<>()]/.test(c)) {
+      end();
+    } else {
+      started = true;
+      word += c;
+    }
+  }
+  end();
+  return found;
+}
+
 // Whether a hook posts to Discord: its command says so, or a script of the project's it runs does.
 function postsToDiscord(command, dir = root) {
   if (/discord/i.test(command)) return true;
-  return command
-    .replace(/\$\{?CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)\}?/g, dir)
-    .split(/\s+/)
-    .map((word) => word.replace(/^["']|["']$/g, ""))
+  const marked = FOLDER_FORMS.reduce((text, form) => text.replace(form, HERE), command);
+  return words(marked)
+    .map((word) => word.split(HERE).join(dir))
     .some((word) => {
       const path = isAbsolute(word) ? word : join(dir, word);
       const inside = !relative(dir, path).startsWith("..");
@@ -182,14 +232,39 @@ function pluginFindings() {
   });
 }
 
+// Where a project file really is, and whether that is inside the project. A skill or command can be a
+// link to a file that other projects or tools share, outside this repository.
+const realRoot = realpathSync(root);
+function resolved(file) {
+  const real = realpathSync(join(root, file));
+  const rel = relative(realRoot, real);
+  return { real, inside: !rel.startsWith("..") && !isAbsolute(rel), moved: real !== join(realRoot, file), rel };
+}
+
+// A skill or command finding. A link names the file it leads to, so the owner sees it before choosing.
+function fileFinding(kind, { name, file }, what) {
+  const { real, inside, moved, rel } = resolved(file);
+  const finding = { id: `${kind}:${file}`, kind, name, file, detail: what, real };
+  if (moved) {
+    finding.linksTo = inside ? rel : real;
+    if (!inside) finding.detail += ` (a link to ${real}, outside this project)`;
+  }
+  return finding;
+}
+
+// Findings with one file behind them once: several links to a file are one finding, the first of them.
+function oneEach(findings) {
+  const seen = new Set();
+  return findings.filter((f) => (seen.has(f.real) ? false : seen.add(f.real)));
+}
+
 function scan() {
   const findings = [];
-  for (const { name, file } of skillsIn(join(root, ".claude/skills"), ".claude/skills")) {
-    findings.push({ id: `skill:${file}`, kind: "skill", name, file, detail: "a skill the model can trigger on its own" });
-  }
-  for (const { name, file } of commandsIn(join(root, ".claude/commands"), ".claude/commands")) {
-    findings.push({ id: `command:${file}`, kind: "command", name, file, detail: "a command the model can invoke on its own" });
-  }
+  const files = oneEach([
+    ...skillsIn(join(root, ".claude/skills"), ".claude/skills").map((s) => fileFinding("skill", s, "a skill the model can trigger on its own")),
+    ...commandsIn(join(root, ".claude/commands"), ".claude/commands").map((c) => fileFinding("command", c, "a command the model can invoke on its own")),
+  ]);
+  findings.push(...files.map(({ real, ...rest }) => rest));
   findings.push(...pluginFindings());
   for (const file of SETTINGS) {
     const seen = {};
@@ -203,8 +278,13 @@ function scan() {
       findings.push({ id: `hook:${file}:${event}:${tag}`, kind: "hook", name: `${event} hook ${tag}`, file, detail: "a hook that already posts to Discord" });
     }
   }
-  for (const file of ["AGENTS.md", "CLAUDE.md"]) {
-    const lines = ruleLines(read(join(root, file)) ?? "");
+  // CLAUDE.md is often a link to AGENTS.md: the file is one finding, under the name of the file itself.
+  const rules = ["AGENTS.md", "CLAUDE.md"].filter((file) => read(join(root, file)) !== null).map((file) => ({ file, real: realpathSync(join(root, file)) }));
+  const byFile = new Map();
+  for (const rule of rules) byFile.set(rule.real, [...(byFile.get(rule.real) ?? []), rule.file]);
+  for (const [real, names] of byFile) {
+    const file = names.find((name) => real === join(realRoot, name)) ?? names[0];
+    const lines = ruleLines(read(join(root, file)));
     if (lines.length) findings.push({ id: `rule:${file}`, kind: "rule", name: file, file, detail: "workflow rules for agents", lines });
   }
   return [...findings, ...ciFindings()];
@@ -263,19 +343,26 @@ if (command === "scan") {
   const finding = scan().find((f) => f.id === id);
   if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
   let result = { id, choice, applied: false };
-  if (choice === "disable" && (finding.kind === "skill" || finding.kind === "command")) {
+  const file = finding.kind === "skill" || finding.kind === "command" ? resolved(finding.file) : null;
+  if (choice === "disable" && file?.inside) {
     const path = join(root, finding.file);
     writeFileSync(path, slashOnly(readFileSync(path, "utf8")));
-    const real = realpathSync(path);
-    const through = real !== join(realpathSync(root), finding.file);
-    result = { ...result, applied: true, note: through ? `${finding.file} is a link, so the change was written through it into ${real}, which other projects or tools may share and which may be outside this project. It is slash-command only.` : `${finding.file} is now slash-command only.` };
+    result = { ...result, applied: true, note: file.moved ? `${finding.file} is a link, so the change was written through it into ${file.real}, inside this project. It is slash-command only.` : `${finding.file} is now slash-command only.` };
+  } else if (choice === "disable" && file) {
+    // Never written: the file is outside this project, shared with other projects or tools, and git here can't show or undo a change to it.
+    result = { ...result, note: `${finding.file} is a link to ${file.real}, outside this project, so the script changed nothing. Other projects or tools may use that file, and the change would reach them too. To make it slash-command only, add disable-model-invocation: true to the frontmatter of ${file.real} (adding a frontmatter block if it has none). First show the owner that edit and that it reaches beyond this project, and make it only when they approve.` };
   } else if (choice === "disable") {
     result = { ...result, note: BY_HAND[finding.kind](finding) };
   }
-  // The same choice again changes nothing, the item's place included. A different one updates it in place.
+  // The same choice again changes nothing while the item is untaken or its grilling is still going, and so does
+  // its place. Once that grilling is over, first spec again hands it over afresh, with a request from today's
+  // finding (the lines of a rule file move). A different choice updates the item in place.
   const stored = choices();
   const at = stored.findIndex((item) => item.id === id);
-  if (at < 0 || stored[at].choice !== choice) {
+  const old = stored[at];
+  const grilling = (readCistack("status.json").grilling ?? []).map((g) => String(g.thread));
+  const stillGrilling = old?.choice === "first-spec" && (!old.taken || (old.thread && grilling.includes(old.thread)));
+  if (at < 0 || old.choice !== choice || (choice === "first-spec" && !stillGrilling)) {
     const item = { ...finding, choice, request: request(finding) };
     if (at < 0) stored.push(item);
     else stored[at] = item;

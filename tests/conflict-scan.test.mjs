@@ -10,10 +10,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../scripts/conflict-scan.mjs");
 
 // A repository with these tracked files, and a Claude config folder holding these installed plugins.
-function repository(t, files = {}, plugins = {}) {
+function repository(t, files = {}, plugins = {}, { spaced = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "cistack-conflicts-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const root = join(base, "repo");
+  const root = join(base, spaced ? "my project" : "repo");
   const config = join(base, "claude");
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   const put = (path, text) => {
@@ -517,4 +517,189 @@ test("a different choice for an item keeps its place in the order", (t) => {
   repo.run("choose", "--id", deploy, "--choice", "first-spec");
   repo.run("choose", "--id", ship, "--choice", "first-spec");
   assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), [ship, deploy]);
+});
+
+// R5-1: the ordinary spellings of a hook command that runs a project script.
+const HOOK_SPELLINGS = [
+  'node "$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs"',
+  '"$CLAUDE_PROJECT_DIR"/.claude/hooks/notify.mjs',
+  '"${CLAUDE_PROJECT_DIR}"/.claude/hooks/notify.mjs',
+  'node ${CLAUDE_PROJECT_DIR}/.claude/hooks/notify.mjs',
+  'node $CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs',
+  'node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/notify.mjs"',
+  'node "$PWD/.claude/hooks/notify.mjs"',
+  'node "$(git rev-parse --show-toplevel)/.claude/hooks/notify.mjs"',
+  "node `git rev-parse --show-toplevel`/.claude/hooks/notify.mjs",
+  "node .claude/hooks/notify.mjs",
+  "node ./.claude/hooks/notify.mjs",
+  "node '.claude/hooks/notify.mjs'",
+  "node .claude/hooks/notify.mjs; echo done",
+  "node .claude/hooks/notify.mjs && echo done",
+  "node .claude/hooks/notify.mjs >/dev/null 2>&1",
+  "node .claude/hooks/notify.mjs&",
+  "echo start | node .claude/hooks/notify.mjs",
+  "(node .claude/hooks/notify.mjs)",
+  "bash -c 'node .claude/hooks/notify.mjs'",
+  'sh -c "node \\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/notify.mjs"',
+  'cd "$CLAUDE_PROJECT_DIR" && node .claude/hooks/notify.mjs',
+  "node --import=./.claude/hooks/notify.mjs app.mjs",
+  "NOTIFY=1 node .claude/hooks/notify.mjs",
+];
+
+test("a hook is reported whichever way its command spells the path of a project script that posts to Discord", (t) => {
+  for (const command of HOOK_SPELLINGS) {
+    const repo = repository(t, {
+      ".claude/settings.json": hooks(command),
+      ".claude/hooks/notify.mjs": 'await fetch("https://discord.com/api/webhooks/1/x", { method: "POST" });\n',
+    });
+    const found = repo.run("scan").json.findings.filter((f) => f.kind === "hook");
+    assert.equal(found.length, 1, `not reported: ${command}`);
+  }
+});
+
+test("a hook is reported in a project whose path has a space, quoted or not", (t) => {
+  for (const command of ['node "$CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs"', '"$CLAUDE_PROJECT_DIR"/.claude/hooks/notify.mjs', "node $CLAUDE_PROJECT_DIR/.claude/hooks/notify.mjs", 'node "$(git rev-parse --show-toplevel)/.claude/hooks/notify.mjs"', "node .claude/hooks/notify.mjs"]) {
+    const repo = repository(
+      t,
+      { ".claude/settings.json": hooks(command), ".claude/hooks/notify.mjs": "fetch('https://discord.com/api/webhooks/1/x');\n" },
+      {},
+      { spaced: true },
+    );
+    assert.equal(repo.run("scan").json.findings.filter((f) => f.kind === "hook").length, 1, `not reported: ${command}`);
+  }
+});
+
+test("a script with a space or an escaped space in its name is found, and a hook running a script that does not post is not reported", (t) => {
+  const repo = repository(t, {
+    ".claude/settings.json": JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [
+          { type: "command", command: 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/send\\ it.sh' },
+          { type: "command", command: 'bash ".claude/hooks/send it.sh"' },
+          { type: "command", command: 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/lint.sh' },
+        ] }],
+      },
+    }),
+    ".claude/hooks/send it.sh": "curl https://discord.com/api/webhooks/1/x\n",
+    ".claude/hooks/lint.sh": "echo lint\n",
+  });
+  const names = repo.run("scan").json.findings.map((f) => f.name.replace(/ [0-9a-f]{6}(-\d)?$/, ""));
+  assert.deepEqual(names, ["Stop hook", "Stop hook"]);
+});
+
+test("a plugin hook that runs its own script through a quoted plugin root is reported", (t) => {
+  const repo = repository(
+    t,
+    { ".claude/settings.json": JSON.stringify({ enabledPlugins: { "notifier@acme": true } }) },
+    {
+      "notifier@acme": {
+        "hooks/hooks.json": hooks('"${CLAUDE_PLUGIN_ROOT}"/scripts/notify.mjs'),
+        "scripts/notify.mjs": "fetch('https://discord.com/api/webhooks/1/x');\n",
+      },
+    },
+  );
+  assert.match(repo.run("scan").json.findings[0].detail, /posts to Discord/);
+});
+
+// R5-2: one file, one finding.
+test("a rules file reached through a link is one finding, whichever way round the link goes", (t) => {
+  const forward = repository(t, { "AGENTS.md": "Dispatch a subagent for every ticket.\n" });
+  forward.link("CLAUDE.md", "AGENTS.md");
+  assert.deepEqual(forward.run("scan").json.findings.map((f) => f.id), ["rule:AGENTS.md"]);
+
+  const backward = repository(t, { "CLAUDE.md": "Dispatch a subagent for every ticket.\n" });
+  backward.link("AGENTS.md", "CLAUDE.md");
+  assert.deepEqual(backward.run("scan").json.findings.map((f) => f.id), ["rule:CLAUDE.md"]);
+
+  const apart = repository(t, { "AGENTS.md": "Dispatch a subagent.\n", "CLAUDE.md": "Dispatch a subagent.\n" });
+  assert.deepEqual(apart.run("scan").json.findings.map((f) => f.id), ["rule:AGENTS.md", "rule:CLAUDE.md"]);
+});
+
+test("two links to one skill are one finding", (t) => {
+  const repo = repository(t, { ".agents/skills/ship/SKILL.md": skill("ship") });
+  repo.link(".claude/skills/ship", "../../.agents/skills/ship");
+  repo.link(".claude/skills/ship-too", "../../.agents/skills/ship");
+  assert.equal(repo.run("scan").json.findings.length, 1);
+});
+
+// R5-3: a finished grilling is handed over again.
+test("choosing first spec again hands an item over once its grilling is over, with a fresh request, and not while it is untaken or still grilling", (t) => {
+  const repo = repository(t, { "CLAUDE.md": "Dispatch a subagent for every ticket.\n" });
+  const id = "rule:CLAUDE.md";
+  const stored = () => JSON.parse(readFileSync(join(repo.root, ".cistack", "conflicts.json"), "utf8")).items[0];
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  const first = stored().request;
+  assert.match(first, /lines 1\)/);
+
+  // Untaken: the same choice changes nothing, even though the file has changed.
+  repo.put("CLAUDE.md", "# Rules\n\nUse the Claude agent for review.\nDispatch a subagent for every ticket.\n");
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  assert.equal(stored().request, first);
+
+  // Taken, thread still grilling: nothing changes.
+  repo.run("taken", "--id", id, "--thread", "111");
+  repo.put(".cistack/status.json", JSON.stringify({ grilling: [{ thread: "111" }] }));
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  assert.equal(stored().taken, true);
+  assert.equal(stored().request, first);
+
+  // Grilling is over (published or dropped): the same choice starts it again.
+  repo.put(".cistack/status.json", JSON.stringify({ grilling: [], threads: { 111: { issue: 30 } } }));
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  assert.equal(stored().taken, undefined);
+  assert.equal(stored().thread, undefined);
+  assert.match(stored().request, /lines 3, 4\)/);
+  const specs = repo.run("first-specs").json;
+  assert.equal(specs.next.id, id);
+  assert.match(specs.next.request, /lines 3, 4\)/);
+});
+
+test("an item taken in the terminal with no thread counts as finished when first spec is chosen again", (t) => {
+  const repo = repository(t, { ".claude/skills/ship/SKILL.md": skill("ship") });
+  const id = "skill:.claude/skills/ship/SKILL.md";
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  repo.run("taken", "--id", id);
+  assert.deepEqual(repo.run("first-specs").json.items, []);
+  repo.run("choose", "--id", id, "--choice", "first-spec");
+  assert.deepEqual(repo.run("first-specs").json.items.map((i) => i.id), [id]);
+});
+
+// R5-5: nothing is written outside the project.
+function outside(t, repo, path, text) {
+  const target = join(repo.base, "shared", path);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, text);
+  return target;
+}
+
+test("a skill or command that is a link to a file outside the project names that file in its finding, and disabling it writes nothing", (t) => {
+  const repo = repository(t);
+  const skillFile = outside(t, repo, "ship/SKILL.md", skill("ship"));
+  const commandFile = outside(t, repo, "deploy.md", "Deploy.\n");
+  repo.link(".claude/skills/ship", dirname(skillFile));
+  repo.link(".claude/commands/deploy.md", commandFile);
+  const { findings } = repo.run("scan").json;
+  assert.equal(findings.length, 2);
+  for (const [finding, real] of [[findings[0], skillFile], [findings[1], commandFile]]) {
+    assert.equal(finding.linksTo, realpathSync(real));
+    assert.ok(finding.detail.includes(realpathSync(real)), finding.detail);
+    assert.match(finding.detail, /outside this project/);
+    const r = repo.run("choose", "--id", finding.id, "--choice", "disable");
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.json.applied, false);
+    assert.ok(r.json.note.includes(realpathSync(real)), r.json.note);
+    assert.match(r.json.note, /disable-model-invocation: true/);
+    assert.match(r.json.note, /first/i);
+  }
+  assert.equal(readFileSync(skillFile, "utf8"), skill("ship"));
+  assert.equal(readFileSync(commandFile, "utf8"), "Deploy.\n");
+  assert.equal(repo.run("scan").json.findings.find((f) => f.kind === "skill").choice, "disable");
+});
+
+test("a link to a file inside the project is shown with its target and still written through", (t) => {
+  const repo = repository(t, { ".agents/skills/ship/SKILL.md": skill("ship") });
+  repo.link(".claude/skills/ship", "../../.agents/skills/ship");
+  const [finding] = repo.run("scan").json.findings;
+  assert.equal(finding.linksTo, ".agents/skills/ship/SKILL.md");
+  assert.equal(repo.run("choose", "--id", finding.id, "--choice", "disable").json.applied, true);
 });

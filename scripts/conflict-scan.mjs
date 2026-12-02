@@ -4,10 +4,10 @@
 //
 // Usage:
 //   node scripts/conflict-scan.mjs scan
-//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec [--reason <why it clashes>] [--approval <owner's words>]
+//   node scripts/conflict-scan.mjs choose --id <id> --choice keep|disable|first-spec [--reason <why it clashes>]
 //   node scripts/conflict-scan.mjs first-specs
 //   node scripts/conflict-scan.mjs taken --id <id> [--thread <grilling thread id>]
-// Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed, 3 a file could not be written, 4 refused.
+// Exit codes: 0 ok, 1 usage error or unknown id, 2 git failed, 3 a file could not be written.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -16,7 +16,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 
-const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec [--reason <why>] [--approval <words>] | first-specs | taken --id <id> [--thread <id>]`;
+const USAGE = `usage: conflict-scan.mjs scan | choose --id <id> --choice keep|disable|first-spec [--reason <why>] | first-specs | taken --id <id> [--thread <id>]`;
 
 const root = projectRoot();
 
@@ -52,10 +52,21 @@ function frontmatter(text) {
   return match ? match[1].split(/\r?\n/) : [];
 }
 
-const value = (lines, key) => lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1).trim().replace(/^["']|["']$/g, "");
+// A frontmatter field's value as YAML reads a one-line scalar: quotes around it are dropped, and so is a
+// trailing comment (a `#` at the start or after a space), unless the quotes hold it.
+function scalar(raw) {
+  const text = raw.trim();
+  const quoted = text.match(/^(["'])(.*?)\1/);
+  return quoted ? quoted[2] : text.replace(/(^|\s)#.*$/, "").trim();
+}
+const value = (lines, key) => {
+  const line = lines.find((l) => l.startsWith(`${key}:`));
+  return line === undefined ? undefined : scalar(line.slice(key.length + 1));
+};
 
-// Whether the model may invoke a skill or command file on its own. Nothing but this key stops it.
-const triggers = (text) => value(frontmatter(text), "disable-model-invocation") !== "true";
+// Whether the model may invoke a skill or command file on its own. Nothing but this key stops it, and Claude
+// Code compares its value without regard to case.
+const triggers = (text) => value(frontmatter(text), "disable-model-invocation")?.toLowerCase() !== "true";
 
 // The skills in a folder of skills that the model may trigger on its own.
 function skillsIn(skillsFolder, label) {
@@ -154,7 +165,8 @@ function pluginFindings() {
     for (const name of Object.keys(plugins)) setBy[name] = file;
   }
   return Object.keys(enabled)
-    .filter((name) => enabled[name] === true && !/^cistack@/.test(name))
+    // Claude Code counts a plugin as enabled when its value is true or a list of version constraints.
+    .filter((name) => (enabled[name] === true || Array.isArray(enabled[name])) && !/^cistack@/.test(name))
     .sort()
     .map((name) => ({ id: `plugin:${name}`, kind: "plugin", name, file: setBy[name], detail: "a plugin enabled for this project" }));
 }
@@ -236,10 +248,13 @@ function slashOnly(text) {
   return `${bom}${body.slice(0, start)}${next}${body.slice(end)}`;
 }
 
-// What the owner's "disable" means for each kind of finding that isn't a skill: the
-// edit is theirs to approve, so the script changes nothing.
+// What the owner's "disable" means for each kind of finding that isn't a skill or command: the
+// edit is theirs, so the script changes nothing. A settings file can hold a hook's command, args or URL, so
+// no agent opens one to read or edit it: the owner is told what to change and does it in their own editor.
+const OWN_EDITOR = "The owner makes this change in their own editor. Never open the settings file to read or edit it, since it can hold a hook's command, args or a token: tell the owner what to change instead.";
 const BY_HAND = {
-  plugin: (f) => `Turn the plugin off for this project: set "${f.name}" to false under enabledPlugins in ${f.file}. Show the owner the change first.`,
+  plugin: (f) => `Turn the plugin ${f.name} off for this project: the owner sets it to false under enabledPlugins in ${f.file}. ${OWN_EDITOR}`,
+  hook: (f) => `Remove the ${f.event} hook at group ${f.position.group}, hook ${f.position.hook} of ${f.file}: the owner deletes that hook from the file. ${OWN_EDITOR}`,
   rule: (f) => `Remove or reword the workflow rules for agents in ${f.file}, leaving the Agent skills block alone. Show the owner the change first.`,
   ci: (f) => `Edit ${f.file} so the check no longer depends on the other agent workflow, or delete the workflow. Show the owner the change first.`,
 };
@@ -251,24 +266,6 @@ function writeOrDie(path, text, file) {
   } catch (error) {
     die(`Could not write ${file}: ${error.code ?? error.message}. Nothing was changed.`, 3);
   }
-}
-
-// What the owner needs to know before a hook goes: where it is and whether git can show or undo the change.
-const whereIs = (f) => `the ${f.event} hook at group ${f.position.group}, hook ${f.position.hook} of ${f.file}`;
-const gitNote = (f) => (trackedFiles().includes(f.file) ? `${f.file} is tracked by git, so git diff shows the removal and git can undo it.` : `${f.file} is not tracked by git (a settings.local.json usually isn't), so git can't show or undo the removal: tell the owner so before they approve.`);
-
-// The settings file with one hook taken out. Only that hook goes: a group left with no hooks goes with it, and
-// an event left with no groups too, and the rest of the file keeps its meaning, its indentation and its line endings.
-function withoutHook(text, entry) {
-  const settings = JSON.parse(text);
-  const groups = settings.hooks[entry.event];
-  const hooks = groups[entry.group].hooks;
-  hooks.splice(entry.index, 1);
-  if (hooks.length === 0) groups.splice(entry.group, 1);
-  if (groups.length === 0) delete settings.hooks[entry.event];
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const indent = text.match(/^[ \t]+(?=\S)/m)?.[0] ?? 2;
-  return JSON.stringify(settings, null, indent).replace(/\n/g, eol) + (text.endsWith("\n") ? eol : "");
 }
 
 // The request grilling starts from when the owner makes removing an item the first spec.
@@ -305,7 +302,6 @@ if (command === "scan") {
   if (!finding) die(`The scan finds nothing with the id ${id}. Run scan for the ids.`);
   let result = { id, choice, applied: false };
   const file = finding.kind === "skill" || finding.kind === "command" ? resolved(finding.file) : null;
-  const approval = (option(args, "--approval") ?? "").trim();
   if (choice === "disable" && file?.inside) {
     const path = join(root, finding.file);
     writeOrDie(path, slashOnly(read(path) ?? ""), finding.file);
@@ -313,21 +309,6 @@ if (command === "scan") {
   } else if (choice === "disable" && file) {
     // Never written: the file is outside this project, shared with other projects or tools, and git here can't show or undo a change to it.
     result = { ...result, note: `${finding.file} is a link to ${file.real}, outside this project, so the script changed nothing. Other projects or tools may use that file, and the change would reach them too. To make it slash-command only, add disable-model-invocation: true to the frontmatter of ${file.real} (adding a frontmatter block if it has none). First show the owner that edit and that it reaches beyond this project, and make it only when they approve.` };
-  } else if (choice === "disable" && finding.kind === "hook") {
-    // The script removes the hook, only once the owner has approved, so nobody has to read the file that holds its command.
-    const where = resolved(finding.file);
-    const entry = hookEntries(finding.file).find((e) => e.id === id);
-    if (!approval) {
-      result = { ...result, note: `Ask the owner before anything changes. Disabling removes ${whereIs(finding)} by the script, and nothing else in the file. Tell them the event, the position and the file, never the command. ${gitNote(finding)} Once they approve, run this same choose command again with --approval "<their words>". Never edit the settings file yourself.` };
-    } else if (!where?.inside) {
-      result = { ...result, note: `${finding.file} is a link to ${where?.real ?? "a file that can't be resolved"}, outside this project, so the script changed nothing. Removing the hook there would change it for every project that uses that file: tell the owner, and leave the removal to them.` };
-    } else if (!entry) {
-      die(`The hook ${id} is no longer in ${finding.file}. Nothing was changed. Run scan again.`, 4);
-    } else {
-      const path = join(root, finding.file);
-      writeOrDie(path, withoutHook(readFileSync(path, "utf8"), entry), finding.file);
-      result = { ...result, applied: true, note: `Removed ${whereIs(finding)}. ${gitNote(finding)}` };
-    }
   } else if (choice === "disable") {
     result = { ...result, note: BY_HAND[finding.kind](finding) };
   }

@@ -655,110 +655,68 @@ test("a skill that sets the key to true is not listed whichever way its frontmat
 
 // R7-4: a hook is found by its position, and removed by the script after the owner approves.
 const stopHook = (n) => ({ type: "command", command: `curl -s -X POST https://discord.com/api/webhooks/${n}/SECRETTOKEN${n} -d done` });
-const settingsWith = (indent = 2) => (value) => JSON.stringify(value, null, indent) + "\n";
 const SECRETS = ["SECRETTOKEN", "webhooks", "curl", "discord.com"];
 
-test("disabling a hook asks first, then the script removes that one hook after the owner's approval, leaving the rest of the file alone", (t) => {
-  const settings = {
-    permissions: { allow: ["Bash(ls)"] },
-    hooks: {
-      Stop: [{ hooks: [stopHook(1), stopHook(2)] }, { matcher: "x", hooks: [stopHook(3)] }],
-      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }],
-    },
-    enabledPlugins: { "a@b": false },
-  };
-  const repo = repository(t, { ".claude/settings.json": settingsWith(4)(settings) });
-  const found = repo.run("scan").json.findings.filter((f) => f.name.startsWith("Stop"));
-  const before = repo.read(".claude/settings.json");
+// R8-2 and R8-4: a hook or a plugin is changed by the owner, in their own editor; no file is written or read for it.
+test("disabling a hook or a plugin writes no file, and the note names it for the owner to change in their own editor", (t) => {
+  const settings = JSON.stringify({
+    enabledPlugins: { "factory@acme": true },
+    hooks: { Stop: [{ hooks: [stopHook(1)] }, { hooks: [stopHook(2), stopHook(3)] }] },
+  }, null, 2);
+  const repo = repository(t, { ".claude/settings.json": settings });
+  const found = repo.run("scan").json.findings;
+  const hook = found.find((f) => f.kind === "hook" && f.position.group === 2 && f.position.hook === 2);
+  const plugin = found.find((f) => f.kind === "plugin");
 
-  // Without approval nothing is written, and the note says what will happen and who must approve.
-  const asked = repo.run("choose", "--id", found[1].id, "--choice", "disable");
-  assert.equal(asked.status, 0, asked.err);
+  const hooked = repo.run("choose", "--id", hook.id, "--choice", "disable");
+  assert.equal(hooked.status, 0, hooked.err);
+  assert.equal(hooked.json.applied, false);
+  assert.match(hooked.json.note, /Stop/);
+  assert.match(hooked.json.note, /group 2, hook 2/);
+  assert.match(hooked.json.note, /\.claude\/settings\.json/);
+  assert.match(hooked.json.note, /own editor/);
+  assert.match(hooked.json.note, /never open/i);
+  for (const secret of SECRETS) assert.ok(!hooked.out.includes(secret), hooked.out);
+
+  const plugged = repo.run("choose", "--id", plugin.id, "--choice", "disable");
+  assert.equal(plugged.json.applied, false);
+  assert.match(plugged.json.note, /factory@acme/);
+  assert.match(plugged.json.note, /\.claude\/settings\.json/);
+  assert.match(plugged.json.note, /own editor/);
+  assert.match(plugged.json.note, /never open/i);
+
+  // The settings file is untouched, and the choices are recorded against the items.
+  assert.equal(repo.read(".claude/settings.json"), settings);
+  const after = repo.run("scan").json.findings;
+  assert.deepEqual(after.filter((f) => f.choice).map((f) => [f.id, f.choice]), [[plugin.id, "disable"], [hook.id, "disable"]]);
+  // An approval is not a way to make the script write.
+  const asked = repo.run("choose", "--id", hook.id, "--choice", "disable", "--approval", "yes");
   assert.equal(asked.json.applied, false);
-  assert.match(asked.json.note, /approv/i);
-  assert.match(asked.json.note, /group 1, hook 2/);
-  assert.match(asked.json.note, /Stop/);
-  assert.match(asked.json.note, /is tracked by git/);
-  assert.doesNotMatch(asked.json.note, /not tracked/);
-  assert.equal(repo.read(".claude/settings.json"), before);
-  for (const secret of SECRETS) assert.ok(!asked.out.includes(secret), asked.out);
-
-  // With it, only that hook goes.
-  const done = repo.run("choose", "--id", found[1].id, "--choice", "disable", "--approval", "yes, remove the second Stop hook");
-  assert.equal(done.status, 0, done.err);
-  assert.equal(done.json.applied, true);
-  for (const secret of SECRETS) assert.ok(!done.out.includes(secret), done.out);
-  const expected = structuredClone(settings);
-  expected.hooks.Stop[0].hooks.splice(1, 1);
-  assert.equal(repo.read(".claude/settings.json"), settingsWith(4)(expected));
-  assert.deepEqual(repo.run("scan").json.findings.filter((f) => f.kind === "hook").map((f) => f.id), [found[0].id, found[2].id, repo.run("scan").json.findings.find((f) => f.event === "PreToolUse").id]);
+  assert.equal(repo.read(".claude/settings.json"), settings);
 });
 
-test("removing the last hook of a group drops the group, and the last group of an event drops the event, whatever else the file holds", (t) => {
-  const settings = {
-    hooks: {
-      Stop: [{ hooks: [stopHook(1)] }, { matcher: "x", hooks: [stopHook(2), stopHook(3)] }],
-      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo checking" }] }],
-    },
-  };
-  const repo = repository(t, { ".claude/settings.json": settingsWith()(settings) });
-  const stops = () => repo.run("scan").json.findings.filter((f) => f.event === "Stop");
-  const approve = (f) => repo.run("choose", "--id", f.id, "--choice", "disable", "--approval", "approved");
-
-  // The last hook of the first group: the group goes, the second group moves up.
-  assert.equal(approve(stops()[0]).json.applied, true);
-  assert.deepEqual(JSON.parse(repo.read(".claude/settings.json")).hooks.Stop, [{ matcher: "x", hooks: [stopHook(2), stopHook(3)] }]);
-  assert.deepEqual(stops().map((f) => f.position), [{ group: 1, hook: 1 }, { group: 1, hook: 2 }]);
-
-  // The last hook of the last group: the event goes, and PreToolUse stays.
-  approve(stops()[1]);
-  approve(stops()[0]);
-  const now = JSON.parse(repo.read(".claude/settings.json"));
-  assert.deepEqual(Object.keys(now.hooks), ["PreToolUse"]);
-  assert.deepEqual(now.hooks.PreToolUse, settings.hooks.PreToolUse);
-  assert.deepEqual(stops(), []);
+// R8-1: a plugin counts as enabled when its value is true or a list of version constraints.
+test("a plugin enabled with a list of version constraints is listed, and false or anything else is not", (t) => {
+  const repo = repository(t, {
+    ".claude/settings.json": JSON.stringify({ enabledPlugins: { "plain@acme": true, "pinned@acme": ["^1.0.0"], "empty@acme": [], "off@acme": false, "text@acme": "true", "num@acme": 1, "cistack@cistack": ["^0.19.0"] } }),
+    ".claude/settings.local.json": JSON.stringify({ enabledPlugins: { "local@acme": [">=2"], "plain@acme": false } }),
+  });
+  assert.deepEqual(repo.run("scan").json.findings.map((f) => `${f.name}:${f.file}`), ["empty@acme:.claude/settings.json", "local@acme:.claude/settings.local.json", "pinned@acme:.claude/settings.json"]);
+  const only = repository(t, { ".claude/settings.json": JSON.stringify({ enabledPlugins: { "factory@acme": ["^1.0.0"] } }) });
+  assert.deepEqual(only.run("scan").json.findings.map((f) => f.id), ["plugin:factory@acme"]);
 });
 
-test("of two identical hooks the one named is the one removed, and a hook that is already gone is refused with the file untouched", (t) => {
-  const repo = repository(t, { ".claude/settings.json": settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1), stopHook(1), stopHook(2)] }] } }) });
-  const [first, second, other] = repo.run("scan").json.findings;
-  assert.notEqual(first.id, second.id);
-  assert.deepEqual([first.position, second.position, other.position], [{ group: 1, hook: 1 }, { group: 1, hook: 2 }, { group: 1, hook: 3 }]);
-  assert.equal(repo.run("choose", "--id", second.id, "--choice", "disable", "--approval", "approved").json.applied, true);
-  assert.deepEqual(JSON.parse(repo.read(".claude/settings.json")).hooks.Stop[0].hooks, [stopHook(1), stopHook(2)]);
-
-  // The same approval again finds no hook with that id.
-  const before = repo.read(".claude/settings.json");
-  const again = repo.run("choose", "--id", second.id, "--choice", "disable", "--approval", "approved");
-  assert.equal(again.status, 1);
-  assert.match(again.err, /finds nothing/);
-  assert.equal(repo.read(".claude/settings.json"), before);
-});
-
-test("a hook is removed from settings.local.json too, whose note says git doesn't track it", (t) => {
-  const repo = repository(t, {});
-  repo.put(".claude/settings.local.json", settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1)] }] } }));
-  const [hook] = repo.run("scan").json.findings;
-  assert.equal(hook.file, ".claude/settings.local.json");
-  const asked = repo.run("choose", "--id", hook.id, "--choice", "disable");
-  assert.match(asked.json.note, /not tracked by git/);
-  assert.match(asked.json.note, /undo/);
-  assert.equal(repo.run("choose", "--id", hook.id, "--choice", "disable", "--approval", "ok").json.applied, true);
-  assert.deepEqual(JSON.parse(repo.read(".claude/settings.local.json")), { hooks: {} });
-});
-
-test("a settings file that is a link to a file outside the project is never written, and the note says so", (t) => {
-  const repo = repository(t);
-  const real = join(repo.base, "shared", "settings.json");
-  mkdirSync(dirname(real), { recursive: true });
-  writeFileSync(real, settingsWith()({ hooks: { Stop: [{ hooks: [stopHook(1)] }] } }));
-  repo.link(".claude/settings.json", real);
-  const before = readFileSync(real, "utf8");
-  const [hook] = repo.run("scan").json.findings;
-  const r = repo.run("choose", "--id", hook.id, "--choice", "disable", "--approval", "approved");
-  assert.equal(r.status, 0, r.err);
-  assert.equal(r.json.applied, false);
-  assert.ok(r.json.note.includes(realpathSync(real)), r.json.note);
-  assert.equal(readFileSync(real, "utf8"), before);
-  for (const secret of SECRETS) assert.ok(!r.out.includes(secret), r.out);
+// R8-3: the key is read the way Claude Code reads YAML.
+test("disable-model-invocation is true in any case, quoted, or with a trailing comment, and only then", (t) => {
+  const off = ["true", "True", "TRUE", '"true"', "'True'", "true # only by hand", '"true" # only by hand', "true   #x", "  true  "];
+  const on = ["false", "false # true", "yes", '"no"', "truely", "", "# true", "1", "true#nospace"];
+  const write = (value) => ({ ".claude/skills/ship/SKILL.md": `---\nname: ship # the name\ndisable-model-invocation: ${value}\n---\n# Ship\n`, ".claude/commands/deploy.md": `---\ndisable-model-invocation: ${value}\n---\nDeploy.\n` });
+  for (const value of off) assert.deepEqual(repository(t, write(value)).run("scan").json.findings, [], JSON.stringify(value));
+  for (const value of on) assert.deepEqual(repository(t, write(value)).run("scan").json.findings.map((f) => f.kind), ["skill", "command"], JSON.stringify(value));
+  // The name is read the same way, so a trailing comment is not part of it.
+  assert.equal(repository(t, write("false")).run("scan").json.findings[0].name, "ship");
+  // Disabling one that is listed still writes the key once.
+  const repo = repository(t, write("false # true"));
+  repo.run("choose", "--id", "skill:.claude/skills/ship/SKILL.md", "--choice", "disable");
+  assert.equal(repo.read(".claude/skills/ship/SKILL.md"), "---\nname: ship # the name\ndisable-model-invocation: true\n---\n# Ship\n");
 });

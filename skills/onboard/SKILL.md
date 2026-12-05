@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Set up this repository as a cistack target project, covering the board, commands, worktree setup, environment slots, domain docs, Discord and video storage. Run it once before waking the coordinator, and again to review or change the answers.
+description: Set up this repository as a cistack target project, covering the board, commands, worktree setup, environment slots, domain docs, Discord, video storage and clashing agent tooling. Run it once before waking the coordinator, and again to review or change the answers.
 disable-model-invocation: true
 ---
 
@@ -24,6 +24,7 @@ Read what exists, and don't assume:
 - Gitignored files a fresh checkout needs before those commands work: env files, generated code, local config. `git status --ignored --short` lists them. Never open or print an env file: its values would end up in this conversation.
 - Where the code runs and what it reaches: compose and container files, database and service config, seed or reset scripts, ports, and clients for outside services.
 - The environment variables it uses: `node "${CLAUDE_PLUGIN_ROOT}/scripts/env-vars.mjs"` lists their names and the files that hold them, never a value.
+- Agent tooling already in the project that would clash with cistack: `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" scan` lists it (section G).
 
 Stop before asking anything if `gh` is not signed in, there is no GitHub remote, or the repo has no commits. Say which, and what to run.
 
@@ -95,6 +96,44 @@ The keys never enter this conversation: don't ask for them, and never open or pr
 3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/video.mjs" setup`. It adds a lifecycle rule that deletes cistack's videos (those under `cistack-qa/`) 90 days after upload, and keeps the bucket's other rules. Exit code 3 means R2 refused the key: check its permission.
 4. Recommend the owner then swap the admin token for one with **Object Read & Write** on this bucket only, which is all uploading needs, and delete the admin token.
 
+### G. Conflict scan
+
+Two agent workflows in one project compete. The script lists what the project already has; you judge what clashes with cistack, and the owner decides what happens to each item that does. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" scan`. It prints `findings`, a plain list that judges nothing, each with an `id`, a `kind`, a `name`, the `file` it is in and a `detail`:
+
+- `skill`: a skill in `.claude/skills/` that doesn't set `disable-model-invocation: true` (read as Claude Code reads it: in any case, quoted, or with a trailing comment; a `SKILL.md` with no frontmatter counts);
+- `command`: a file in `.claude/commands/` that doesn't set it, on the same rule, since Claude Code treats a command as a skill;
+- `plugin`: a plugin other than cistack that `.claude/settings.json` or `.claude/settings.local.json` enables (its value is `true` or a list of version constraints), by name, with the settings file that enables it. The scan never reads the plugin;
+- `hook`: a hook in those two settings files, of any type or form (a command, a command with args, a type with a URL). It is named by its `event` and a short `hash` (`Stop hook 3fa9c1`), which stays the same when another hook is removed (two hooks that are exactly alike are told apart by their order, so removing the first renames the other), and its `position` says where it sits in the file: the `group` of that event it is in and its `hook` number in that group, both counted from 1. `files` lists the git-tracked project files whose path appears in its command or args, and `discord` says whether its command, args or URL contain "discord". That is all the scan prints about a hook, on purpose: the command, the args and the URL can hold a webhook URL or a token;
+- `rule`: `CLAUDE.md` or `AGENTS.md`, when it holds more than cistack's own `## Agent skills` block. The scan knows the block by its own text, the fixed lines onboarding writes in step 5, and not by its heading: another tool's `## Agent skills` block, a rule under that heading, or anything before or after the block (a paragraph, a section, an `@docs/rules.md` import line) counts as more. A file reached through a link, such as `CLAUDE.md` linked to `AGENTS.md`, is one entry, under the real file's name. A file that only imports another is listed too: the import is more than cistack's block;
+- `ci`: a workflow file in `.github/workflows/`.
+
+A skill or command that is a symlink has `linksTo`, the file the link leads to, and says so in its `detail` when that file is outside the project. Anything set outside the project (user settings, user-level plugins and hooks) is out of scope: the scan doesn't look there.
+
+**Never open a settings file** (`.claude/settings.json` or `.claude/settings.local.json`), to read it or to edit it: it holds the hooks' commands, args and URLs, which can carry a webhook URL or a token, and they must not reach the conversation. Never read a hook's command, args or URL any other way either, and never ask the owner for them. Judge a hook from what the scan prints: its event, its `files` and `discord`. Open a file in `files` when you need to know what the hook runs; those are the project's own tracked files. Judge a `skill`, `command` or `rule` by reading its file (for a `rule`, follow its `@path` imports to files inside the project, since a `CLAUDE.md` that only imports another file holds that file's rules; one that only imports `AGENTS.md` is the same rules, so leave it alone), a `ci` entry by reading the workflow, and a `plugin` by its name and what you know of it. You may open any of them; only a hook's command, args and URL stay unread.
+
+If `findings` is empty, say that nothing was found and go on to the next section: ask nothing.
+
+Otherwise decide for each item whether it clashes with cistack: whether it competes with cistack's job (grilling a request into a spec, dispatching coders, review, QA, merging), runs agents on the owner's pull requests or issues, or posts to the same Discord channel. A skill about the project's own domain, a lint hook or a test workflow doesn't clash. Then:
+
+- Show the owner **only the items you judge to clash**, **one at a time**, each with its reason in a sentence: what it is, where it is (and for a `rule` the lines you found), and why it competes with cistack. Lead each with a recommended choice, and read the item out before asking.
+- Name every other item in **one line** as left alone, so the owner can ask about one you passed over. Don't ask about those, and don't record a choice for them. If the owner brings one up, handle it like the rest.
+- When none clash, say so in a line, name the items you left alone, and ask nothing.
+
+The owner chooses:
+
+1. **keep**: it stays, and both workflows run. Recommend this when the clash is mild or the owner depends on the item.
+2. **disable**: it stays in the project but stops competing.
+3. **first spec**: removing it becomes the first thing the coordinator grills the owner on. Recommend this when it overlaps with cistack's own job, such as an agent factory in the repository.
+
+Record each answer with `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" choose --id <id> --choice keep|disable|first-spec`, using the `id` as the scan printed it. For a first spec add `--reason "<why it clashes>"`, one sentence in your own words, which becomes part of the request grilling starts from. Put no command, args, URL or token in it: the script cuts URLs out, but it can't tell a token. The choices go in `.cistack/conflicts.json`, and a later scan shows each finding's `choice` against it.
+
+- Disabling a **skill** or **command** sets it to slash-command only: the script writes `disable-model-invocation: true` into its frontmatter (adding a frontmatter block when it has none). When it is a link to a file inside the project, the script writes through the link and prints `applied: true`; show the owner the changed file in the draft. When it is a link to a file outside the project (say `~/.agents/skills/ship/SKILL.md`, which other projects use too), the script never writes it: it prints `applied: false` and a `note` with the edit for that real file. Tell the owner that the change would reach every project that uses the file, show them the edit, and make it only when they approve.
+- Disabling a **hook** or a **plugin** changes no file: the script records the choice and prints `applied: false` and a `note` naming the item. Tell the owner what to change, and that they make the change in their own editor: for a hook, which one by its event, its `position` and its settings file (for example, "the second hook of the first Stop group in `.claude/settings.json`"), never by its command; for a plugin, its name and the settings file that enables it (set it to `false` under `enabledPlugins`, or remove it). **Never open a settings file to read or edit it, for a hook or for a plugin.** If the owner asks you to make the edit, say that you can't without reading hooks that may hold a token, and that you'd rather they do it. Say too that `.claude/settings.local.json` usually isn't tracked by git, so git can't show or undo the change.
+- For a **rule or CI workflow**, disabling only records. It prints `applied: false` and a `note` saying what edit to make: remove or reword the rules, edit the CI workflow. Show the owner that edit as a draft and make it only when they approve it. Leave cistack's own `## Agent skills` block untouched.
+- **First spec** changes nothing now. Say that the coordinator will start grilling on it when it wakes up, before it takes any other request. Several first specs are grilled one at a time, in the order chosen, each once the one before is published or dropped. Choosing first spec again on an item whose grilling is over (its spec published or the request dropped) hands it to grilling afresh; while it is untaken or still being grilled, the same choice changes nothing.
+
+On a re-run, show each item you judge to clash with its recorded `choice` and ask whether to keep it; items you judge not to clash are named in the one line again. A skill disabled earlier no longer shows, because it no longer matches.
+
 ### H. Models and coder limit
 
 A model for each role, and how many coders may run at once. These are personal choices and cost controls, so they go in `.cistack/settings.json`, never in `docs/agents/`. Models are the names the Agent tool takes: `opus`, `sonnet`, `haiku` or `fable`, each the newest of its family. On a re-run, show the current answers first: `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" show`.
@@ -118,12 +157,12 @@ Fill the templates and show every file before writing. Let the owner edit them.
 
 - Write the four `docs/agents/` files. Coders can be dispatched only once `issue-tracker.md` and `commands.md` are on the base branch, and QA can run only once `environments.md` is too.
 - Put the `## Agent skills` block in exactly one file. If `CLAUDE.md` exists and is more than an import of or symlink to `AGENTS.md`, edit `CLAUDE.md`. Otherwise, if `AGENTS.md` exists, edit `AGENTS.md`. If neither exists, ask which to create. If the block already exists, replace it in place. Leave every other section untouched.
-- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord.json`, section F `.cistack/r2.json` and section H `.cistack/settings.json`. Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
+- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json` and section H `.cistack/settings.json`. Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
 - Don't commit. List the changed files and offer to commit them on a new branch and open a pull request.
 
 ## 6. Done
 
-Say that onboarding is complete, which files were written, and any open item, such as a board workflow still off. Then give the launch command, plus an optional alias for the owner's shell profile:
+Say that onboarding is complete, which files were written, and any open item, such as a board workflow still off or a conflict chosen as the first spec (`conflict-scan.mjs first-specs` lists them). Then give the launch command, plus an optional alias for the owner's shell profile:
 
 ```
 claude /cistack:wake-up --agent cistack:coordinator --channels plugin:discord@claude-plugins-official

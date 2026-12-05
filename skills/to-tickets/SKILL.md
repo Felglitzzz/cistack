@@ -89,4 +89,6 @@ Post the spec issue's link and the tickets, with their blockers, in the spec thr
 
 If grilling changed the glossary or ADRs, list those files and offer to commit them, and only them, on a new branch and open a pull request. Coders work from committed files, so they won't see these until then.
 
+Then check whether another first spec from onboarding's conflict scan is waiting: `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" first-specs`. Publishing removed this spec's `grilling` entry, so if it prints a `next`, that item is the owner's next request: tell them, and use the `cistack:grill-with-docs` skill on its `request`, marking it taken as `cistack:wake-up` step 6 says. With `next` null, there is nothing to start.
+
 Then offer to dispatch the first unblocked ticket with the `cistack:dispatch` skill, and wait for the owner.

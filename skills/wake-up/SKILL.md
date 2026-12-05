@@ -47,7 +47,7 @@ Post one short message to the project channel with the `reply` tool, or print it
 
 - open specs, and their tickets by status: todo, in progress, in review, in QA, blocked;
 - each open pull request's review: its round and score, or that it passed, and then where its QA stands;
-- what is waiting on the owner, including unfinished grilling, interrupted publishing, escalated reviews and unverified QA runs;
+- what is waiting on the owner, including unfinished grilling, a first spec from the conflict scan you are starting on, the ones still to come, interrupted publishing, escalated reviews and unverified QA runs;
 - the owner's messages still held for a role, and any that were never delivered;
 - a running build: its scope, when it started, and what you dispatched for it;
 - a full lesson list: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" status`, and when it prints `suggestRetro`, offer a retro;
@@ -56,4 +56,16 @@ Post one short message to the project channel with the `reply` tool, or print it
 
 Leave out anything empty. A quiet project gets a one-line "Nothing in progress. Ready for work."
 
-Write the reconciled `.cistack/status.json`. Then wait for the owner.
+Write the reconciled `.cistack/status.json`.
+
+## 6. Start with a first spec
+
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" first-specs` lists the clashing tooling the owner chose, in onboarding's conflict scan, to remove as the first spec. Read it before you post step 5's report, so the report can say what it found. It prints:
+
+- `items`: the first specs not yet started, each with a ready `request`;
+- `open`: first specs whose grilling is still going, which is a thread still in the status file's `grilling` list. Publishing the spec or dropping the request removes the entry;
+- `next`: the item to start now, or null. It is null while anything is `open`, because first specs are grilled one at a time, each after the one before is published or dropped, and null when nothing is waiting.
+
+With `next` null, this step starts nothing: report `open` and the waiting `items` as waiting on the owner. Otherwise `next` is the owner's first request, ahead of anything the owner brings. Once the report is posted, use the `cistack:grill-with-docs` skill on its `request`, exactly as for a request the owner brought. When grilling's thread is open, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" taken --id <id> --thread <thread id>`, so a later wake-up doesn't start it again and the next item waits for it. In the terminal, with no thread, run it without `--thread`: grilling then happens with the owner there, and the next item doesn't wait. The next item is picked up by `cistack:to-tickets` after it publishes this spec, or by the next wake-up once the owner drops the request. Never dispatch a coder or start a build for a first spec: nothing is built until grilling and `cistack:to-tickets` are done.
+
+With no first spec, wait for the owner.

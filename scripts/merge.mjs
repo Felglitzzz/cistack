@@ -29,6 +29,15 @@
 //     an item isn't unverified in it or an unverified one is left out. A failed item can't be
 //     accepted. The items stay unverified in the report. Comments on the pull request and
 //     labels it `unverified-accepted`.
+//   node scripts/merge.mjs pending
+//     The tickets labelled `live-confirmation-pending`, open or closed, each with the
+//     pull request, the accepted items and the note that says how to confirm them live.
+//     A pull request merged under an acceptance with a note (`merge`, or `cleanup` of one
+//     merged by hand) puts that comment and label on its ticket, once.
+//   node scripts/merge.mjs confirm --issue <n> --evidence "<one line>"
+//     Only when the item was seen working live, or the owner said it was confirmed. Posts
+//     the evidence on the ticket and removes the label, so it leaves `pending`. Refused for
+//     a ticket without the label.
 //   node scripts/merge.mjs cleanup --pr <n> --owner <owner> --project <number>
 //     For a pull request that is merged, by `merge` or by hand: removes the coder's
 //     worktree and branch (unless they hold uncommitted work or commits the pull request
@@ -46,24 +55,26 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, reviewPassed, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
 
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | cleanup --pr <n> --owner <owner> --project <number>";
+const LIVE_LABEL = "live-confirmation-pending";
+
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
-  const numbers = ["pr", "project"];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const numbers = ["pr", "project", "issue"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
-  return { command, ...opts, pr: Number(opts.pr) };
+  return { command, ...opts, pr: Number(opts.pr), issue: Number(opts.issue) };
 }
 
 const alive = (pid) => {
@@ -198,6 +209,30 @@ function accept(opts) {
   return { pr: pr.number, head: pr.head, items, reason, note };
 }
 
+// The tickets still waiting for a live confirmation: GitHub's label is the truth, and the
+// ticket's own record (posted when its pull request merged) says what to confirm and how.
+function pending() {
+  const tickets = ghJson(["issue", "list", "--label", LIVE_LABEL, "--state", "all", "--limit", "200", "--json", "number,title,url,comments"]);
+  return {
+    pending: tickets.map((ticket) => {
+      const record = records(ticket, "live-confirmation").at(-1);
+      return { issue: ticket.number, title: ticket.title, url: ticket.url, pr: record?.pr ?? null, items: record?.items ?? [], note: record?.note ?? null };
+    }),
+  };
+}
+
+// The coordinator saw the item work live, or the owner said so: the evidence goes on the
+// ticket, and the ticket leaves the list.
+function confirm(opts) {
+  const evidence = text(opts.evidence, "the evidence that the item works live, in one line");
+  const ticket = ghJson(["issue", "view", String(opts.issue), "--json", "title,url,labels,comments"]);
+  if (!ticket.labels.some((label) => label.name === LIVE_LABEL)) refuse(`Ticket #${opts.issue} isn't waiting for a live confirmation: it has no \`${LIVE_LABEL}\` label.`);
+  const lines = [`**cistack \`coordinator\`** · live confirmation recorded`, "", `Evidence: ${evidence}`];
+  gh(["issue", "comment", String(opts.issue), "--body-file", "-"], { input: lines.join("\n") });
+  gh(["issue", "edit", String(opts.issue), "--remove-label", LIVE_LABEL]);
+  return { issue: opts.issue, title: ticket.title, url: ticket.url, evidence };
+}
+
 function merge(opts) {
   const pr = pullRequest(opts.pr);
   const missing = missingPasses(pr);
@@ -261,6 +296,32 @@ function offerTeacher(pr) {
   };
 }
 
+// An item merged under an unverified acceptance with a note stays unconfirmed until it is
+// seen working live. The ticket carries that: a comment saying what to confirm and how, and
+// a label that stays on the closed ticket. Once is enough: the comment is the record, so a
+// tidy after it (even after the confirmation was recorded and the label removed) adds nothing.
+// The label goes first, so a failure between the two leaves a retry to finish both.
+function askLiveConfirmation(pr) {
+  const note = unverifiedAcceptance(pr)?.note;
+  if (!note) return null;
+  const { items } = unverifiedAcceptance(pr);
+  const ticket = ghJson(["issue", "view", String(pr.issue), "--json", "title,url,labels,comments"]);
+  const already = records(ticket, "live-confirmation").some((record) => record.pr === pr.number && record.head === pr.head);
+  if (already) return null;
+  gh(["label", "create", LIVE_LABEL, "--force", "--description", "Merged unverified; to be confirmed live", "--color", "D93F0B"]);
+  gh(["issue", "edit", String(pr.issue), "--add-label", LIVE_LABEL]);
+  const lines = [
+    marker("live-confirmation", { pr: pr.number, head: pr.head, items, note }),
+    `**cistack \`coordinator\`** · live confirmation pending · pull request #${pr.number} merged at \`${pr.head.slice(0, 7)}\``,
+    "",
+    `It merged with ${items.join(", ")} unverified: the owner accepted that, and nothing exercised ${items.length > 1 ? "them" : "it"}.`,
+    "",
+    `To confirm live: ${note}`,
+  ];
+  gh(["issue", "comment", String(pr.issue), "--body-file", "-"], { input: lines.join("\n") });
+  return { issue: pr.issue, items, note };
+}
+
 // Removes what a merged pull request leaves behind, and shows its ticket as Done.
 function finish(pr, opts, root) {
   const done = { removed: [], kept: [] };
@@ -292,12 +353,14 @@ function finish(pr, opts, root) {
   removeReviewWorktreesOf(pr);
 
   boardStatus({ owner: opts.owner, number: opts.project, status: "Done" })(ghJson(["issue", "view", String(pr.issue), "--json", "url"]).url);
+  const liveConfirmation = askLiveConfirmation(pr);
   return {
     pr: pr.number,
     issue: pr.issue,
     head: pr.head,
     ...done,
     freed,
+    liveConfirmation,
     recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
     notice: `Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`,
@@ -312,4 +375,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, accept, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, accept, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));

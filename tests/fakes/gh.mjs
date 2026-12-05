@@ -189,6 +189,17 @@ if (group === "issue" && command === "list" && flag("--repo")) {
   out(remote().filter((i) => wanted === "ALL" || (i.state ?? "OPEN") === wanted).map(({ number, title, url, state }) => ({ number, title, url, state: state ?? "OPEN" })));
 }
 
+// This repository's issues carrying a label, with the comments the scripts read their records from.
+if (group === "issue" && command === "list" && !flag("--repo")) {
+  const wanted = (flag("--state") ?? "open").toUpperCase();
+  const label = flag("--label");
+  out(
+    state.issues
+      .filter((i) => (wanted === "ALL" || (i.state ?? "OPEN") === wanted) && (!label || (i.labels ?? []).includes(label)))
+      .map((i) => ({ number: i.number, title: i.title, url: issueUrl(i.number), state: i.state ?? "OPEN", comments: i.comments ?? [] })),
+  );
+}
+
 if (group === "issue" && command === "view" && flag("--repo")) {
   const issue = remoteIssue(args[2]);
   if (!issue) die("GraphQL: Could not resolve to an issue");
@@ -213,6 +224,18 @@ if (group === "issue" && command === "comment" && flag("--repo")) {
   (issue.comments ??= []).push(stdin);
   save();
   process.stdout.write(`${issue.url}#issuecomment-${++seq}\n`);
+  process.exit(0);
+}
+
+// A comment on one of this repository's issues, as a ticket carries cistack's records.
+if (group === "issue" && command === "comment") {
+  const issue = state.issues.find((i) => i.number === Number(args[2]));
+  if (!issue) die("GraphQL: Could not resolve to an issue");
+  if (flag("--body-file") !== "-") die("fake gh: comment bodies come from stdin");
+  const url = `${issueUrl(issue.number)}#issuecomment-${++seq}`;
+  (issue.comments ??= []).push({ author: { login: "owner" }, viewerDidAuthor: true, body: stdin, url });
+  save();
+  process.stdout.write(`${url}\n`);
   process.exit(0);
 }
 
@@ -325,6 +348,9 @@ if (group === "issue" && command === "close") {
 if (group === "issue" && command === "view") {
   const issue = state.issues.find((i) => i.number === Number(args[2]));
   if (flag("--json") === "url") out({ url: issueUrl(issue.number) });
+  if (flag("--json") === "title,url,labels,comments") {
+    out({ title: issue.title, url: issueUrl(issue.number), labels: (issue.labels ?? []).map((name) => ({ name })), comments: issue.comments ?? [] });
+  }
   if (flag("--json") === "state,subIssues") out({ state: issue.state ?? "OPEN", subIssues: { totalCount: issue.subIssues ?? 0 } });
   if (flag("--json") === "title,body,url,parent") {
     out({ title: issue.title, body: issue.body ?? "", url: issueUrl(issue.number), parent: issue.parent ? { number: issue.parent } : null });
@@ -337,6 +363,14 @@ if (group === "issue" && command === "view") {
 
 if (group === "issue" && command === "edit") {
   const issue = state.issues.find((i) => i.number === Number(args[2]));
+  const added = flag("--add-label");
+  const removed = flag("--remove-label");
+  if (added || removed) {
+    if (added && !(state.labels ?? []).includes(added)) die(`'${added}' not found`);
+    if (added && !(issue.labels ??= []).includes(added)) issue.labels.push(added);
+    if (removed) issue.labels = (issue.labels ?? []).filter((l) => l !== removed);
+    out({});
+  }
   const parent = flag("--parent");
   const blockers = flag("--add-blocked-by")?.split(",").map(Number) ?? [];
   if (parent) {

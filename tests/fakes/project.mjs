@@ -221,6 +221,9 @@ export function project(t, options = {}) {
     column: () => state().projects[0].items?.find((i) => i.url.endsWith("/41"))?.status ?? null,
     comments: () => state().prs[0].comments,
     labels: () => state().prs[0].labels ?? [],
+    // Ticket #41 as GitHub holds it: the comments and labels the scripts put on it.
+    ticketComments: () => (state().issues.find((i) => i.number === 41).comments ?? []).map((c) => c.body),
+    ticketLabels: () => state().issues.find((i) => i.number === 41).labels ?? [],
     worktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)),
     branches: () => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split("\n"),
     remoteBranches: () => git(repo, "ls-remote", "--heads", "origin").split("\n").map((l) => l.split("\t")[1]),

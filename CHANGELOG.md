@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0
+
+- Live confirmation after a merge. When a pull request merges under an unverified acceptance that carries a live-confirmation note, its ticket gets a comment saying what to confirm and how, and the `live-confirmation-pending` label, which stays on the closed ticket. A merge under an acceptance without a note, or under a QA pass, adds no comment and no label. A pull request the owner merged by hand is marked the same way when `cleanup` tidies it, and a second tidy adds nothing (#57).
+- `merge.mjs pending` lists the tickets that carry the label, open or closed, each with its pull request, the accepted items and the note. `merge.mjs confirm --issue <n> --evidence "<one line>"` posts the evidence on the ticket and removes the label, so the ticket leaves the list; it refuses a ticket without the label (#57).
+- Wake-up reads the pending live confirmations and reports every one. The merge loop says how to record a confirmation, and that a failed one is reported to the owner in the project channel with a fix ticket drafted under the same spec, published only on the owner's yes. The QA loop's `owner` step points to it (#57).
+- Not yet confirmed live: that wake-up's report lists the pending confirmations in a real coordinator session (#57).
+
 ## 0.19.0
 
 - Conflict scan, onboarding's section G. `scripts/conflict-scan.mjs scan` lists, without judging, the agent tooling the project already has: each skill in `.claude/skills/` and command in `.claude/commands/` that doesn't set `disable-model-invocation: true` (read as Claude Code reads it: in any case, quoted, or with a trailing comment; a file with no frontmatter counts), each plugin other than cistack that `.claude/settings.json` or `.claude/settings.local.json` enables, with the value `true` or a list of version constraints as Claude Code reads it (by name; the plugin is never read), each hook in those two files, `CLAUDE.md` and `AGENTS.md` when they hold more than cistack's own `## Agent skills` block (the block is known by its own fixed lines, the ones onboarding writes, not by its heading, so another tool's block under that heading, a rule, a paragraph or an `@path` import line before, inside or after it counts as more, and onboarding follows imports inside the project when it judges the file), and each workflow file in `.github/workflows/`. Anything set outside the project is out of scope. A project with none gets an empty list and onboarding asks nothing (#17).

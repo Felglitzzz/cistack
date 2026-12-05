@@ -26,7 +26,7 @@ The board's owner and number are in `docs/agents/issue-tracker.md`. A hook refus
   ```
   node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" merge --pr <n> --owner <owner> --project <number>
   ```
-  It squash-merges that head, removes the coder's worktree and branch, and moves the ticket to Done. Post its `notice` in the project channel and the ticket thread, and in the ticket thread offer the walkthrough: post `offerTeacher.offer` once. On the owner's yes, do what `offerTeacher.yes` says, and the teacher explains the pull request on an Artifact page and posts the link. Anything else means no walkthrough: never start the teacher without the owner's yes. If `kept` isn't empty, the coder's worktree holds uncommitted work or commits the pull request lacks: tell the owner what and where, and remove nothing. Then do what `recheck` says, every time: a merge frees the coder's place (`freed`) and the shared resources its ticket held, and may unblock other tickets, so any ticket that was waiting (exit code 5 from `dispatch.mjs check`, or blocked by this one) may be ready now. Go through the tickets in Todo with the `cistack:dispatch` skill's check, and dispatch each one that passes. While a build is running (`recheck` says so), do it with the `cistack:build` skill instead: it checks exactly the tickets in the build's scope, in number order, and posts the summary when the last one is merged. Do this before anything else that can wait, or a waiting ticket is forgotten. If the pull request was the last of its spec's tickets, go on to the `cistack:signoff` skill.
+  It squash-merges that head, removes the coder's worktree and branch, and moves the ticket to Done. Post its `notice` in the project channel and the ticket thread, and in the ticket thread offer the walkthrough: post `offerTeacher.offer` once. On the owner's yes, do what `offerTeacher.yes` says, and the teacher explains the pull request on an Artifact page and posts the link. Anything else means no walkthrough: never start the teacher without the owner's yes. If `liveConfirmation` isn't null, the pull request merged under an unverified acceptance with a note: the ticket now carries a comment saying what to confirm and how, and the `live-confirmation-pending` label, which stays on the closed ticket. Tell the owner so, in the ticket thread, with the note. If `kept` isn't empty, the coder's worktree holds uncommitted work or commits the pull request lacks: tell the owner what and where, and remove nothing. Then do what `recheck` says, every time: a merge frees the coder's place (`freed`) and the shared resources its ticket held, and may unblock other tickets, so any ticket that was waiting (exit code 5 from `dispatch.mjs check`, or blocked by this one) may be ready now. Go through the tickets in Todo with the `cistack:dispatch` skill's check, and dispatch each one that passes. While a build is running (`recheck` says so), do it with the `cistack:build` skill instead: it checks exactly the tickets in the build's scope, in number order, and posts the summary when the last one is merged. Do this before anything else that can wait, or a waiting ticket is forgotten. If the pull request was the last of its spec's tickets, go on to the `cistack:signoff` skill.
 
 ## When the owner merged one by hand
 
@@ -34,7 +34,7 @@ A finished worktree is always removed, without asking. When wake-up finds a merg
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" cleanup --pr <n> --owner <owner> --project <number>
 ```
-It does what `merge` does after the merge, including `recheck` and `offerTeacher`: do what they say, as after a merge. It refuses a pull request that isn't merged. A worktree with uncommitted work, or with commits the pull request lacks, is kept and reported: ask the owner before removing it.
+It does what `merge` does after the merge, including `liveConfirmation` (marked once per pull request), `recheck` and `offerTeacher`: do what they say, as after a merge. It refuses a pull request that isn't merged. A worktree with uncommitted work, or with commits the pull request lacks, is kept and reported: ask the owner before removing it.
 
 ## The owner's override
 
@@ -55,3 +55,17 @@ The owner names the items they accept (all of the report's unverified items, or 
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" accept --pr <n> --items "<C2,End-to-end>" --reason "<their reason>" [--live "<how to confirm it live>"]
 ```
 It refuses unless the head's QA report is unverified, names an item the report doesn't mark unverified, or leaves one out. A failed item can't be accepted: the pull request goes back to the coder. It comments on the pull request with the items, the reason and the commit, and adds the `unverified-accepted` label. The items stay unverified in QA's report. The acceptance holds for that head commit only: a new push and a rebase end it, QA runs again, and if it is unverified again the owner must accept again. Say so to the owner when you apply it, then run `next`.
+
+## Live confirmation
+
+An item merged under an unverified acceptance with a note stays unconfirmed until it is seen working live. The ticket carries it with the `live-confirmation-pending` label, and wake-up reports it every time. List what is pending, each with its note:
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" pending
+```
+The coordinator's session is the live one: when you see the behavior happen for real in it, or the owner tells you it is confirmed, record it with its evidence, in one line:
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" confirm --issue <ticket> --evidence "<what happened and where it can be seen>"
+```
+It posts the evidence on the ticket and removes the label, so the ticket leaves the list. Say so in the ticket thread too. Never confirm what you didn't see or the owner didn't say. It refuses a ticket without the label.
+
+When the behavior happens live and fails, nothing is confirmed: leave the label. Tell the owner in the project channel what failed, with the ticket's link and the evidence, and draft a fix ticket under the same spec as the ticket, with its own observable acceptance criteria, in the form `cistack:to-tickets` writes. Show the draft and publish nothing until the owner says yes; then publish it with `cistack:to-tickets` under that spec, as `cistack:signoff` does for a follow-up. On no, or no answer, the ticket stays pending, and wake-up keeps listing it.

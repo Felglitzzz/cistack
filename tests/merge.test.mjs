@@ -651,6 +651,16 @@ test("confirming posts its evidence on the ticket and removes the label, so the 
   assert.equal(p.state().issues.find((i) => i.number === 41).state, "CLOSED");
 });
 
+test("tidying a merged pull request after its confirmation was recorded doesn't put the ticket back on the list", (t) => {
+  const p = mergedPending(t);
+  p.ok(p.merge("confirm", "--issue", "41", "--evidence", "It works live."));
+  const comments = p.ticketComments().length;
+  p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.deepEqual(p.ticketLabels(), []);
+  assert.equal(p.ticketComments().length, comments);
+  assert.deepEqual(p.ok(p.merge("pending")), { pending: [] });
+});
+
 test("confirming refuses a ticket that isn't pending, no evidence and a bare @name, and changes nothing", (t) => {
   const p = project(t);
   const notPending = p.merge("confirm", "--issue", "41", "--evidence", "It works.");

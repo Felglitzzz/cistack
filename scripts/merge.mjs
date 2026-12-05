@@ -298,26 +298,27 @@ function offerTeacher(pr) {
 
 // An item merged under an unverified acceptance with a note stays unconfirmed until it is
 // seen working live. The ticket carries that: a comment saying what to confirm and how, and
-// a label that stays on the closed ticket. Once is enough: the comment is the record.
+// a label that stays on the closed ticket. Once is enough: the comment is the record, so a
+// tidy after it (even after the confirmation was recorded and the label removed) adds nothing.
+// The label goes first, so a failure between the two leaves a retry to finish both.
 function askLiveConfirmation(pr) {
   const note = unverifiedAcceptance(pr)?.note;
   if (!note) return null;
   const { items } = unverifiedAcceptance(pr);
   const ticket = ghJson(["issue", "view", String(pr.issue), "--json", "title,url,labels,comments"]);
   const already = records(ticket, "live-confirmation").some((record) => record.pr === pr.number && record.head === pr.head);
-  if (!already) {
-    const lines = [
-      marker("live-confirmation", { pr: pr.number, head: pr.head, items, note }),
-      `**cistack \`coordinator\`** · live confirmation pending · pull request #${pr.number} merged at \`${pr.head.slice(0, 7)}\``,
-      "",
-      `It merged with ${items.join(", ")} unverified: the owner accepted that, and nothing exercised ${items.length > 1 ? "them" : "it"}.`,
-      "",
-      `To confirm live: ${note}`,
-    ];
-    gh(["issue", "comment", String(pr.issue), "--body-file", "-"], { input: lines.join("\n") });
-  }
+  if (already) return null;
   gh(["label", "create", LIVE_LABEL, "--force", "--description", "Merged unverified; to be confirmed live", "--color", "D93F0B"]);
   gh(["issue", "edit", String(pr.issue), "--add-label", LIVE_LABEL]);
+  const lines = [
+    marker("live-confirmation", { pr: pr.number, head: pr.head, items, note }),
+    `**cistack \`coordinator\`** · live confirmation pending · pull request #${pr.number} merged at \`${pr.head.slice(0, 7)}\``,
+    "",
+    `It merged with ${items.join(", ")} unverified: the owner accepted that, and nothing exercised ${items.length > 1 ? "them" : "it"}.`,
+    "",
+    `To confirm live: ${note}`,
+  ];
+  gh(["issue", "comment", String(pr.issue), "--body-file", "-"], { input: lines.join("\n") });
   return { issue: pr.issue, items, note };
 }
 

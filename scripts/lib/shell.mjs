@@ -54,13 +54,21 @@ function readBodies(command, from, heredocs) {
 // the operators ; | & ( ) { } and a newline, outside quotes, end a command. A heredoc's
 // body is text, not commands: it is left out of the commands and kept in `bodies`, on
 // every command of the line it opens on (`cat <<EOF | bash` feeds it to a shell), and
-// the rest of that line is read. With `bodiesAreCommands` it is read as commands instead.
+// the rest of that line is read. That holds only for a `<<` that is surely a redirection:
+// unquoted, outside a comment, backticks and `((...))`, not part of `<<<`, and followed
+// by a delimiter read whole. Any other `<<` is no heredoc, and the lines after it are
+// read as commands. With `bodiesAreCommands` every body is read as commands.
 function segments(command, bodiesAreCommands) {
   const out = [{ words: [], bodies: [] }];
   let lineStart = 0;
   let word = null;
   let quote = null;
   let heredocs = [];
+  // Where a `<<` is not a redirection: in a comment, in backticks, in `((...))` arithmetic.
+  let inComment = false;
+  let inBacktick = false;
+  let depth = 0;
+  let arithmeticFrom = null;
   const endWord = () => {
     if (word !== null) out.at(-1).words.push(word);
     word = null;
@@ -76,7 +84,10 @@ function segments(command, bodiesAreCommands) {
       word ??= "";
     } else if (ch === "\\" && i + 1 < command.length) {
       word = (word ?? "") + command[++i];
-    } else if (ch === "<" && !bodiesAreCommands && heredocAt(command, i)) {
+    } else if (ch === "#" && word === null) {
+      inComment = true;
+      word = "#";
+    } else if (ch === "<" && !bodiesAreCommands && !inComment && !inBacktick && arithmeticFrom === null && command[i - 1] !== "<" && heredocAt(command, i)) {
       const heredoc = heredocAt(command, i);
       endWord();
       heredocs.push(heredoc);
@@ -85,6 +96,15 @@ function segments(command, bodiesAreCommands) {
       endWord();
     } else if (";|&(){}\n`".includes(ch)) {
       endWord();
+      if (ch === "`") inBacktick = !inBacktick;
+      if (ch === "(") {
+        depth++;
+        if (command[i - 1] === "(" && arithmeticFrom === null) arithmeticFrom = depth - 2;
+      } else if (ch === ")") {
+        depth = Math.max(0, depth - 1);
+        if (arithmeticFrom !== null && depth <= arithmeticFrom) arithmeticFrom = null;
+      }
+      if (ch === "\n") inComment = false;
       if (ch === "\n" && heredocs.length) {
         const read = readBodies(command, i + 1, heredocs);
         if (read) {

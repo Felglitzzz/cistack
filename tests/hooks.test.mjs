@@ -160,6 +160,9 @@ const RUNS_THE_SCRIPT = [
   "git status && node scripts/merge.mjs merge --pr 60",
   "cat <<'EOF' > /dev/null\nharmless\nEOF\nnode scripts/merge.mjs merge --pr 60",
   "cat <<'EO'F > /dev/null\nEOF\nnode scripts/merge.mjs merge --pr 60\nEO",
+  "echo hi # <<X\nnode scripts/merge.mjs merge --pr 60\nX",
+  "echo $((1<<X))\nnode scripts/merge.mjs merge --pr 60\nX",
+  "cat <<<X\nnode scripts/merge.mjs merge --pr 60\nX",
   // A preload flag's value is run by node, and so is the script after a flag it doesn't know takes a value.
   "node --import ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
   "node --import=./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
@@ -271,6 +274,18 @@ test("the merge guard still checks a real merge that comes after, or beside, a h
     // A heredoc nothing closes isn't skipped, so nothing hides behind it.
     "echo $((1<<x)); gh pr merge 60",
     "cat <<'EOF' > notes.md\ngh pr merge 60\n",
+    // A `<<` that bash doesn't read as a heredoc opens no body: a comment, arithmetic, a here-string.
+    "echo hi # <<X\ngh pr merge 60\nX",
+    "echo hi # <<X\ngh pr merge 60\nX\ngit status",
+    "echo $((1<<X))\ngh pr merge 60\nX",
+    "(( 1<<X ))\ngh pr merge 60\nX",
+    "echo $(( $((1<<X)) ))\ngh pr merge 60\nX",
+    "echo $(( (1<<X) + 1 ))\ngh pr merge 60\nX",
+    "cat <<<X\ngh pr merge 60\nX",
+    "cat <<< X\ngh pr merge 60\nX",
+    "echo `echo 1<<X`\ngh pr merge 60\nX",
+    // A comment ends at its line: a real heredoc after it is skipped, and what follows is checked.
+    "echo hi # note\ncat <<X > notes.md\nhello\nX\ngh pr merge 60",
     // Bash closes this heredoc at EOF, quotes removed, so what follows that line is run.
     "cat <<'EO'F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
     "cat <<EO\\F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
@@ -321,6 +336,12 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     'sh -c "git push origin main"',
     "bash <<'EOF'\ngit push origin main\nEOF",
     "cat <<'EO'F > notes.md\nEOF\ngit push origin main\nEO",
+    "echo hi # <<X\ngit push origin main\nX",
+    "echo $((1<<X))\ngit push origin main\nX",
+    "(( 1<<X ))\ngit push origin main\nX",
+    "echo $(( $((1<<X)) ))\ngit push origin main\nX",
+    "cat <<<X\ngit push origin main\nX",
+    "echo `echo 1<<X`\ngit push origin main\nX",
   ]) {
     const r = push(p, command, { cwd: p.repo });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
@@ -331,7 +352,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     const r = push(p, command, { cwd: p.worktree });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
   }
-  assert.equal(refusals(p).length, 23);
+  assert.equal(refusals(p).length, 29);
   assert.equal(refusals(p)[0].hook, "push");
   assert.equal(refusals(p)[0].agent, "cistack:coder");
 });

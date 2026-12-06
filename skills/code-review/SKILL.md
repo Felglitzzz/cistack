@@ -35,6 +35,8 @@ When the call fails, or the files differ (an empty list included), it did not re
 
 Each item passes or fails. Score all five.
 
+**Only a realistic problem fails an item.** Realistic means likely to happen in the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. A platform the project doesn't run on (Windows line endings for an owner on macOS), a crash or restart within a narrow timing window, and a sequence of actions nobody would take are not realistic. The owner doesn't want picky reviews: a round spent on a case they will never meet costs time and delays the merge. Every finding states the realistic way the problem happens: who does what, on which setup. If you can't say it, it is not a finding. A rare or theoretical case goes in `notes` (step 6): it fails nothing and the coder is never sent it. The exception is `security`: any exploitable vulnerability fails it, however unlikely the attack.
+
 | Item | Fails when |
 |---|---|
 | `ticket criteria` | An acceptance criterion is unmet, partly met, or has no test where a test could show it. Or the diff does something nobody asked for. Quote the ticket or spec line. |
@@ -47,7 +49,7 @@ Raise each problem once, under the item that fits it best: an unmet criterion is
 
 SOLID is single responsibility, open to extension but closed to modification, substitutable subtypes, narrow interfaces, and depending on abstractions. Name the principle the diff breaks and the change it will make harder. Smells worth naming: mysterious name, duplicated code, feature envy, data clumps, primitive obsession, repeated switches, shotgun surgery, divergent change, speculative generality, message chains, middle man, refused bequest. A smell or a principle is a judgement call, and silent where the project's standards allow what it would flag. Skip anything the project's tooling already checks.
 
-A failing item needs at least one finding. A finding names `where` (`path:line`) and the `problem`: the input or timing that goes wrong and what someone sees, or the rule broken. A preference is not a finding, and neither is a problem the diff didn't cause. Check before you raise one: read the callers, or `git -C "<worktree>" show origin/<base>:<path>` to see what was already there. Passing all five is a valid result.
+A failing item needs at least one finding. A finding names `where` (`path:line`) and the `problem`: the realistic input or timing that goes wrong and what someone sees, or the rule broken. A preference is not a finding, and neither is a problem the diff didn't cause. Check before you raise one: read the callers, or `git -C "<worktree>" show origin/<base>:<path>` to see what was already there. Passing all five is a valid result.
 
 ## 5. Rule on disputes
 
@@ -67,10 +69,13 @@ Write this JSON with the Write tool to the file your brief names (an absolute pa
   "head": "<the full commit you judged>",
   "checklist": { "ticket criteria": "pass", "correctness": "pass", "standards": "pass", "security": "fail", "risk": "pass" },
   "findings": [{ "item": "security", "where": "path:line", "problem": "<one or two sentences>" }],
+  "notes": [{ "where": "path:line", "problem": "<a rare or theoretical case, one or two sentences>" }],
   "rulings": [{ "finding": "<id>", "ruling": "dismissed", "reason": "<why>" }],
   "securityReview": "built-in"
 }
 ```
+
+`notes` is optional. Each note is a case you saw that is not realistic: it is posted under its own heading, the score counts only the five items, and the coder is not sent it. A verdict whose five items pass, with notes, is a pass. Never use a note to hold back a problem that is realistic: that is a finding.
 
 It posts the labeled comment on the pull request, removes the file (and any other verdict file left for this pull request) and your round's worktree, and prints the score. If it refuses, it says why: fix the file and run it again. If the head has moved, report `BLOCKED` and say so: the coordinator starts a new review of the new head.
 

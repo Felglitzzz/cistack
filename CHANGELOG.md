@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.0
+
+- Reviewers and QA fail only on realistic problems (glossary terms **Realistic** and **Note**). The `cistack:code-review` skill says an item fails only for a problem likely in the owner's normal use of the target project, and that each finding states the realistic way it happens; a failing `security` item is unchanged. The `cistack:evidence` skill says the same of a criterion, and that what QA couldn't exercise stays unverified (#84).
+- A verdict file, and a QA report, may carry `notes`, each with `where` and `problem`, for rare or theoretical cases. `review.mjs post` and `qa.mjs post` post them under a `### Notes` heading; the score counts only the five checklist items, a QA note changes no verdict or result, and the message `review.mjs next` and `qa.mjs next` print for the coder lists findings and failures only. A verdict whose items all pass, with notes, is a pass (#84).
+
 ## 0.23.0
 
 - The advisor settles a blocking question after the wait (ADR 0003, glossary term **Advisor decision**). `settings.mjs show` lists `advisorWait`, 15 minutes by default; `set --advisor-wait <minutes>` changes it, and a value that isn't a positive whole number is refused with nothing written (#44).

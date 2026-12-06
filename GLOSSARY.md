@@ -34,6 +34,14 @@ _Avoid_: requirement, definition of done
 One pass in which the reviewer or QA judges a pull request, plus the coder's fixes in response.
 _Avoid_: iteration, cycle
 
+**Realistic**:
+Likely to happen in the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. A platform the project doesn't run on, a crash or restart within a narrow timing window, and a sequence of actions nobody would take are not realistic. A reviewer fails an item, and QA a check, only for a realistic problem. An exploitable vulnerability always fails the security item.
+_Avoid_: edge case (for what fails), likely
+
+**Note**:
+A rare or theoretical case a reviewer or QA saw, posted with the verdict or report so the owner can read it. It fails nothing, costs no round, and the coder is never sent it to fix.
+_Avoid_: nit, minor finding, warning
+
 **Signoff**:
 The check, when a spec's last ticket has merged, that every acceptance criterion of its tickets has evidence; the spec closes only when none is missing.
 _Avoid_: sign-off, acceptance test, release check

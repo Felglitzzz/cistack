@@ -29,6 +29,7 @@ import { die, refuse, wait } from "./lib/cli.mjs";
 import { environment, setupFiles } from "./lib/docs.mjs";
 import { refuseWithheld } from "./lib/env-files.mjs";
 import { ghJson } from "./lib/gh.mjs";
+import { coderRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
 import { handOver } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -174,6 +175,7 @@ function brief({ name, issue, worktree, branch, base, resumed, files, withheld, 
     `- Shell: your \`cd\` is forgotten between commands. Run git as \`git -C "${worktree}" <command>\`, and the project's commands as \`cd "${worktree}" && ${unset}<command>\`.${withheld.length ? " The `unset` keeps live integration credentials out; never leave it off." : ""} Never put \`cd\` and git in one command: the owner is asked to approve each one.`,
     branchLine,
     `- Setup files copied in: ${files.length ? files.map((f) => `\`${f}\``).join(", ") : "none"}.`,
+    ...coderRules(worktree),
   ];
   if (resumed) lines.push("- An earlier dispatch worked on this branch. Read its commits and uncommitted changes before you add to them.");
   if (thread) {

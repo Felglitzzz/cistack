@@ -520,3 +520,14 @@ test("a reviewer recorded on the ticket doesn't stand in the way of its coder", 
   assert.equal(code, 0, stderr);
   assert.doesNotMatch(json.brief, /From the owner/);
 });
+
+test("the coder's brief keeps it clear of the merge guard: its file, staging, commit and shell rules", (t) => {
+  const { brief, worktree } = project(t).start(41, "--thread", "999").json;
+  assert.match(brief, /Write and Edit tools/);
+  for (const banned of ["sed -i", "perl -pi", "cat > file"]) assert.ok(brief.includes(`\`${banned}`), `${banned} is named as forbidden: ${brief}`);
+  assert.ok(brief.includes(`git -C "${worktree}" add -A`), "stages with add -A");
+  assert.match(brief, /not by naming files/);
+  assert.match(brief, /mentions the merge script/);
+  assert.match(brief, /with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`/);
+  assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
+});

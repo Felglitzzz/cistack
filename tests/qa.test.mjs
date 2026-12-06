@@ -1065,3 +1065,10 @@ test("a video listed twice is uploaded once", async (t) => {
   assert.equal(p.r2.objects.size, 1);
   assert.equal(json.videos.length, 1);
 });
+
+test("QA's brief keeps it clear of the merge guard: read with Read and Grep, and the shell warning", (t) => {
+  const p = project(t);
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /Read and Grep tools/);
+  assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
+});

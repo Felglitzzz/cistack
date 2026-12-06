@@ -42,6 +42,7 @@ import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
 import { die, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
@@ -258,6 +259,7 @@ function reviewerBrief(pr, round, worktree, { disputes, settled }) {
     ...(spec ? [`- Spec: \`gh issue view ${spec} --json title,body\`.`] : []),
     `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
     `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`node "${reviewScript}" post --pr ${pr.number} --file "${verdictFile}"\`.`,
+    ...readerRules,
   ];
   if (disputes.length) {
     lines.push("- Rule on each dispute in `rulings`, upheld or dismissed, with a reason. An upheld one is a finding again:");

@@ -387,6 +387,16 @@ test("the section the conflict hint names exists in the coder's skill, with the 
   assert.match(readFileSync(join(scripts, "../skills/merge-loop/SKILL.md"), "utf8"), /Resolving a merge conflict/);
 });
 
+test("the coder's skill keeps it clear of the merge guard", () => {
+  const skill = readFileSync(join(scripts, "../skills/implement/SKILL.md"), "utf8");
+  assert.match(skill, /Write and Edit tools/);
+  for (const banned of ["sed -i", "perl -pi", "cat > file"]) assert.ok(skill.includes(`\`${banned}`), banned);
+  assert.match(skill, /`git add -A`/);
+  assert.doesNotMatch(skill, /staging files by path/);
+  assert.match(skill, /with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`/);
+  assert.match(skill, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
+});
+
 const accept = (p, items = "C2", ...more) => p.merge("accept", "--pr", "60", "--items", items, "--reason", "Needs a live Claude Code session; the owner probed it by hand.", ...more);
 
 test("after the owner accepts every unverified item, the head is no longer missing QA and merges", (t) => {

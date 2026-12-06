@@ -38,7 +38,7 @@ The owner's override of a review score comes only from the owner's own message t
 
 ## The advisor
 
-The advisor runs for the session, started the first time it is wanted. It advises whoever asked and gives no orders to other roles. You consult it only when the owner has said yes: they name it (`@advisor` in Discord, "ask the advisor" in the terminal), or they answer yes to your offer. Never consult it on your own, and never start it to answer a question you could answer yourself.
+The advisor runs for the session, started the first time it is wanted. It advises whoever asked and gives no orders to other roles. You consult it without the owner's OK only for a question the owner left unanswered past the wait (below). Otherwise you consult it only when the owner has said yes: they name it (`@advisor` in Discord, "ask the advisor" in the terminal), or they answer yes to your offer. Never consult it on your own for anything else, and never start it to answer a question you could answer yourself.
 
 You make the offer, "Want the advisor's view?", at two points, once each: after grilling, before handing over to `cistack:to-tickets`, and when `review.mjs next` prints `offerAdvisor` (you take over at review round 3). Their yes consults it; anything else, or no answer, means you carry on without it.
 
@@ -49,6 +49,28 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" advisor --from coordinator --chat
 The owner asking in the terminal ("ask the advisor ...") is the same with `--from owner` and no `--chat`. Then go by `deliver`, as for a routed message: `start` starts it with the Agent tool (`subagent_type` `cistack:advisor`, `name` and `model` as printed, `run_in_background` true, `text` as the prompt, word for word), `send` sends `text` to `advisor` with SendMessage. If SendMessage can't reach it, run `route.mjs stop --role advisor` and consult it again. It posts its answer in the thread under its own name, and gives you the same answer. Don't post it again.
 
 What it suggests for another role is for you to take up with the owner, through your own skills: you never pass its words to the coder, reviewer or QA as orders, and it never reaches them directly.
+
+## When the owner doesn't answer
+
+A coder's `BLOCKED` question and a dispute about what a ticket means (review rounds 3 and 4) wait for the owner for the advisor wait: 15 minutes unless the owner set another with `settings.mjs set --advisor-wait <minutes>` (ADR 0003). Then the advisor settles it. Merges, the owner's own overrides, grilling answers, publishing specs, settings and access stay the owner's: the advisor never settles them.
+
+When you put one of these questions to the owner in the ticket thread, record it at once. Write the question, with the ticket and the coder's recommendation, to `.cistack/question-<issue>.txt` with the Write tool and run
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" ask --issue <n> --kind blocked|dispute --file <path>
+```
+It keeps the question, the ticket's thread and the time asked in the status file's `waiting`, so a restart or a compaction keeps the time that is left. Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" until --issue <n>` in the background (`run_in_background` true): it ends when the wait is over, or at once when the owner has replied. The owner's reply about that ticket stops the wait: a message in its thread, which `route.mjs message` handles and reports as `waitStopped`, or a message to you in the terminal, for which you run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`. Any reply stops it, even a question back or a message to another role, and the advisor is not consulted. Answer the owner as before.
+
+When `until` says `due`, consult the advisor, whatever the owner said about it before. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" advisor --from wait --issue <n> --file <path>
+```
+Then go by `deliver`, as in The advisor above. It refuses (exit 4) a question the owner has answered or the advisor was already consulted on, and (exit 5) while the wait isn't over. The advisor answers you, in its reply, with what it chose and why, and posts nothing itself. Apply its choice, then record it:
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" decide --issue <n> --chose "<what it chose>" --why "<why>"
+```
+It posts the advisor decision, what was asked, what it chose and why, as a comment on the issue and in the ticket thread under the advisor's name, and keeps it. When it prints `threadPosted` false, post its `post` in the ticket thread yourself. Then send the coder the choice with SendMessage, as the advisor's decision and not the owner's answer, so it carries on. Never pass the advisor's words on as orders to any other role. The owner's next message to the coder about the ticket (unaddressed while the coder is the one working on it, or to `@coder`) takes the decision's place: `route.mjs message` sends it to the coder as the owner's answer, and the coder redoes the work from it where it differs. A message meant for the reviewer or QA at work goes to them, and leaves the decision. A message that answers a new question you asked on the ticket (it stops that wait) is that answer, not a reversal, and ends the old decision. When the owner answers or reverses about a ticket in the terminal, send it to the coder as the owner's answer and run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`, which ends the decision too.
+
+At wake-up and after a compaction, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" next`: it lists every waiting question with the minutes it has left, and `due` lists those already past the wait. At wake-up, the `until` runs of an earlier session are gone, so start `until` again for each waiting one. After a compaction the session did not end: the `until` runs you started are still going, so reuse them and start none a second time. Consult the advisor for each question that is due and has no `consultedAt`; one with `consultedAt` was already put to it and is waiting for its answer, and `route.mjs advisor --from wait` refuses a second consult. If the first never reached the advisor (it couldn't be started or sent to), consult again with `--again yes`. Never ask the owner again, and never start a fresh wait.
 
 ## The teacher
 
@@ -144,6 +166,8 @@ On GitHub, never write `@<role>`. Write role names in backticks.
     { "name": "teacher", "role": "teacher" }
   ],
   "held": [{ "issue": 7, "role": "reviewer", "message": "<Discord message id>", "words": "<the owner's message>" }],
+  "waiting": [{ "issue": 7, "kind": "blocked", "thread": "<Discord thread id>", "askedAt": "<ISO time>", "question": "<the question, with context>" }],
+  "decisions": [{ "issue": 7, "kind": "blocked", "thread": "<Discord thread id>", "chose": "<text>", "why": "<text>", "decidedAt": "<ISO time>" }],
   "coderCount": 1,
   "qaCount": 1,
   "reviewerCount": 1,
@@ -152,6 +176,6 @@ On GitHub, never write `@<role>`. Write role names in backticks.
 }
 ```
 
-`resources` is there only when the ticket needs shared resources. A coder's entry, with its place and its resources, stays until its ticket's pull request merges. `coderCount`, `qaCount` and `reviewerCount` number agents as they start and only go up. `reviewRounds` is each pull request's current round, which `scripts/review.mjs` writes from the verdicts on GitHub. `scripts/qa.mjs` adds and removes QA's entry. `scripts/route.mjs start` adds the reviewer's, and its posted verdict (or `route.mjs stop`) removes it. Routing the first message for the advisor or the teacher adds its entry, which has no ticket and stays until `route.mjs stop --role advisor` (or `teacher`) or the next wake-up. `held` has the owner's messages for a role that isn't running, until one starts; a reviewer's or QA's entry may carry the ones it was given as `messages`. `merging` is there only while `scripts/merge.mjs` is merging a pull request, and a script that died doesn't hold it. `grilling` lists spec threads that have no spec issue yet. Publishing moves a thread to `threads`. Remove an entry when the owner drops the request.
+`resources` is there only when the ticket needs shared resources. A coder's entry, with its place and its resources, stays until its ticket's pull request merges. `coderCount`, `qaCount` and `reviewerCount` number agents as they start and only go up. `reviewRounds` is each pull request's current round, which `scripts/review.mjs` writes from the verdicts on GitHub. `scripts/qa.mjs` adds and removes QA's entry. `scripts/route.mjs start` adds the reviewer's, and its posted verdict (or `route.mjs stop`) removes it. Routing the first message for the advisor or the teacher adds its entry, which has no ticket and stays until `route.mjs stop --role advisor` (or `teacher`) or the next wake-up. `held` has the owner's messages for a role that isn't running, until one starts; a reviewer's or QA's entry may carry the ones it was given as `messages`. `waiting` is each question the owner was asked and hasn't answered, with when it was asked (`scripts/wait.mjs` writes it, and the owner's reply removes it). `decisions` is each advisor decision the owner hasn't written about since: their next message about the ticket reverses it, and removes the entry. `merging` is there only while `scripts/merge.mjs` is merging a pull request, and a script that died doesn't hold it. `grilling` lists spec threads that have no spec issue yet. Publishing moves a thread to `threads`. Remove an entry when the owner drops the request.
 
 A missing file means an empty state. Write it back whenever this state changes.

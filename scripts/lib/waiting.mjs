@@ -1,0 +1,62 @@
+// Questions that wait for the owner, kept in .cistack/status.json under `waiting`.
+//
+// An entry is { issue, kind, thread, askedAt, question }: the ticket, what sort of question it
+// is, the ticket's Discord thread, when the owner was asked (an ISO time) and the question in
+// the asker's words. How long is left is worked out from `askedAt` and the advisor wait setting
+// each time it is asked, so a restart or a compaction of the coordinator loses nothing and
+// starts no new wait.
+//
+// A decision the advisor made is kept under `decisions` until the owner next writes about its
+// ticket: that message reverses it.
+
+import { readCistack, writeCistack } from "./project.mjs";
+import { readSettings } from "./settings.mjs";
+
+// A coder's BLOCKED question, and a dispute about what a ticket means at review rounds 3 and 4.
+export const KINDS = ["blocked", "dispute"];
+
+// What each kind of question is, in words.
+export const SORT = { blocked: "a coder's blocking question", dispute: "a dispute about what the ticket means" };
+
+const MINUTE = 60_000;
+
+export const readWaiting = () => readCistack("status.json").waiting ?? [];
+
+// Changes the status file's `waiting` and `decisions` and writes it back.
+export function updateStatus(change) {
+  const status = readCistack("status.json");
+  change(status);
+  writeCistack("status.json", status);
+}
+
+// The wait in minutes, and an entry with how long it has left. `due` is true once the wait is over.
+export function timed(entry, now = Date.now()) {
+  const wait = readSettings().advisorWait;
+  const left = Date.parse(entry.askedAt) + wait * MINUTE - now;
+  return { ...entry, remainingMinutes: left <= 0 ? 0 : Math.ceil(left / 600) / 100, due: left <= 0 };
+}
+
+export const waitMinutes = () => readSettings().advisorWait;
+
+// Ends an advisor decision on the ticket: the owner has written about it since.
+export function dropDecision(issue) {
+  updateStatus((status) => {
+    const left = (status.decisions ?? []).filter((d) => d.issue !== issue);
+    if (left.length) status.decisions = left;
+    else delete status.decisions;
+  });
+}
+
+// Removes and returns the entries about a ticket. The owner wrote about it, so nothing is settled
+// for them. Their message answers that question, so an earlier advisor decision on the ticket
+// ends too: it is no longer theirs to reverse.
+export function stopWaiting(issue) {
+  const stopped = [];
+  updateStatus((status) => {
+    const mine = (w) => w.issue === issue;
+    stopped.push(...(status.waiting ?? []).filter(mine));
+    if (stopped.length) status.waiting = status.waiting.filter((w) => !mine(w));
+  });
+  if (stopped.length) dropDecision(issue);
+  return stopped;
+}

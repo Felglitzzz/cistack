@@ -15,6 +15,11 @@
 //     The owner's "ask the advisor" in the terminal, or the coordinator's consult after
 //     the owner said yes; `--chat` is the thread or channel to answer in. Says the same as
 //     `message` does for `@advisor`, without a `react`. The file is removed.
+//   node scripts/route.mjs advisor --from wait --issue <n> --file <path>
+//     The coordinator's consult for a question the owner left unanswered past the wait (see
+//     wait.mjs). Refused (exit 4) when nothing waits on the ticket, or when the advisor was
+//     already consulted on it (add `--again yes` when that consult never reached it), and
+//     (exit 5) while the owner still has time. A consult is recorded as `consultedAt`. The advisor answers the coordinator, who posts the decision.
 //   node scripts/route.mjs teacher --from owner|coordinator --file <path> [--chat <id>]
 //     The owner's "ask the teacher" in the terminal, or the coordinator's walkthrough of a
 //     merged pull request after the owner said yes to its offer. Says the same as `message`
@@ -36,22 +41,27 @@
 // since an earlier session's is gone), and later messages go to it, so the teacher builds
 // on what it already explained.
 //
+// A message from the owner in a ticket's thread stops that ticket's wait (`waitStopped` lists
+// what it stopped), and after an advisor decision on the ticket it reaches the coder as the
+// owner's answer, reversing the decision: told once.
+//
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed,
-// 3 token lacks the project scope.
+// 3 token lacks the project scope, 4 refused, 5 not yet.
 
 import { readFileSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { die } from "./lib/cli.mjs";
+import { die, refuse, wait } from "./lib/cli.mjs";
 import { ghJson } from "./lib/gh.mjs";
 import { handOver, hold, quote, takeBack } from "./lib/inbox.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
+import { SORT, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 // Roles that run for the session, started by the first message for them.
 const SESSION_ROLES = ["advisor", "teacher"];
 
 const USAGE =
-  "usage: route.mjs message --chat <chat id> --message <message id> --file <path> | advisor --from owner|coordinator --file <path> [--chat <id>] | teacher --from owner|coordinator --file <path> [--chat <id>] | start --issue <n> --role reviewer | stop --issue <n> --role reviewer | stop --role advisor|teacher";
+  "usage: route.mjs message --chat <chat id> --message <message id> --file <path> | advisor --from owner|coordinator --file <path> [--chat <id>] | advisor --from wait --issue <n> --file <path> [--again yes] | teacher --from owner|coordinator --file <path> [--chat <id>] | start --issue <n> --role reviewer | stop --issue <n> --role reviewer | stop --role advisor|teacher";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -65,9 +75,9 @@ function parseArgs(argv) {
     start: ["issue", "role"],
     stop: SESSION_ROLES.includes(opts.role) ? ["role"] : ["issue", "role"],
   }[command];
-  const patterns = { issue: /^\d+$/, role: command === "start" ? /^reviewer$/ : /^(reviewer|advisor|teacher)$/, from: /^(owner|coordinator)$/ };
+  const patterns = { issue: /^\d+$/, role: command === "start" ? /^reviewer$/ : /^(reviewer|advisor|teacher)$/, from: command === "advisor" ? /^(owner|coordinator|wait)$/ : /^(owner|coordinator)$/ };
   const valid = (name) => (patterns[name] ?? /./).test(opts[name] ?? "");
-  if (!required?.every(valid)) die(USAGE);
+  if (!required?.every(valid) || (command === "advisor" && opts.from === "wait" && !valid("issue"))) die(USAGE);
   return { command, ...opts };
 }
 
@@ -108,8 +118,18 @@ function sayCommand(role, chat, channel) {
 
 // What the advisor is told with each message. It advises whoever asked and nobody else,
 // and the owner reads its answer where the owner asked.
-function advisorText({ from, chat, issue, channel, words }) {
+function advisorText({ from, chat, issue, channel, words, waited }) {
   const where = whereAsked({ chat, issue, channel });
+  const never = "You never tell another role what to do: a change you think another role should make is for the coordinator to take up, so say it in your answer.";
+  if (from === "wait") {
+    return [
+      `The owner did not answer this within ${waited.minutes} minutes, so the coordinator asks you to settle ${waited.sort} on #${waited.issue}. This is a decision, not advice:`,
+      "",
+      quote(words),
+      "",
+      `Answer the coordinator, in your reply, with what you chose and why, in a line or two each. The coordinator applies it, posts it in the ticket thread and on the issue as your decision, and the owner can reverse it. ${never}`,
+    ].join("\n");
+  }
   const asked =
     from === "coordinator"
       ? `The coordinator asks you, after the owner said yes to hearing your view${chat ? ` ${where}` : ""}:`
@@ -117,7 +137,7 @@ function advisorText({ from, chat, issue, channel, words }) {
   const answer = !chat
     ? "There is no thread to post in: answer in your reply, to the coordinator, who tells the owner."
     : ["Answer where it was asked, under your own name:", "", ...sayCommand("advisor", chat, channel), "", "Then give the same answer as your reply, so whoever asked has it too."].join("\n");
-  return [asked, "", quote(words), "", "Advise whoever asked. You never tell another role what to do: a change you think another role should make is for the coordinator to take up, so say it in your answer.", "", answer].join("\n");
+  return [asked, "", quote(words), "", `Advise whoever asked. ${never}`, "", answer].join("\n");
 }
 
 // What the teacher is told with each message. It explains to the owner, on an Artifact
@@ -148,11 +168,11 @@ function teacherText({ from, chat, issue, channel, words, running }) {
 // The advisor and the teacher run for the session, not a ticket. The first message for one
 // starts it (the coordinator passes `text` as the Agent tool's prompt); after that it is
 // sent them.
-function toSessionRole(role, { from, chat }, words) {
+function toSessionRole(role, { from, chat, waited }, words) {
   const status = readCistack("status.json");
   const running = (status.agents ?? []).some((a) => a.role === role);
   const channel = readCistack("discord.json").channelId;
-  const given = { from, chat, issue: chat ? issueOf(status, chat) : null, channel, words, running };
+  const given = { from, chat, issue: chat ? issueOf(status, chat) : null, channel, words, running, waited };
   const text = role === "advisor" ? advisorText(given) : teacherText(given);
   if (running) return { to: role, deliver: "send", agent: role, text };
   status.agents = [...(status.agents ?? []), { name: role, role }];
@@ -160,17 +180,55 @@ function toSessionRole(role, { from, chat }, words) {
   return { to: role, deliver: "start", agent: role, model: modelFor(role), text };
 }
 
+// What the coder is sent when the owner writes about a ticket after an advisor decision on it.
+const reversal = (decision, words) =>
+  [
+    "The owner wrote this to you in the ticket thread, after the advisor's decision on your question. It is the owner's answer, and it takes the place of the advisor's decision: where it differs from it, redo the work from it; where it agrees, carry on.",
+    "",
+    `The advisor's decision was: ${decision.chose}`,
+    "",
+    quote(words),
+    "",
+    "Answer it there with the command in your brief.",
+  ].join("\n");
+
+// The same, held for the next coder to start on the ticket.
+const reversalHeld = (decision, words) =>
+  `This is the owner's answer after the advisor's decision on your question (${decision.chose}). It takes the place of the decision: where it differs from it, redo the work from it; where it agrees, carry on.\n${words}`;
+
+// The owner's message to the coder after an advisor decision on the ticket: the owner's answer.
+function reverse(decision, { issue, message }, words, agents) {
+  const coderAgent = agents.find((a) => a.role === "coder");
+  dropDecision(issue);
+  if (coderAgent) return { to: "coder", issue, react: "👀", deliver: "send", agent: coderAgent.name, text: reversal(decision, words) };
+  const why = neverStarts(issue);
+  if (why) return { to: "coordinator", issue, why };
+  hold({ issue, role: "coder", message, words: reversalHeld(decision, words) });
+  return { to: "coder", issue, react: "👀", deliver: "hold", say: `No coder is running on #${issue}, so your answer is held for the next coder started on it.` };
+}
+
 function route({ chat, message }, words) {
   const status = readCistack("status.json");
   const [, address] = words.match(ADDRESS) ?? [];
   const named = address?.toLowerCase();
   // The owner naming the advisor or the teacher is the owner's OK to consult it, wherever they say it.
-  if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀" };
   const issue = issueOf(status, chat);
+  // Any reply of the owner's about a ticket, to anyone, ends its wait: nothing is settled for them.
+  const stopped = issue ? stopWaiting(issue) : [];
+  const stoppedWaits = stopped.length ? { waitStopped: stopped } : {};
+  if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀", ...stoppedWaits };
+  return { ...routeInThread({ issue, message }, named, words), ...stoppedWaits };
+}
+
+function routeInThread({ issue, message }, named, words) {
+  const status = readCistack("status.json");
   if (!issue) return { to: "coordinator", why: "Not a ticket's thread." };
   if (named === "coordinator") return { to: "coordinator", issue, why: "Addressed to you." };
   const role = named?.replace(/-\d+$/, "");
   const agents = (status.agents ?? []).filter((a) => a.issue === issue);
+  const decision = (status.decisions ?? []).find((d) => d.issue === issue);
+  // Only a message that is the coder's reaches it as the owner's answer: one meant for the reviewer or QA at work goes to them.
+  if (decision && (role ? role === "coder" : (active(agents)?.role ?? "coder") === "coder")) return reverse(decision, { issue, message }, words, agents);
   const agent = role ? agents.find((a) => a.role === role) : active(agents);
   if (agent) {
     const other = named?.startsWith("coder-") && named !== agent.name;
@@ -238,13 +296,26 @@ function stop(opts) {
 }
 
 // "Ask the advisor" or "ask the teacher", from the terminal, or the coordinator's consult
-// or offered walkthrough once the owner said yes.
+// or offered walkthrough once the owner said yes, or the advisor's turn on a question the
+// owner left unanswered past the wait.
 const sessionRole = (role) => (opts) => {
   const words = readMessage(opts.file);
-  const result = toSessionRole(role, opts, words);
+  const waited = opts.from === "wait" ? checkWait(Number(opts.issue), opts.again === "yes") : undefined;
+  const result = toSessionRole(role, { ...opts, waited }, words);
+  if (waited) updateStatus((status) => status.waiting.forEach((w) => w.issue === waited.issue && (w.consultedAt = new Date().toISOString())));
   unlinkSync(opts.file);
   return result;
 };
+
+// The advisor settles only a question the owner left unanswered past the wait.
+function checkWait(issue, again) {
+  const entry = readWaiting().find((w) => w.issue === issue);
+  if (!entry) refuse(`Nothing is waiting on #${issue}: the owner answered, or it was never recorded. The advisor settles only a question the owner left unanswered past the wait.`);
+  const { due, remainingMinutes } = timed(entry);
+  if (!due) wait(`The owner still has ${remainingMinutes} minutes to answer #${issue}. The advisor is not consulted before then.`);
+  if (entry.consultedAt && !again) refuse(`The advisor was already consulted on #${issue} at ${entry.consultedAt}: wait for its answer. If the consult never reached it, run this again with --again yes.`);
+  return { issue, minutes: waitMinutes(), sort: SORT[entry.kind] };
+}
 
 const opts = parseArgs(process.argv.slice(2));
 console.log(JSON.stringify({ message, advisor: sessionRole("advisor"), teacher: sessionRole("teacher"), start, stop }[opts.command](opts), null, 2));

@@ -39,6 +39,12 @@ test("the instructions post only when something disagreed or a review, QA run or
   assert.match(context, /otherwise (say|post) nothing/i);
 });
 
+test("the instructions have the coordinator read its waiting questions, so a compaction starts no new wait", (t) => {
+  const context = start(project(t));
+  assert.ok(context.includes(`node "${resolve(here, "../scripts")}/wait.mjs" next`), context);
+  assert.match(context, /minutes left/);
+});
+
 test("the instructions keep the agents that are still running, since the session did not end", (t) => {
   const context = start(project(t));
   assert.match(context, /still running/);

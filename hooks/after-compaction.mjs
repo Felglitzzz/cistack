@@ -24,6 +24,7 @@ const INSTRUCTIONS = `Your context was just compacted, and a summary can be wron
 - GitHub wins any disagreement. Fix the status file to match it, and drop thread and review-round entries for closed issues and merged or closed pull requests.
 - The session did not end, so agents you started are still running. Don't remove the entries in \`agents\`, and don't stop a reviewer or QA run or remove a QA worktree: wake-up does that only because a new session has lost its agents.
 - A review, QA run or merge you were running may have been cut off by the compaction. Pick it up again where its script says it stands, and don't start it a second time.
+- A question you put to the owner may still be waiting for the advisor wait to run out: run \`${run("wait", "next")}\`. It lists each waiting question with the minutes left, so no wait starts again from nothing. Start \`until\` again for each, and consult the advisor for those that are \`due\`, as your instructions say.
 - Post to the project channel only if something disagreed with GitHub, or a review, QA run or merge has to be picked up again, and say in a line or two which. Otherwise say nothing and carry on with what you were doing.`;
 
 let input;

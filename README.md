@@ -2,7 +2,7 @@
 
 cistack is a Claude Code plugin that gives any repository a small AI software team. You talk to a coordinator. It grills you on a request until you agree on the decisions, writes a spec issue and ticket sub-issues on a GitHub Project board, and hands each ticket to a coder working in its own git worktree. Every pull request passes a fresh reviewer (code, standards, security) and then QA, which runs it from a clean checkout. The coordinator merges once both pass. You follow along, and step in, from Discord.
 
-> **Status: 0.22.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask, a teacher who explains merged work, and lessons and retros that turn mistakes into lasting fixes, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
+> **Status: 0.23.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask, a teacher who explains merged work, and lessons and retros that turn mistakes into lasting fixes, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
 
 ## Install
 
@@ -65,7 +65,11 @@ Everything else is the coordinator's: the project channel, spec threads, `@coord
 
 The advisor is a second view for you to think alongside. Start a message with `@advisor` in the project channel or any thread, or tell the coordinator in the terminal to "ask the advisor". The first time starts it, on the model you chose for it (Fable by default), and it stays running for the session. It answers in the thread you asked in, under its own name, or to the coordinator when you asked in the terminal.
 
-It is never consulted without your OK. The coordinator offers it, "Want the advisor's view?", once after grilling and once when it takes over a pull request at review round 3, and asks it only if you say yes. The advisor advises whoever asked and never gives orders to other roles: anything it suggests for them goes through the coordinator, and you decide.
+Except for a question you left unanswered past the wait (below), it is never consulted without your OK. The coordinator offers it, "Want the advisor's view?", once after grilling and once when it takes over a pull request at review round 3, and asks it only if you say yes. The advisor advises whoever asked and never gives orders to other roles: anything it suggests for them goes through the coordinator, and you decide.
+
+### When you're away
+
+A coder's blocked question, or a dispute about what a ticket means, waits for your answer for 15 minutes, or the time you set with `settings.mjs set --advisor-wait <minutes>`. Any reply of yours about that ticket, in its thread or in the terminal, stops the wait, even a question back, and the advisor is not consulted. Left unanswered, the advisor settles it: the ticket thread and the issue get an advisor decision with what was asked, what it chose and why, and the coder carries on from it. A restart or a compaction of the coordinator keeps the time that is left. Your next message about the ticket reverses the decision and reaches the coder as your answer. Merges, your own overrides, grilling, publishing specs, settings and access stay yours.
 
 ## The teacher
 

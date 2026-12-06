@@ -35,7 +35,7 @@ After each verdict with findings, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lesso
 `handler` says whose round it is.
 
 - **`coder`** (rounds 1 and 2): between the coder and the reviewer. Pass the brief and the message along; don't judge the findings or add your own.
-- **`coordinator`** (rounds 3 and 4): you take over. Before the next step, read the findings, the coder's answers and the code in question, and check each claim yourself. Under the coder's message, add what you want done about each finding. You can't change a score or rule on a dispute: only the next reviewer does. When the dispute is really about what the ticket means, ask the owner.
+- **`coordinator`** (rounds 3 and 4): you take over. Before the next step, read the findings, the coder's answers and the code in question, and check each claim yourself. Under the coder's message, add what you want done about each finding. You can't change a score or rule on a dispute: only the next reviewer does. When the dispute is really about what the ticket means, ask the owner in the ticket thread and record it as waiting (`wait.mjs ask --kind dispute`, in your instructions' "When the owner doesn't answer"): left unanswered past the advisor wait, the advisor settles it.
 - **`owner`** (after round 4): the owner's decision, as under `escalate`, and any round they allow past 4.
 
 Say in the ticket thread when you take over at round 3. Without Discord, say all of this in the terminal.

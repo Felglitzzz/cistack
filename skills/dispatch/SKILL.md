@@ -41,7 +41,7 @@ Say in one line which coder has which ticket, and stay available to the owner wh
 
 ## 5. Follow it
 
-- **A question** (`BLOCKED`): put it to the owner in the ticket thread, with the coder's recommendation. Send the answer to the same coder with SendMessage; it keeps its context. A decision that changes the ticket also goes in a comment on the issue.
+- **A question** (`BLOCKED`): put it to the owner in the ticket thread, with the coder's recommendation, and record it as waiting (`wait.mjs ask --kind blocked`, in your instructions' "When the owner doesn't answer"). Send the answer to the same coder with SendMessage; it keeps its context. A decision that changes the ticket also goes in a comment on the issue. When the owner leaves it unanswered past the advisor wait, the advisor settles it, and you send the coder its decision, as that and not as the owner's answer. The owner's reply to that decision comes to you through `route.mjs message` as the owner's answer.
 - **A pull request**: run
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.mjs" opened --issue <n> --pr <pr> --owner <owner> --project <number>`
   It checks that the pull request closes the ticket and moves the ticket to In review. Exit code 4 says what is wrong: send that to the coder. Then post the pull request's link in the ticket thread and the project channel, and review it with the `cistack:review-loop` skill. Keep the coder's name: the findings go back to it.

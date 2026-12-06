@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// A question that blocks work waits for the owner, then the advisor settles it (ADR 0003).
+// For the coordinator.
+//
+// The coordinator puts a coder's BLOCKED question, or a dispute about what a ticket means, to
+// the owner in the ticket thread, and records it here. The owner has the advisor wait
+// (`settings.mjs set --advisor-wait <minutes>`, 15 by default) to answer. Any reply from the
+// owner about the ticket, in its thread or in the terminal, stops the wait. Entries live in
+// .cistack/status.json under `waiting` with the time they were asked, so a restart or a
+// compaction keeps the time that is left.
+//
+// Usage:
+//   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute --file <path> [--thread <id>]
+//     Records the question in the file (removed) as waiting from now. The thread is the
+//     ticket's, from the status file, unless given. A second question about a ticket replaces
+//     the first.
+//   node scripts/wait.mjs next
+//     Every waiting question with the minutes it has left, and `due`: the ones whose wait is over.
+//     Read it at wake-up and after a compaction.
+//   node scripts/wait.mjs until --issue <n>
+//     Returns when that ticket's wait is over, as {"due": true, "waiting": <entry>}, or at
+//     once with {"due": false, "waiting": null} when the owner has replied. Run it in the
+//     background: it ends when the advisor is due, and holds nothing else.
+//   node scripts/wait.mjs answered --issue <n>
+//     The owner replied about the ticket in the terminal: stops its wait. (`route.mjs message`
+//     does the same for a reply in the thread.)
+//   node scripts/wait.mjs decide --issue <n> --chose <text> --why <text>
+//     The advisor settled it, after the wait: posts the advisor decision, what was asked, what
+//     it chose and why, as a comment on the issue and in the ticket thread under the advisor's
+//     name, ends the wait and keeps the decision, so the owner's next message about the ticket
+//     reaches the coder as a reversal. If Discord can't be reached, `threadPosted` is false and
+//     `post` is the text for the coordinator to post in the thread.
+//     Refused (exit 5) while the wait isn't over, and (exit 4) when nothing waits on the ticket.
+//
+// Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed, 4 refused, 5 not yet.
+
+import { execFileSync } from "node:child_process";
+import { readFileSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { die, quoted, refuse, text, wait } from "./lib/cli.mjs";
+import { gh } from "./lib/gh.mjs";
+import { readCistack } from "./lib/project.mjs";
+import { KINDS, SORT, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+
+const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
+const discordScript = join(dirname(fileURLToPath(import.meta.url)), "discord.mjs");
+
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  const opts = {};
+  for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
+  const required = { ask: ["issue", "kind", "file"], next: [], until: ["issue"], answered: ["issue"], decide: ["issue", "chose", "why"] }[command];
+  if (!required || !required.every((name) => opts[name]) || ("issue" in opts && !/^\d+$/.test(opts.issue))) die(USAGE);
+  if (command === "ask" && !KINDS.includes(opts.kind)) die(`The kind of question is one of ${KINDS.join(", ")}. Got ${opts.kind}.\n${USAGE}`);
+  return { command, ...opts };
+}
+
+function ask(opts) {
+  let question;
+  try {
+    question = readFileSync(opts.file, "utf8").trim();
+  } catch (error) {
+    die(`Can't read ${opts.file}: ${error.message}`);
+  }
+  if (!question) die(`${opts.file} is empty.`);
+  unlinkSync(opts.file);
+  const issue = Number(opts.issue);
+  const entry = { issue, kind: opts.kind, thread: opts.thread ?? readCistack("status.json").threads?.[issue] ?? null, askedAt: new Date().toISOString(), question };
+  updateStatus((status) => (status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry]));
+  return { waiting: entry, wait: waitMinutes() };
+}
+
+function next() {
+  const waiting = readWaiting().map((entry) => timed(entry));
+  return { wait: waitMinutes(), waiting, due: waiting.filter((w) => w.due) };
+}
+
+// Looks at the status file again every half minute, so the owner's reply ends it.
+async function until(opts) {
+  const issue = Number(opts.issue);
+  for (;;) {
+    const entry = readWaiting().find((w) => w.issue === issue);
+    if (!entry) return { due: false, waiting: null };
+    const { due, remainingMinutes } = timed(entry);
+    if (due) return { due: true, waiting: entry };
+    await sleep(Math.min(remainingMinutes * 60_000, 30_000));
+  }
+}
+
+function decision(entry, chose, why) {
+  return [
+    `**Advisor decision**: ${SORT[entry.kind]}, which the owner left unanswered for ${waitMinutes()} minutes.`,
+    "",
+    "Asked:",
+    ...quoted(entry.question).split("\n").map((line) => `> ${line}`),
+    "",
+    `Chose: ${chose}`,
+    `Why: ${why}`,
+    "",
+    "The owner can reverse this by replying in the ticket thread: the coder gets the reply as the owner's answer.",
+  ].join("\n");
+}
+
+function decide(opts) {
+  const issue = Number(opts.issue);
+  const entry = readWaiting().find((w) => w.issue === issue);
+  if (!entry) refuse(`Nothing is waiting on #${issue}: the owner answered, or it was never recorded. The advisor settles only a question the owner left unanswered past the wait.`);
+  const { due, remainingMinutes } = timed(entry);
+  if (!due) wait(`The owner still has ${remainingMinutes} minutes to answer #${issue}. Nothing is settled before then.`);
+  const chose = text(opts.chose, "what the advisor chose");
+  const why = text(opts.why, "why it chose that");
+  const post = decision(entry, chose, why);
+  gh(["issue", "comment", String(issue), "--body-file", "-"], { input: post });
+  let threadPosted = false;
+  if (entry.thread) {
+    try {
+      execFileSync(process.execPath, [discordScript, "say", "--as", "advisor", "--name", "advisor", "--thread", entry.thread], { input: post, stdio: ["pipe", "ignore", "ignore"] });
+      threadPosted = true;
+    } catch {
+      // The decision is on the issue; the coordinator posts it in the thread.
+    }
+  }
+  updateStatus((status) => {
+    status.waiting = (status.waiting ?? []).filter((w) => w.issue !== issue);
+    status.decisions = [...(status.decisions ?? []).filter((d) => d.issue !== issue), { issue, kind: entry.kind, thread: entry.thread, chose, why, decidedAt: new Date().toISOString() }];
+  });
+  return { decided: true, issue, kind: entry.kind, chose, why, threadPosted, post };
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const result = await {
+  ask: () => ask(opts),
+  next: () => next(),
+  until: () => until(opts),
+  answered: () => ({ stopped: stopWaiting(Number(opts.issue)) }),
+  decide: () => decide(opts),
+}[opts.command]();
+console.log(JSON.stringify(result, null, 2));

@@ -45,5 +45,17 @@ export function text(value, what) {
   return line;
 }
 
+// Notes: rare or theoretical cases a reviewer or QA saw. They are posted for the owner
+// and fail nothing, and the coder is never sent them. Each has `where` and `problem`.
+export function checkedNotes(given = []) {
+  if (!Array.isArray(given)) refuse("`notes` is a list of {where, problem}.");
+  return given.map((n) => ({
+    where: oneLine(n?.where, "each note's `where`").replaceAll("`", ""),
+    problem: text(n?.problem, "each note's `problem`"),
+  }));
+}
+
+export const noteLines = (notes) => (notes.length ? ["", "### Notes", ...notes.map((n) => `- \`${n.where}\`: ${n.problem}`)] : []);
+
 // Someone else's words, quoted without notifying anyone they name.
 export const quoted = (words) => words.replace(/(^|[^\w])@(?=[A-Za-z0-9])/g, "$1@\u200B");

@@ -130,10 +130,10 @@ const passing = { "ticket criteria": "pass", correctness: "pass", standards: "pa
 const finding = (item, problem = "an empty report throws instead of downloading a header row") => ({ item, where: "export.js:12", problem });
 
 // A verdict as the reviewer posts it, failing the items its findings name.
-function verdict(findings = [], { head = HEAD, rulings, securityReview = "built-in" } = {}) {
+function verdict(findings = [], { head = HEAD, rulings, securityReview = "built-in", notes } = {}) {
   const checklist = { ...passing };
   for (const f of findings) checklist[f.item] = "fail";
-  return { head, checklist, findings, securityReview, ...(rulings ? { rulings } : {}) };
+  return { head, checklist, findings, securityReview, ...(rulings ? { rulings } : {}), ...(notes ? { notes } : {}) };
 }
 
 test("a pull request with no review yet gets round 1, with a brief for a fresh reviewer", (t) => {
@@ -235,6 +235,62 @@ test("post takes @ inside backticks, in email addresses and in paths, which noti
   p.ok(p.post(verdict([scoped])));
   assert.match(p.comments()[0].body, /`app\/@modal\/page\.tsx:3`/);
 });
+
+const rareNote = { where: "queue.js:44", problem: "a restart within the same second as a retry drops one job" };
+
+test("post puts notes under their own heading, and the score counts only the checklist", (t) => {
+  const p = project(t);
+  const json = p.ok(p.post(verdict([finding("risk")], { notes: [rareNote, { where: "app/@modal/page.tsx:3", problem: "CRLF in the token file breaks login on Windows" }] })));
+  assert.equal(json.score, "4/5: risk");
+  assert.deepEqual(json.findings.map((f) => f.id), ["R1-1"], "a note is not a finding");
+  const body = p.comments()[0].body;
+  assert.match(body, /### Notes\n- `queue\.js:44`: a restart within the same second as a retry drops one job\n- `app\/@modal\/page\.tsx:3`: CRLF/);
+  assert.ok(body.indexOf("### Findings") < body.indexOf("### Notes"));
+  assert.match(body, /\*\*4\/5: risk\*\*/);
+});
+
+test("a verdict without notes has no Notes heading", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict()));
+  assert.ok(!p.comments()[0].body.includes("Notes"));
+});
+
+test("a round with findings and notes sends the coder the findings only", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([finding("risk", "no test covers the retry")], { notes: [rareNote] })));
+  const json = p.next();
+  assert.equal(json.action, "answer");
+  assert.match(json.message, /R1-1.*no test covers the retry/);
+  assert.ok(!json.message.includes("restart"), json.message);
+  assert.ok(!json.message.includes("queue.js:44"), json.message);
+  assert.deepEqual(json.findings.map((f) => f.id), ["R1-1"]);
+  assert.ok(!JSON.stringify(json.findings).includes("restart"));
+});
+
+test("a verdict whose items all pass, with notes, is a pass and moves on to QA", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([], { notes: [rareNote] })));
+  const json = p.next();
+  assert.equal(json.action, "passed");
+  assert.equal(json.score, "5/5");
+  assert.equal(json.brief, undefined);
+  assert.deepEqual(json.findings, []);
+});
+
+for (const [name, notes, reason] of [
+  ["a note without a place", [{ problem: "x" }], /where/],
+  ["a note without a problem", [{ where: "a.js:1" }], /problem/],
+  ["notes that aren't a list", "a restart drops a job", /notes/],
+  ["a note that mentions someone with @", [{ where: "a.js:1", problem: "ask @qa" }], /backticks/],
+]) {
+  test(`post refuses ${name}`, (t) => {
+    const p = project(t);
+    const { code, stderr } = p.post(verdict([], { notes }));
+    assert.equal(code, 4, stderr);
+    assert.match(stderr, reason);
+    assert.deepEqual(p.comments(), []);
+  });
+}
 
 const two = () => verdict([finding("security", "a name with a quote changes the query"), finding("risk", "no test covers the retry")]);
 const fix = (id) => ({ finding: id, mark: "fix" });

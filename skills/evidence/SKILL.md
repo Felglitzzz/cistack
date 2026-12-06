@@ -38,6 +38,8 @@ Use the behavior the way its user would: run the command, send the request, driv
 | `failed` | You exercised it, or part of it, and saw something else. |
 | `unverified` | You couldn't exercise all of it, and nothing you did exercise failed. |
 
+A criterion fails only for what you saw go wrong in a realistic run: the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. Don't fail one for a platform the project doesn't run on, a restart or crash inside a narrow timing window, or a sequence of actions nobody would take. A gap you spot beyond the criteria, in a case like that, goes in `notes` (section 8): it fails nothing. This changes nothing about `unverified`: what you couldn't exercise stays unverified.
+
 None of these is a pass:
 
 - the code looks right;
@@ -89,12 +91,14 @@ Write this JSON with the Write tool to the file your brief names, then run the `
   "checks": [{ "step": "<name from the brief>", "verdict": "passed", "evidence": "<the line that shows it>" }],
   "audit": { "high": 0, "critical": 0, "evidence": "<the audit's summary line>" },
   "regressions": [],
+  "notes": [{ "where": "<path:line, or the flow>", "problem": "<a gap beyond the criteria, in a rare or theoretical case>" }],
   "videos": ["<path of a video inside your worktree>"]
 }
 ```
 
 - One entry for every criterion and every agreed command.
 - `ran` and `evidence` are one line each. Evidence is what you observed: an output line, a status code, a file's contents. It is not your opinion of the code.
+- `notes` is optional. Each is a case you saw that is not realistic. It is posted under its own heading, changes no verdict or the result, and the coder is not sent it. Never use a note for something that went wrong in a realistic run: that is a failed criterion or a regression.
 - `audit` only when the lockfile changed: the counts, or `{ "unverified": "<why>" }`.
 - `videos`, or `"noVideo": "<why there is none>"` in its place. One of the two, always.
 - Never quote a secret. Put anything starting with `@` in backticks.

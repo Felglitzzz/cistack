@@ -23,7 +23,9 @@
 //     For the reviewer, with the file its brief names. Posting deletes that file, any other
 //     verdict file left in `.cistack/review/` for this pull request, and that round's review
 //     worktree. The JSON: {"head": "<sha judged>", "checklist": {"<item>": "pass"|"fail", ...},
-//     "findings": [{"item", "where", "problem"}], "securityReview": "built-in"|"fallback: <why>",
+//     "findings": [{"item", "where", "problem"}], "notes": [{"where", "problem"}] (optional: rare
+//     or theoretical cases, posted under their own heading; they fail nothing and the coder
+//     isn't sent them), "securityReview": "built-in"|"fallback: <why>",
 //     "rulings": [{"finding", "ruling": "upheld"|"dismissed", "reason"}] (one per dispute)}
 //   node scripts/review.mjs answer --pr <n> --file <answers.json>
 //     For the coder, once any fixes are pushed: {"answers": [{"finding": "R1-1",
@@ -40,7 +42,7 @@ import { unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
-import { die, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
+import { checkedNotes, die, noteLines, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -112,7 +114,8 @@ function checkedVerdict(input, pr, round, disputes) {
     refuse('Say how the security review ran in `securityReview`: "built-in", or "fallback: <why>".');
   }
   const rulings = checkedRulings(input.rulings ?? [], disputes, input);
-  return { round, head: pr.head, checklist: input.checklist, findings, rulings, securityReview: text(input.securityReview, "`securityReview`") };
+  const notes = checkedNotes(input.notes);
+  return { round, head: pr.head, checklist: input.checklist, findings, notes, rulings, securityReview: text(input.securityReview, "`securityReview`") };
 }
 
 const findingLine = (f) => `- **${f.id}** (${f.item}) \`${f.where}\`: ${f.problem}`;
@@ -129,6 +132,7 @@ function verdictComment(verdict) {
     `Security review: ${verdict.securityReview}`,
   ];
   if (verdict.findings.length) lines.push("", "### Findings", ...verdict.findings.map(findingLine));
+  lines.push(...noteLines(verdict.notes ?? []));
   if (verdict.rulings.length) {
     lines.push("", "### Rulings on disputes", ...verdict.rulings.map((r) => `- **${r.finding}**: ${r.ruling}: ${r.reason}`));
   }

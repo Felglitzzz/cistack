@@ -21,7 +21,9 @@
 //     "ran": "<what you did>" (not needed when unverified), "evidence"}] (one each),
 //     "checks": [{"step", "verdict", "evidence"}] (one per agreed command),
 //     "audit": {"high", "critical", "evidence"} or {"unverified": "<why>"} (only when a
-//     lockfile changed), "regressions": ["<what broke>"], and either "videos": ["<path
+//     lockfile changed), "regressions": ["<what broke>"], "notes": [{"where", "problem"}]
+//     (optional: gaps beyond the criteria in a rare or theoretical case, posted under their
+//     own heading; they change no verdict and the coder isn't sent them), and either "videos": ["<path
 //     inside the worktree>"] or "noVideo": "<why>"}. Works out the result (passed,
 //     failed or unverified), uploads the videos (to R2 when .cistack/r2.json is set up,
 //     else into the ticket thread), deletes the local files, posts the report on the
@@ -40,7 +42,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
-import { die, quoted, readInput, refuse, text } from "./lib/cli.mjs";
+import { checkedNotes, die, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { agreedCommands, environment, setupFiles } from "./lib/docs.mjs";
 import { refuseWithheld } from "./lib/env-files.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
@@ -382,7 +384,7 @@ function reportedVideos({ noVideo }, published) {
 // Anything failed fails the run. Anything unverified keeps it from passing.
 const resultOf = (verdicts) => ["failed", "unverified"].find((v) => verdicts.includes(v)) ?? "passed";
 
-function reportComment({ head, result, criteria, checks, audit, regressions, lockfiles, video }) {
+function reportComment({ head, result, criteria, checks, audit, regressions, notes, lockfiles, video }) {
   const problems = (verdict) => [
     ...criteria.filter((c) => c.verdict === verdict).map((c) => `${c.id} ${verdict}: ${quoted(c.criterion)} ${c.ran ? `Ran: ${c.ran}. ` : ""}Evidence: ${c.evidence}`),
     ...checks.filter((c) => c.verdict === verdict).map((c) => `${c.step} ${verdict}: ${c.evidence}`),
@@ -422,6 +424,7 @@ function reportComment({ head, result, criteria, checks, audit, regressions, loc
     ...video,
   ];
   if (regressions.length) lines.push("", "### Regressions", ...regressions.map((r) => `- ${r}`));
+  lines.push(...noteLines(notes));
   return lines.join("\n");
 }
 
@@ -460,13 +463,14 @@ async function post(opts) {
   const checks = checkedChecks(input.checks, docs.steps);
   const audit = checkedAudit(input.audit, lockfiles, docs.audit);
   const regressions = (input.regressions ?? []).map((r) => text(r, "each regression"));
+  const notes = checkedNotes(input.notes);
   // The last check: what follows can't be taken back.
   const video = checkedVideo(input, run);
   const published = video.files ? await publishAll(video.files, pr) : [];
 
   const verdicts = [...criteriaGiven, ...checks, ...(audit ? [audit] : [])].map((v) => v.verdict);
   const result = resultOf([...verdicts, ...regressions.map(() => "failed")]);
-  const body = reportComment({ head, result, criteria: criteriaGiven, checks, audit, regressions, lockfiles, video: reportedVideos(video, published) });
+  const body = reportComment({ head, result, criteria: criteriaGiven, checks, audit, regressions, notes, lockfiles, video: reportedVideos(video, published) });
   const url = gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
 
   if (existsSync(opts.file)) unlinkSync(opts.file);

@@ -452,6 +452,31 @@ test("post puts the report on the pull request, with a verdict and evidence for 
   assert.match(comment.body, /No lockfile changed/);
 });
 
+const gap = { where: "export.js:9", problem: "a second export started in the same second as a restart writes the file twice" };
+
+test("a report's notes are posted under their own heading and don't change the result", (t) => {
+  const p = running(t);
+  const json = p.ok(p.post(goodReport({ notes: [gap] })));
+  assert.equal(json.result, "passed");
+  assert.match(p.comments().at(-1).body, /### Notes\n- `export\.js:9`: a second export started in the same second as a restart writes the file twice/);
+  assert.equal(p.next().action, "passed", "notes fail nothing");
+});
+
+test("notes don't hide a failure, and the coder isn't sent them", (t) => {
+  const p = running(t);
+  p.ok(p.post(goodReport({ criteria: [passed("C1"), failedCriterion("C2")], notes: [gap] })));
+  const json = p.next();
+  assert.equal(json.action, "fix");
+  assert.match(json.message, /C2 failed/);
+  assert.ok(!json.message.includes("same second"), json.message);
+});
+
+test("a report without notes has no Notes heading", (t) => {
+  const p = running(t);
+  p.ok(p.post(goodReport()));
+  assert.ok(!p.comments().at(-1).body.includes("Notes"));
+});
+
 test("a report without a video says why", (t) => {
   const p = running(t);
   p.ok(p.post(goodReport()));
@@ -547,6 +572,10 @@ for (const [name, report, reason, options] of [
   ["reports audit counts when no audit is agreed", { audit: clean }, /No dependency audit is agreed/, { changes: { "package-lock.json": '{"x": 1}\n' }, commands: commandsDoc({ audit: null }) }],
   ["audits when no lockfile changed", { audit: clean }, /No lockfile changed/],
   ["mentions someone with @", { regressions: ["ask @reviewer"] }, /backticks/],
+  ["has a note without a problem", { notes: [{ where: "export.js:9" }] }, /problem/],
+  ["has a note without a place", { notes: [{ problem: "x" }] }, /where/],
+  ["has notes that aren't a list", { notes: "a restart drops a row" }, /notes/],
+  ["has a note that mentions someone with @", { notes: [{ where: "export.js:9", problem: "ask @reviewer" }] }, /backticks/],
   ["says nothing about video", { noVideo: undefined }, /`videos`.*`noVideo`/],
   ["lists videos and also says there is none", { videos: ["flow.webm"] }, /`videos`.*`noVideo`/],
   ["lists no video", { noVideo: undefined, videos: [] }, /`videos`.*`noVideo`/],

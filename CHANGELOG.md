@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.0
+
+- The merge guard refuses running the merge script, not naming it. A coder, QA, reviewer, advisor or teacher is still refused when a command runs it: `node` with any flags before its path, `nodejs`, running its path directly, and through `bash -c`/`sh -c`, `env` (with `-u`/`-C`) or `xargs` (with its flags). Editing it (`sed -i`, `perl -pi`), reading it, staging, committing or pushing it, a `gh pr create`/`gh pr comment` body that mentions it, and `node --test` on tests that use it are no longer refused (#75).
+- A heredoc's body and a quoted argument are text, not commands, for every guard and every role, the coordinator included: a `cat > file <<'EOF'` whose text quotes a merge command or a merge API call is not a merge. A heredoc nothing closes is not skipped, so nothing hides behind it. `gh api` is read by its endpoint: only `gh api graphql` carrying a merge mutation, or an endpoint ending in `/pulls/<n>/merge`, is a merge, not a comment whose body mentions one. A real merge or API merge, beside or after a heredoc, is checked as before (#75).
+
 ## 0.20.0
 
 - Live confirmation after a merge. When a pull request merges under an unverified acceptance that carries a live-confirmation note, its ticket gets a comment saying what to confirm and how, and the `live-confirmation-pending` label, which stays on the closed ticket. A merge under an acceptance without a note, or under a QA pass, adds no comment and no label. A pull request the owner merged by hand is marked the same way when `cleanup` tidies it, and a later tidy adds nothing, not even after the confirmation was recorded (#57).

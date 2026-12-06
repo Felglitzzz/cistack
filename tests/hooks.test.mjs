@@ -141,7 +141,123 @@ test("only the coordinator runs merge.mjs: no other role can give itself an over
   assert.equal(refusals(p).length, 4);
 });
 
-const push = (p, command, options) => fire(p, "push", "bash-git-push-main", { command, ...options });
+const RUNS_THE_SCRIPT = [
+  `node "/plugin/scripts/merge.mjs" override --pr 60 --reason "fine"`,
+  "node scripts/merge.mjs merge --pr 60",
+  "node --no-warnings scripts/merge.mjs cleanup --pr 60",
+  "node --import ./setup.mjs -r ./pre.cjs --env-file .env scripts/merge.mjs merge --pr 60",
+  "nodejs ./scripts/merge.mjs pending",
+  `bash -c "node scripts/merge.mjs merge --pr 60"`,
+  `sh -c 'cd scripts && node merge.mjs merge --pr 60'`,
+  "env CI=1 node scripts/merge.mjs merge --pr 60",
+  "env -u CI node scripts/merge.mjs merge --pr 60",
+  "echo 60 | xargs node scripts/merge.mjs merge --pr",
+  "echo 60 | xargs -I{} node scripts/merge.mjs merge --pr {}",
+  "echo 60 | xargs -n 1 -I {} bash -c 'node scripts/merge.mjs merge --pr {}'",
+  "./scripts/merge.mjs merge --pr 60",
+  "/plugin/scripts/merge.mjs merge --pr 60",
+  "cd scripts && ./merge.mjs pending",
+  "git status && node scripts/merge.mjs merge --pr 60",
+  "cat <<'EOF' > /dev/null\nharmless\nEOF\nnode scripts/merge.mjs merge --pr 60",
+];
+
+const ONLY_NAMES_THE_SCRIPT = [
+  "sed -i 's/old/new/' scripts/merge.mjs",
+  "perl -pi -e 's/old/new/' scripts/merge.mjs",
+  "cat scripts/merge.mjs",
+  "grep -n override /plugin/scripts/merge.mjs",
+  "head -40 scripts/merge.mjs",
+  "git diff origin/main -- scripts/merge.mjs",
+  "git add scripts/merge.mjs tests/merge.test.mjs",
+  `git commit -m "Fix scripts/merge.mjs cleanup"`,
+  "git push -u origin ticket/57-live-confirmation && echo scripts/merge.mjs",
+  "git push origin ticket/57-live-confirmation -- scripts/merge.mjs",
+  `gh pr create --title "Edit merge.mjs" --body "Changes scripts/merge.mjs"`,
+  `gh pr comment 60 --body "node scripts/merge.mjs merge --pr 60 is the coordinator's"`,
+  `node --test "tests/**/*.test.mjs"`,
+  "node --test tests/merge.test.mjs",
+  `node -e "console.log(1)" scripts/merge.mjs`,
+  "echo scripts/merge.mjs | xargs wc -l",
+  "cat > notes.md <<'EOF'\nSee scripts/merge.mjs and node scripts/merge.mjs merge --pr 60.\nEOF",
+  "cat <<EOF | tee notes.md\nnode scripts/merge.mjs merge --pr 60\nEOF",
+];
+
+test("the merge guard refuses a coder, QA or a reviewer running the merge script, however it is run, and logs it", (t) => {
+  const p = project(t);
+  for (const [i, command] of RUNS_THE_SCRIPT.entries()) {
+    const agent = ["cistack:coder", "cistack:qa", "cistack:reviewer", "coder"][i % 4];
+    const r = merge(p, command, { agent });
+    assert.equal(r.code, 2, `${command}: ${r.stderr}`);
+    assert.match(r.stderr, /only the coordinator/i, command);
+  }
+  assert.equal(refusals(p).length, RUNS_THE_SCRIPT.length);
+  assert.ok(refusals(p).every((entry) => entry.hook === "merge" && /only the coordinator/i.test(entry.reason)));
+});
+
+test("the merge guard lets every role edit, read, stage, push and write about the merge script without running it", (t) => {
+  const p = project(t, { qaPassed: false });
+  for (const agent of ["cistack:coder", "cistack:qa", "cistack:reviewer", "cistack:advisor", null, "cistack:coordinator"]) {
+    for (const command of ONLY_NAMES_THE_SCRIPT) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 0, `${agent} ${command}: ${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+});
+
+test("the coordinator still runs the merge script", (t) => {
+  const p = project(t);
+  for (const command of RUNS_THE_SCRIPT) {
+    for (const agent of [null, "cistack:coordinator"]) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 0, `${agent} ${command}: ${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+});
+
+test("the merge guard does not read a heredoc's body, or a quoted argument, as a merge, for any role", (t) => {
+  const p = project(t, { qaPassed: false });
+  const mentions = [
+    "cat > notes.md <<'EOF'\nRun `gh pr merge 60 --squash` once both passed.\ngh api -X PUT repos/acme/widgets/pulls/60/merge\nEOF",
+    "cat > notes.md <<-EOF\n\tgh pr merge 60\n\tEOF",
+    'cat > notes.md <<"END"\ngh pr merge\nEND\ngit status',
+    "cat <<'A' > a.md && cat <<'B' > b.md\ngh pr merge 60\nA\ngh pr merge 61\nB",
+    `git commit -m "Never run gh pr merge 60 by hand"`,
+    `gh pr comment 60 --body "gh pr merge 60 --squash and gh api repos/acme/widgets/pulls/60/merge"`,
+    `gh pr create --title t --body "$(cat <<'EOF'\nUses gh pr merge 60\nEOF\n)"`,
+    `gh api repos/acme/widgets/issues/60/comments -f body="mentions gh pr merge 60 and repos/acme/widgets/pulls/60/merge and mergePullRequest"`,
+    `echo 'gh pr merge 60'; echo "gh api repos/acme/widgets/pulls/60/merge"`,
+  ];
+  for (const agent of ["cistack:coder", "cistack:reviewer", null, "cistack:coordinator"]) {
+    for (const command of mentions) {
+      const r = merge(p, command, { agent });
+      assert.equal(r.code, 0, `${agent} ${command}: ${r.stderr}`);
+    }
+  }
+  assert.deepEqual(refusals(p), []);
+});
+
+test("the merge guard still checks a real merge that comes after, or beside, a heredoc", (t) => {
+  const p = project(t, { qaPassed: false });
+  for (const command of [
+    "cat > notes.md <<'EOF'\nhello\nEOF\ngh pr merge 60",
+    "cat <<'EOF' > notes.md; gh pr merge 60\nhello\nEOF",
+    "cat <<EOF | gh pr merge 60\nhello\nEOF",
+    "cat <<'EOF' > notes.md\nhello\nEOF\ngh api repos/acme/widgets/pulls/60/merge --method PUT",
+    // A heredoc nothing closes isn't skipped, so nothing hides behind it.
+    "echo $((1<<x)); gh pr merge 60",
+    "cat <<'EOF' > notes.md\ngh pr merge 60\n",
+  ]) {
+    const r = merge(p, command);
+    assert.equal(r.code, 2, `${command}: ${r.stderr}`);
+    assert.match(r.stderr, /no qa pass/, command);
+  }
+  const graphql = merge(p, "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }'");
+  assert.equal(graphql.code, 2);
+});
+
+const push =(p, command, options) => fire(p, "push", "bash-git-push-main", { command, ...options });
 
 test("the push guard refuses any push to the base branch, however it is spelled, and logs it", (t) => {
   const p = project(t);

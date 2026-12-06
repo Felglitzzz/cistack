@@ -19,7 +19,10 @@ function heredocAt(command, i) {
   if (strip) j++;
   while (command[j] === " " || command[j] === "\t") j++;
   const m = /^(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/.exec(command.slice(j));
-  if (!m) return null;
+  // Bash joins the quoted and bare parts of the word, quotes removed, into the delimiter.
+  // A word that goes on past what was read is one this can't tell, so it isn't a heredoc
+  // here: its body is read as commands, and nothing hides behind a delimiter bash reads differently.
+  if (!m || (command[j + m[0].length] !== undefined && !/[\s;|&()<>]/.test(command[j + m[0].length]))) return null;
   return { delimiter: m[1] ?? m[2] ?? m[3], strip, end: j + m[0].length };
 }
 

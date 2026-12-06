@@ -159,6 +159,7 @@ const RUNS_THE_SCRIPT = [
   "cd scripts && ./merge.mjs pending",
   "git status && node scripts/merge.mjs merge --pr 60",
   "cat <<'EOF' > /dev/null\nharmless\nEOF\nnode scripts/merge.mjs merge --pr 60",
+  "cat <<'EO'F > /dev/null\nEOF\nnode scripts/merge.mjs merge --pr 60\nEO",
   // A preload flag's value is run by node, and so is the script after a flag it doesn't know takes a value.
   "node --import ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
   "node --import=./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
@@ -270,6 +271,10 @@ test("the merge guard still checks a real merge that comes after, or beside, a h
     // A heredoc nothing closes isn't skipped, so nothing hides behind it.
     "echo $((1<<x)); gh pr merge 60",
     "cat <<'EOF' > notes.md\ngh pr merge 60\n",
+    // Bash closes this heredoc at EOF, quotes removed, so what follows that line is run.
+    "cat <<'EO'F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
+    "cat <<EO\\F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
+    "cat <<\"E\"\"OF\" > notes.md\nEOF\ngh pr merge 60\nE",
     // A shell runs the heredoc on its stdin.
     "bash <<'EOF'\ngh pr merge 60\nEOF",
     "sh <<EOF\ngh api repos/acme/widgets/pulls/60/merge --method PUT\nEOF",
@@ -282,9 +287,15 @@ test("the merge guard still checks a real merge that comes after, or beside, a h
   }
   const graphql = merge(p, "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }'");
   assert.equal(graphql.code, 2);
+  // gh api takes a full URL as its endpoint too.
+  for (const endpoint of ["https://api.github.com/graphql", "/graphql", "https://ghe.example.com/api/graphql"]) {
+    const r = merge(p, `gh api ${endpoint} -f query='mutation { mergePullRequest(input: {pullRequestId: "PR_1"}) { clientMutationId } }'`);
+    assert.equal(r.code, 2, endpoint);
+    assert.match(r.stderr, /GraphQL/, endpoint);
+  }
 });
 
-const push =(p, command, options) => fire(p, "push", "bash-git-push-main", { command, ...options });
+const push = (p, command, options) => fire(p, "push", "bash-git-push-main", { command, ...options });
 
 test("the push guard refuses any push to the base branch, however it is spelled, and logs it", (t) => {
   const p = project(t);
@@ -309,6 +320,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     "git add . && git commit -m x && git push origin main",
     'sh -c "git push origin main"',
     "bash <<'EOF'\ngit push origin main\nEOF",
+    "cat <<'EO'F > notes.md\nEOF\ngit push origin main\nEO",
   ]) {
     const r = push(p, command, { cwd: p.repo });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
@@ -319,7 +331,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     const r = push(p, command, { cwd: p.worktree });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
   }
-  assert.equal(refusals(p).length, 22);
+  assert.equal(refusals(p).length, 23);
   assert.equal(refusals(p)[0].hook, "push");
   assert.equal(refusals(p)[0].agent, "cistack:coder");
 });

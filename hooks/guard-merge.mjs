@@ -106,7 +106,7 @@ function decide(input) {
     }
     if (argv[1] !== "api") continue;
     const endpoint = apiEndpoint(argv);
-    if (/^\/?graphql$/.test(endpoint) && argv.some((word) => /mergePullRequest|enablePullRequestAutoMerge/.test(word))) {
+    if (/(^|\/)graphql\/?(\?.*)?$/.test(endpoint) && argv.some((word) => /mergePullRequest|enablePullRequestAutoMerge/.test(word))) {
       return "Merging through the GraphQL API can't be tied to a pull request. Use scripts/merge.mjs (the cistack:merge-loop skill).";
     }
     const number = endpoint.match(/\/pulls\/(\d+)\/merge\b/)?.[1];

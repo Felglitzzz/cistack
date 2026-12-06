@@ -22,7 +22,8 @@
 //     once with {"due": false, "waiting": null} when the owner has replied. Run it in the
 //     background: it ends when the advisor is due, and holds nothing else.
 //   node scripts/wait.mjs answered --issue <n>
-//     The owner replied about the ticket in the terminal: stops its wait. (`route.mjs message`
+//     The owner replied about the ticket in the terminal: stops its wait and ends its advisor
+//     decision, a reply that reverses one included. (`route.mjs message`
 //     does the same for a reply in the thread.)
 //   node scripts/wait.mjs decide --issue <n> --chose <text> --why <text>
 //     The advisor settled it, after the wait: posts the advisor decision, what was asked, what
@@ -42,7 +43,7 @@ import { fileURLToPath } from "node:url";
 import { die, quoted, refuse, text, wait } from "./lib/cli.mjs";
 import { gh } from "./lib/gh.mjs";
 import { readCistack } from "./lib/project.mjs";
-import { KINDS, SORT, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { KINDS, SORT, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
 const discordScript = join(dirname(fileURLToPath(import.meta.url)), "discord.mjs");
@@ -134,7 +135,11 @@ const result = await {
   ask: () => ask(opts),
   next: () => next(),
   until: () => until(opts),
-  answered: () => ({ stopped: stopWaiting(Number(opts.issue)) }),
+  answered: () => {
+    const stopped = stopWaiting(Number(opts.issue));
+    dropDecision(Number(opts.issue));
+    return { stopped };
+  },
   decide: () => decide(opts),
 }[opts.command]();
 console.log(JSON.stringify(result, null, 2));

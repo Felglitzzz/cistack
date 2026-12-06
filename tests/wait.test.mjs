@@ -144,13 +144,13 @@ test("answered, for a new question on a ticket with an advisor decision, ends th
   assert.deepEqual(p.status().decisions.map((d) => d.issue), [42], "only this ticket's decision ends");
 });
 
-test("answered about a ticket nobody waits on keeps its advisor decision", (t) => {
+test("answered about a ticket nobody waits on ends its advisor decision: the owner reversed it in the terminal", (t) => {
   const p = waiting(t);
   p.patchStatus((s) => {
     s.decisions = [{ issue: 41, kind: "blocked", thread: "999", chose: "Use commas", why: "Common.", decidedAt: new Date().toISOString() }];
   });
-  p.ok(p.run("answered", "--issue", "41"));
-  assert.equal(p.status().decisions.length, 1);
+  assert.deepEqual(p.ok(p.run("answered", "--issue", "41")).stopped, []);
+  assert.equal(p.status().decisions, undefined);
 });
 
 test("answered about a ticket nobody waits on changes nothing", (t) => {

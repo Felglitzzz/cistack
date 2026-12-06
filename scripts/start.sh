@@ -10,9 +10,26 @@ set -eu
 plugin=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$(git rev-parse --show-toplevel)"
 
+# The project's own Discord bot (docs/adr/0006). Its token and access list are in
+# .cistack/discord/, which the Discord plugin reads when DISCORD_STATE_DIR points there.
+# A project that has Discord set up but no project bot gets no Discord: falling back to the
+# machine-wide bot would log in with another project's token and hear its channels.
 # --channels takes a list, so it goes last. /cistack:wake-up has to come first.
-if [ -f .cistack/discord.json ]; then
+if [ -f .cistack/discord/.env ]; then
+  # The first line wins, as in the plugin. A quote would be read as part of the token, and
+  # a carriage return is not part of it.
+  token=$(sed -n 's/^DISCORD_BOT_TOKEN=//p' .cistack/discord/.env | head -n 1 | tr -d '\r')
+  case "$token" in
+    "" | " "* | \"* | \'*)
+      echo "The project bot has no usable token. Fill in DISCORD_BOT_TOKEN in .cistack/discord/.env, in your own editor and without quotes, then run this again." >&2
+      exit 1 ;;
+  esac
+  unset DISCORD_BOT_TOKEN
+  DISCORD_STATE_DIR="$PWD/.cistack/discord"
+  export DISCORD_STATE_DIR
   set -- "$@" --channels plugin:discord@claude-plugins-official
+elif [ -f .cistack/discord.json ]; then
+  echo "This project has Discord set up but no project bot, so Discord stays off. Run onboarding section E (/cistack:onboard) to give it one." >&2
 fi
 if grep -q '"name": *"cistack"' "$plugin/.claude-plugin/plugin.json" 2>/dev/null; then
   set -- --plugin-dir "$plugin" "$@"

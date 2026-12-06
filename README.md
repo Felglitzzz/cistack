@@ -2,7 +2,7 @@
 
 cistack is a Claude Code plugin that gives any repository a small AI software team. You talk to a coordinator. It grills you on a request until you agree on the decisions, writes a spec issue and ticket sub-issues on a GitHub Project board, and hands each ticket to a coder working in its own git worktree. Every pull request passes a fresh reviewer (code, standards, security) and then QA, which runs it from a clean checkout. The coordinator merges once both pass. You follow along, and step in, from Discord.
 
-> **Status: 0.21.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask, a teacher who explains merged work, and lessons and retros that turn mistakes into lasting fixes, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
+> **Status: 0.22.0, early.** Onboarding, the coordinator's wake-up, planning, coder dispatch, the review loop, QA with video, merging, a spec's signoff, routing your messages to a role, an advisor you can ask, a teacher who explains merged work, and lessons and retros that turn mistakes into lasting fixes, with Discord. Several coders build at once, up to your limit. The v1 plan is [spec #2](https://github.com/Felglitzzz/cistack/issues/2), built ticket by ticket.
 
 ## Install
 
@@ -32,14 +32,14 @@ Onboarding needs the GitHub CLI signed in with the `project` scope (`gh auth ref
 ## Start the coordinator
 
 ```
-claude /cistack:wake-up --agent cistack:coordinator --channels plugin:discord@claude-plugins-official
+sh .cistack/start.sh
 ```
 
-`/cistack:wake-up` comes first on the line, because Claude Code does not let a plugin's agent start a command by itself. The coordinator checks its state against GitHub, and posts where things stand in the project's Discord channel. Without `--channels`, it reports in the terminal only. For a shorter command, add `alias cistack='claude /cistack:wake-up --agent cistack:coordinator --channels plugin:discord@claude-plugins-official'` to your shell profile.
+Onboarding puts that script in your project. It starts `claude /cistack:wake-up --agent cistack:coordinator` with the project bot (`DISCORD_STATE_DIR` set to `.cistack/discord/`, `--channels` for Discord), your chosen model, Remote Control, auto mode and, on macOS, no idle sleep. `/cistack:wake-up` comes first on the line, because Claude Code does not let a plugin's agent start a command by itself. The coordinator checks its state against GitHub, and posts where things stand in the project's Discord channel. A session that isn't on the project bot, such as one started by hand with `--channels`, reports Discord as not connected and posts nothing. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` reports in the terminal only.
 
-To leave it working while you're away, run `sh scripts/start.sh` from a cistack checkout, or the copy onboarding puts at `.cistack/start.sh` in your project. It adds Remote Control, auto mode and, on macOS, no idle sleep. See [Away from your machine](docs/limitations.md#away-from-your-machine).
+From a cistack checkout, run `sh scripts/start.sh` inside your project instead. Remote Control, auto mode and no idle sleep keep it working while you're away. See [Away from your machine](docs/limitations.md#away-from-your-machine).
 
-On Discord, the coordinator is the bot. The other roles post through their own webhooks, each under its own name ([ADR 0002](docs/adr/0002-discord-identities-via-one-bot-and-webhooks.md)).
+On Discord, the coordinator is the bot. The other roles post through their own webhooks, each under its own name ([ADR 0002](docs/adr/0002-discord-identities-via-one-bot-and-webhooks.md)). The bot is the project's own, a project bot whose token and access list live in the project's gitignored `.cistack/discord/`, so two coordinators on one machine never hear each other's channels ([ADR 0006](docs/adr/0006-a-discord-bot-per-project.md)). Start the coordinator with `sh .cistack/start.sh`: it uses the project bot, and a project with Discord set up but no project bot gets no Discord until onboarding's section E gives it one.
 
 ## Plan work
 

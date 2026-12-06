@@ -246,9 +246,12 @@ test("start copies the configured setup files into the worktree", (t) => {
 for (const [name, setup, reason] of [
   ["is missing from the main checkout", "- `.env.local`", /\.env\.local is not in the main checkout/],
   ["is outside the repository", "- `../secrets`", /\.\.\/secrets is outside the repository/],
+  ["is under .cistack/", "- `.cistack/discord/.env`", /\.cistack\/discord\/\.env is under \.cistack\/.*never copied/],
+  ["is .cistack/ itself", "- `.cistack`", /\.cistack is under \.cistack\/.*never copied/],
+  ["reaches into .cistack/ through ..", "- `docs/../.cistack/discord/.env`", /is under \.cistack\/.*never copied/],
 ]) {
   test(`start creates nothing when a setup file ${name}`, (t) => {
-    const p = project(t, { setup });
+    const p = project(t, { setup, ignored: { ".cistack/discord/.env": "DISCORD_BOT_TOKEN=x\n" } });
     const { code, stderr } = p.start(41);
     assert.equal(code, 1);
     assert.match(stderr, reason);

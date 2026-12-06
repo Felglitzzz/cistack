@@ -142,8 +142,8 @@ test("only the coordinator runs merge.mjs: no other role can give itself an over
 });
 
 // What runs a heredoc on its stdin as commands, or might: only a few programs are known to
-// read their stdin as data.
-const STDIN_RUNNERS = [". /dev/stdin", "source /dev/stdin", "ksh", "fish", "python3 -", "node -", "perl", "bash -c 'cat'", "sed e", "sed 's/a/b/e'"];
+// read their stdin as data, and not when they read their script from it (`-f -`).
+const STDIN_RUNNERS = [". /dev/stdin", "source /dev/stdin", "ksh", "fish", "python3 -", "node -", "perl", "bash -c 'cat'", "sed e", "sed 's/a/b/e'", "awk -f -", "awk -f /dev/stdin", "awk --file=/dev/stdin", "sed -f - x", "sed --file=- x", "sed -nf - x", "jq -f -"];
 const feeding = (runner, line) => `${runner} <<'EOF'\n${line}\nEOF`;
 
 const RUNS_THE_SCRIPT = [
@@ -377,7 +377,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     const r = push(p, command, { cwd: p.worktree });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
   }
-  assert.equal(refusals(p).length, 40);
+  assert.equal(refusals(p).length, 47);
   assert.equal(refusals(p)[0].hook, "push");
   assert.equal(refusals(p)[0].agent, "cistack:coder");
 });

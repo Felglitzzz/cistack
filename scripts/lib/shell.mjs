@@ -147,7 +147,20 @@ function program(words) {
 // Programs that never run their stdin as commands: a heredoc fed to one is text.
 const STDIN_IS_DATA = new Set(["cat", "tee", "gh", "git", "jq", "grep", "egrep", "fgrep", "wc", "head", "tail", "sort", "uniq", "cut", "tr", "diff", "base64", "echo", "printf", "awk"]);
 
+const STDIN_PATHS = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+
+// Whether a tool is told to read its script or program from stdin: `-f -`, `-f/dev/stdin`,
+// `--file=-`, `--from-file /dev/stdin`, `-nf -`.
+function scriptFromStdin(args) {
+  return args.some((word, i) => {
+    if (/^(-[A-Za-z]*f|--file|--from-file)$/.test(word)) return STDIN_PATHS.has(args[i + 1]);
+    const attached = word.match(/^(?:-[A-Za-z]*f|--file=|--from-file=)(.+)$/);
+    return Boolean(attached) && STDIN_PATHS.has(attached[1]);
+  });
+}
+
 function readsStdinAsData([name, ...args]) {
+  if (scriptFromStdin(args)) return false;
   if (STDIN_IS_DATA.has(name)) return true;
   // `sed` runs its input's lines with the `e` command or the `e` flag of `s`.
   if (name === "sed") return !args.some((word) => /(^|[^\w])e($|[^\w])|\/[0-9a-zA-Z]*e[0-9a-zA-Z]*$/.test(word));

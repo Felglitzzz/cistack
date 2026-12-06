@@ -97,12 +97,14 @@ for (const [name, bot] of [
   ["double-quoted", 'DISCORD_BOT_TOKEN="abc.def"\n'],
   ["single-quoted", "DISCORD_BOT_TOKEN='abc.def'\n"],
   ["empty with a carriage return", "DISCORD_BOT_TOKEN=\r\n"],
+  ["followed by a carriage return (CRLF line endings)", "DISCORD_BOT_TOKEN=abc.def\r\n"],
 ]) {
   test(`a ${name} token in the project bot's .env stops the start before claude runs`, { skip }, (t) => {
     const p = project(t, { bot });
     const run = spawnSync("sh", [script], { cwd: p.root, env: p.env, encoding: "utf8" });
     assert.equal(run.status, 1);
     assert.match(run.stderr, /Fill in DISCORD_BOT_TOKEN in \.cistack\/discord\/\.env/);
+    assert.doesNotMatch(run.stderr, /abc\.def/);
     assert.doesNotMatch(run.stderr, /abc\.def/);
     assert.equal(run.stdout, "");
   });

@@ -228,6 +228,7 @@ for (const [name, env] of [
   ["empty", "DISCORD_BOT_TOKEN=\n"],
   ["quoted", 'DISCORD_BOT_TOKEN="abc.def"\n'],
   ["missing", "OTHER=1\n"],
+  ["followed by a carriage return (CRLF line endings)", "DISCORD_BOT_TOKEN=abc.def\r\n"],
 ]) {
   test(`bot check says no when the project bot's token is ${name}`, async (t) => {
     const { repo } = project(t);

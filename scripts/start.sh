@@ -17,11 +17,13 @@ cd "$(git rev-parse --show-toplevel)"
 # --channels takes a list, so it goes last. /cistack:wake-up has to come first.
 if [ -f .cistack/discord/.env ]; then
   # The first line wins, as in the plugin. A quote would be read as part of the token, and
-  # a carriage return is not part of it.
-  token=$(sed -n 's/^DISCORD_BOT_TOKEN=//p' .cistack/discord/.env | head -n 1 | tr -d '\r')
+  # a line ending in a carriage return (CRLF) is not read at all: the plugin's pattern stops
+  # at the carriage return and then fails to match.
+  cr=$(printf '\r')
+  token=$(sed -n 's/^DISCORD_BOT_TOKEN=//p' .cistack/discord/.env | head -n 1)
   case "$token" in
-    "" | " "* | \"* | \'*)
-      echo "The project bot has no usable token. Fill in DISCORD_BOT_TOKEN in .cistack/discord/.env, in your own editor and without quotes, then run this again." >&2
+    "" | " "* | \"* | \'* | *"$cr")
+      echo "The project bot has no usable token. Fill in DISCORD_BOT_TOKEN in .cistack/discord/.env, in your own editor, without quotes and with Unix (LF) line endings, then run this again." >&2
       exit 1 ;;
   esac
   unset DISCORD_BOT_TOKEN

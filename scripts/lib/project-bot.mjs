@@ -18,16 +18,17 @@ const real = (path) => {
   }
 };
 
-// The token on the first DISCORD_BOT_TOKEN= line of an env file, as the plugin reads it (a
-// carriage return is not part of it); "" when there is no file or no such line.
+// What follows the first DISCORD_BOT_TOKEN= in an env file; "" when there is no file or no such line.
 export function tokenIn(envFile) {
   if (!existsSync(envFile)) return "";
   const line = readFileSync(envFile, "utf8").split("\n").find((l) => l.startsWith("DISCORD_BOT_TOKEN="));
-  return line ? line.slice("DISCORD_BOT_TOKEN=".length).replace(/\r$/, "") : "";
+  return line ? line.slice("DISCORD_BOT_TOKEN=".length) : "";
 }
 
-// A token the plugin can use: not empty, and not wrapped in quotes it would read literally.
-export const usable = (token) => token !== "" && !/^[\s"']/.test(token);
+// A token the plugin can use: not empty, not wrapped in quotes it would read literally, and not
+// followed by a carriage return: the plugin matches each line with /^(\w+)=(.*)$/, where `.`
+// stops at the carriage return, so a CRLF line gives it no token at all.
+export const usable = (token) => token !== "" && !/^[\s"']/.test(token) && !token.endsWith("\r");
 
 // Does this session use the project's bot, and does the project have one?
 export function botStatus(stateDir = process.env.DISCORD_STATE_DIR) {

@@ -17,8 +17,9 @@
 //     `message` does for `@advisor`, without a `react`. The file is removed.
 //   node scripts/route.mjs advisor --from wait --issue <n> --file <path>
 //     The coordinator's consult for a question the owner left unanswered past the wait (see
-//     wait.mjs). Refused (exit 4) when nothing waits on the ticket, and (exit 5) while the owner
-//     still has time. The advisor answers the coordinator, who posts the decision.
+//     wait.mjs). Refused (exit 4) when nothing waits on the ticket, or when the advisor was
+//     already consulted on it (add `--again yes` when that consult never reached it), and
+//     (exit 5) while the owner still has time. A consult is recorded as `consultedAt`. The advisor answers the coordinator, who posts the decision.
 //   node scripts/route.mjs teacher --from owner|coordinator --file <path> [--chat <id>]
 //     The owner's "ask the teacher" in the terminal, or the coordinator's walkthrough of a
 //     merged pull request after the owner said yes to its offer. Says the same as `message`
@@ -60,7 +61,7 @@ import { SORT, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from
 const SESSION_ROLES = ["advisor", "teacher"];
 
 const USAGE =
-  "usage: route.mjs message --chat <chat id> --message <message id> --file <path> | advisor --from owner|coordinator --file <path> [--chat <id>] | advisor --from wait --issue <n> --file <path> | teacher --from owner|coordinator --file <path> [--chat <id>] | start --issue <n> --role reviewer | stop --issue <n> --role reviewer | stop --role advisor|teacher";
+  "usage: route.mjs message --chat <chat id> --message <message id> --file <path> | advisor --from owner|coordinator --file <path> [--chat <id>] | advisor --from wait --issue <n> --file <path> [--again yes] | teacher --from owner|coordinator --file <path> [--chat <id>] | start --issue <n> --role reviewer | stop --issue <n> --role reviewer | stop --role advisor|teacher";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -182,7 +183,7 @@ function toSessionRole(role, { from, chat, waited }, words) {
 // What the coder is sent when the owner writes about a ticket after an advisor decision on it.
 const reversal = (decision, words) =>
   [
-    "The owner wrote this to you in the ticket thread. It reverses the advisor's decision on your question, and it is the owner's answer: redo the work from it.",
+    "The owner wrote this to you in the ticket thread, after the advisor's decision on your question. It is the owner's answer, and it takes the place of the advisor's decision: where it differs from it, redo the work from it; where it agrees, carry on.",
     "",
     `The advisor's decision was: ${decision.chose}`,
     "",
@@ -192,7 +193,8 @@ const reversal = (decision, words) =>
   ].join("\n");
 
 // The same, held for the next coder to start on the ticket.
-const reversalHeld = (decision, words) => `This reverses the advisor's decision on your question (${decision.chose}). It is the owner's answer: redo the work from it.\n${words}`;
+const reversalHeld = (decision, words) =>
+  `This is the owner's answer after the advisor's decision on your question (${decision.chose}). It takes the place of the decision: where it differs from it, redo the work from it; where it agrees, carry on.\n${words}`;
 
 // The owner's message to the coder after an advisor decision on the ticket: the owner's answer.
 function reverse(decision, { issue, message }, words, agents) {
@@ -229,7 +231,8 @@ function routeInThread({ issue, message }, named, words) {
   const role = named?.replace(/-\d+$/, "");
   const agents = (status.agents ?? []).filter((a) => a.issue === issue);
   const decision = (status.decisions ?? []).find((d) => d.issue === issue);
-  if (decision && (!role || role === "coder")) return reverse(decision, { issue, message }, words, agents);
+  // Only a message that is the coder's reaches it as the owner's answer: one meant for the reviewer or QA at work goes to them.
+  if (decision && (role ? role === "coder" : (active(agents)?.role ?? "coder") === "coder")) return reverse(decision, { issue, message }, words, agents);
   const agent = role ? agents.find((a) => a.role === role) : active(agents);
   if (agent) {
     const other = named?.startsWith("coder-") && named !== agent.name;
@@ -301,18 +304,20 @@ function stop(opts) {
 // owner left unanswered past the wait.
 const sessionRole = (role) => (opts) => {
   const words = readMessage(opts.file);
-  const waited = opts.from === "wait" ? checkWait(Number(opts.issue)) : undefined;
+  const waited = opts.from === "wait" ? checkWait(Number(opts.issue), opts.again === "yes") : undefined;
   const result = toSessionRole(role, { ...opts, waited }, words);
+  if (waited) updateStatus((status) => status.waiting.forEach((w) => w.issue === waited.issue && (w.consultedAt = new Date().toISOString())));
   unlinkSync(opts.file);
   return result;
 };
 
 // The advisor settles only a question the owner left unanswered past the wait.
-function checkWait(issue) {
+function checkWait(issue, again) {
   const entry = readWaiting().find((w) => w.issue === issue);
   if (!entry) refuse(`Nothing is waiting on #${issue}: the owner answered, or it was never recorded. The advisor settles only a question the owner left unanswered past the wait.`);
   const { due, remainingMinutes } = timed(entry);
   if (!due) wait(`The owner still has ${remainingMinutes} minutes to answer #${issue}. The advisor is not consulted before then.`);
+  if (entry.consultedAt && !again) refuse(`The advisor was already consulted on #${issue} at ${entry.consultedAt}: wait for its answer. If the consult never reached it, run this again with --again yes.`);
   return { issue, minutes: waitMinutes(), sort: SORT[entry.kind] };
 }
 

@@ -549,6 +549,17 @@ test("the coordinator consults the advisor on a question left past the wait, and
   assert.deepEqual(p.status().agents, [coder(), advisorRun]);
 });
 
+test("a question is put to the advisor once: a second consult for it is refused, unless the first never reached it", (t) => {
+  const p = project(t, { status: { waiting: [asked(16)] } });
+  const args = ["--from", "wait", "--issue", "41"];
+  p.ok(advise(p, args, "Should the CSV use semicolons or commas?"));
+  assert.ok(p.status().waiting[0].consultedAt);
+  const again = advise(p, args, "Should the CSV use semicolons or commas?");
+  assert.equal(again.code, 4);
+  assert.match(again.stderr, /already/);
+  assert.equal(p.ok(advise(p, [...args, "--again", "yes"], "Should the CSV use semicolons or commas?")).deliver, "send");
+});
+
 test("the advisor is not consulted while the owner can still answer", (t) => {
   const p = project(t, { status: { waiting: [asked(5)] } });
   const r = advise(p, ["--from", "wait", "--issue", "41"], "Should the CSV use semicolons?");
@@ -569,24 +580,43 @@ test("the owner's reply after an advisor decision reaches the coder as the owner
   const p = project(t, { status: { decisions: [decision] } });
   const json = p.ticket("No, use semicolons.");
   assert.deepEqual([json.to, json.deliver, json.agent], ["coder", "send", "coder-2"]);
-  assert.match(json.text, /reverses the advisor's decision/i);
+  assert.match(json.text, /the advisor's decision/i);
   assert.match(json.text, /Use commas/);
   assert.match(json.text, /the owner's answer/i);
   assert.ok(json.text.includes("> No, use semicolons."), json.text);
   assert.equal(p.status().decisions, undefined, "a reversal is told once");
 });
 
-test("the owner's reply after an advisor decision goes to the coder even while a reviewer runs", (t) => {
+test("a message to the coder after an advisor decision reaches it as the owner's answer even while a reviewer runs", (t) => {
   const p = project(t, { agents: [coder(), reviewerRun], status: { decisions: [decision] } });
-  const json = p.ticket("No, use semicolons.");
+  const json = p.ticket("@coder-2 No, use semicolons.");
   assert.deepEqual([json.to, json.agent], ["coder", "coder-2"]);
+  assert.match(json.text, /the owner's answer/i);
+  assert.equal(p.status().decisions, undefined);
+});
+
+test("an unaddressed message meant for the reviewer or QA running on the ticket still reaches it, and keeps the decision", (t) => {
+  for (const [run, role, agent] of [[reviewerRun, "reviewer", "reviewer-1"], [qaRun, "qa", "qa-1"]]) {
+    const p = project(t, { agents: [coder(), run], status: { decisions: [decision] } });
+    const json = p.ticket("Which round is this?");
+    assert.deepEqual([json.to, json.agent], [role, agent]);
+    assert.doesNotMatch(json.text, /advisor/i);
+    assert.equal(p.status().decisions.length, 1);
+  }
+});
+
+test("a reply after an advisor decision tells the coder to carry on when it agrees, and to redo the work when it differs", (t) => {
+  const p = project(t, { status: { decisions: [decision] } });
+  const { text } = p.ticket("Fine, go with that.");
+  assert.match(text, /agrees/i);
+  assert.match(text, /redo the work/i);
 });
 
 test("a reply after an advisor decision with no coder running is held for the next coder, as the owner's answer", (t) => {
   const p = project(t, { agents: [], status: { decisions: [decision] } });
   const json = p.ticket("No, use semicolons.");
   assert.deepEqual([json.to, json.deliver], ["coder", "hold"]);
-  assert.match(p.status().held[0].words, /reverses the advisor's decision/i);
+  assert.match(p.status().held[0].words, /the advisor's decision/i);
   assert.match(p.status().held[0].words, /No, use semicolons\./);
 });
 
@@ -594,12 +624,12 @@ test("a message to another role after an advisor decision is no reversal and kee
   const p = project(t, { agents: [coder(), qaRun], status: { decisions: [decision] } });
   const json = p.ticket("@qa how is it going?");
   assert.equal(json.to, "qa");
-  assert.doesNotMatch(json.text, /reverses/);
+  assert.doesNotMatch(json.text, /advisor's decision/);
   assert.equal(p.status().decisions.length, 1);
 });
 
 test("a message in another ticket's thread leaves the decision alone", (t) => {
   const p = project(t, { status: { decisions: [{ ...decision, issue: 42 }] } });
-  assert.doesNotMatch(p.ticket("Looks fine.").text, /reverses/);
+  assert.doesNotMatch(p.ticket("Looks fine.").text, /advisor's decision/);
   assert.equal(p.status().decisions.length, 1);
 });

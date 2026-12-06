@@ -27,8 +27,8 @@
 //   node scripts/wait.mjs decide --issue <n> --chose <text> --why <text>
 //     The advisor settled it, after the wait: posts the advisor decision, what was asked, what
 //     it chose and why, as a comment on the issue and in the ticket thread under the advisor's
-//     name, ends the wait and keeps the decision, so the owner's next message about the ticket
-//     reaches the coder as a reversal. If Discord can't be reached, `threadPosted` is false and
+//     name, ends the wait and keeps the decision, so the owner's next message to the coder about
+//     the ticket reaches it as the owner's answer (see route.mjs). If Discord can't be reached, `threadPosted` is false and
 //     `post` is the text for the coordinator to post in the thread.
 //     Refused (exit 5) while the wait isn't over, and (exit 4) when nothing waits on the ticket.
 //

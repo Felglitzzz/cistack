@@ -43,6 +43,9 @@ test("the instructions have the coordinator read its waiting questions, so a com
   const context = start(project(t));
   assert.ok(context.includes(`node "${resolve(here, "../scripts")}/wait.mjs" next`), context);
   assert.match(context, /minutes left/);
+  assert.match(context, /already running/i, "the background waits survive a compaction: reuse them");
+  assert.match(context, /consultedAt/, "a question already put to the advisor is not put again");
+  assert.doesNotMatch(context, /Start \\?`until\\?` again/);
 });
 
 test("the instructions keep the agents that are still running, since the session did not end", (t) => {

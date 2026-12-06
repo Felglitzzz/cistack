@@ -69,7 +69,7 @@ Except for a question you left unanswered past the wait (below), it is never con
 
 ### When you're away
 
-A coder's blocked question, or a dispute about what a ticket means, waits for your answer for 15 minutes, or the time you set with `settings.mjs set --advisor-wait <minutes>`. Any reply of yours about that ticket, in its thread or in the terminal, stops the wait, even a question back, and the advisor is not consulted. Left unanswered, the advisor settles it: the ticket thread and the issue get an advisor decision with what was asked, what it chose and why, and the coder carries on from it. A restart or a compaction of the coordinator keeps the time that is left. Your next message about the ticket reverses the decision and reaches the coder as your answer. Merges, your own overrides, grilling, publishing specs, settings and access stay yours.
+A coder's blocked question, or a dispute about what a ticket means, waits for your answer for 15 minutes, or the time you set with `settings.mjs set --advisor-wait <minutes>`. Any reply of yours about that ticket, in its thread or in the terminal, stops the wait, even a question back, and the advisor is not consulted. Left unanswered, the advisor settles it: the ticket thread and the issue get an advisor decision with what was asked, what it chose and why, and the coder carries on from it. A restart or a compaction of the coordinator keeps the time that is left. Your next message to the coder about the ticket (or one that names `@coder`) reaches it as your answer and takes the decision's place. A message meant for the reviewer or QA at work goes to them. Merges, your own overrides, grilling, publishing specs, settings and access stay yours.
 
 ## The teacher
 

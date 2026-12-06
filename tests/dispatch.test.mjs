@@ -38,7 +38,7 @@ function put(root, path, text) {
 const commandsDoc = (setup) => `# Commands\n\n| Step | Command |\n|---|---|\n| Test | npm test |\n\n## Worktree setup\n\nCopy these gitignored files.\n\n${setup}\n`;
 
 // An onboarded target project cloned from an "origin" repository, and a fake gh.
-function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {} } = {}) {
+function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {}, gitignore = ".cistack/\n.env.local\nlocal/\n" } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-dispatch-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git");
@@ -46,7 +46,7 @@ function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.",
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "clone", "-q", origin, repo);
   put(repo, "README.md", "x\n");
-  put(repo, ".gitignore", ".cistack/\n.env.local\nlocal/\n");
+  put(repo, ".gitignore", gitignore);
   if (docs) {
     put(repo, "docs/agents/issue-tracker.md", "# Issue tracker\n");
     put(repo, "docs/agents/commands.md", commandsDoc(setup));
@@ -521,12 +521,12 @@ test("a reviewer recorded on the ticket doesn't stand in the way of its coder", 
   assert.doesNotMatch(json.brief, /From the owner/);
 });
 
-test("the coder's .cistack folder ignores itself from inside, so a message file there is never staged, whatever the project's .gitignore says", (t) => {
-  const { worktree } = project(t).start(41).json;
+test("the coder's .cistack folder ignores itself from inside, so a message file there is never staged, even when the project's .gitignore doesn't list it", (t) => {
+  const { worktree } = project(t, { gitignore: ".env.local\n" }).start(41).json;
   assert.equal(readFileSync(join(worktree, ".cistack/.gitignore"), "utf8"), "*\n");
   writeFileSync(join(worktree, ".cistack/msg.txt"), "a message\n");
-  // The folder's own .gitignore is the rule that applies, not the project's.
-  assert.match(git(worktree, "check-ignore", "-v", ".cistack/msg.txt"), /^\.cistack\/\.gitignore:1:\*\t\.cistack\/msg\.txt/);
+  git(worktree, "add", "-A");
+  assert.equal(git(worktree, "status", "--porcelain"), "", "nothing is staged or left untracked");
 });
 
 test("the coder's brief keeps it clear of the merge guard: its file, staging, commit and shell rules", (t) => {

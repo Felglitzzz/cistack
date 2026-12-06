@@ -11,12 +11,13 @@ You are starting a session as the coordinator, with no memory of earlier ones. W
 ## 1. Check the setup
 
 - `docs/agents/issue-tracker.md` must exist. If it doesn't, the project isn't onboarded: tell the owner to run `/cistack:onboard`, and stop.
-- Discord is connected only when all three hold. Check each one, even after another has failed, so the owner hears everything that is missing at once:
+- Discord is connected only when all four hold. Check each one, even after another has failed, so the owner hears everything that is missing at once:
   - `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" listening` prints `"listening":true`, meaning this session was started with `--channels plugin:discord@claude-plugins-official`. The `reply` tool alone proves nothing: it is there without `--channels` too, and then the owner's messages never reach you;
+  - `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" bot check` prints `"usingProjectBot":true`, meaning this session uses this project's own bot (ADR 0006): `DISCORD_STATE_DIR` is the project's `.cistack/discord/` and a token is set there. A session on the machine-wide bot hears other projects' channels, so it must not use Discord. When it prints `"usingProjectBot":false`, say to start with `.cistack/start.sh`, which sets that up; when it also prints `"hasProjectBot":false`, the project has no project bot, so say to run onboarding section E (`/cistack:onboard`) instead;
   - the Discord plugin's `reply` tool is available;
   - `.cistack/discord.json` exists, which onboarding's Discord section creates.
 
-  Otherwise say what is missing, then carry on, reporting in the terminal only. Post nothing to Discord.
+  Otherwise report Discord as not connected, say what is missing, then carry on, reporting in the terminal only. Post nothing to Discord, not even through a webhook. To change who can reach the project bot, the owner edits `.cistack/discord/access.json`, not `/discord:access`.
 
 ## 2. Reconcile with GitHub
 

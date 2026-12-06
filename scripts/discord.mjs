@@ -9,6 +9,16 @@
 //     (reads the text from stdin when --text is absent)
 //   node scripts/discord.mjs listening
 //     (was this Claude Code session started so that Discord messages reach it?)
+//   node scripts/discord.mjs bot check
+//     (does this session use this project's bot? DISCORD_STATE_DIR is the project's
+//     .cistack/discord/ and a token is set there; see docs/adr/0006)
+//   node scripts/discord.mjs bot init --channel <channel-id> [--owner <user-id>]
+//     (writes .cistack/discord/access.json for the owner and the channel only, and an empty
+//     .env to fill in; never replaces a .env. The owner is the one user the machine-wide
+//     access list allows, unless --owner says)
+//   node scripts/discord.mjs bot move --channel <channel-id> [--owner <user-id>]
+//     (copies the machine-wide token into the project and narrows the access list to its
+//     channel; leaves the machine-wide files alone)
 //
 // Webhook URLs live in the target project's gitignored .cistack/discord.json, found
 // from the main checkout even when run inside a worktree.
@@ -18,6 +28,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { botStatus, initBot, moveBot } from "./lib/project-bot.mjs";
 import { cistackPath, writeCistack } from "./lib/project.mjs";
 
 const ROLES = ["reviewer", "qa", "coder", "advisor", "teacher"];
@@ -134,8 +145,20 @@ function listening() {
   return false;
 }
 
+function bot(sub, flags) {
+  try {
+    if (sub === "check") return botStatus();
+    if (sub === "init") return initBot(flags);
+    if (sub === "move") return moveBot(flags);
+  } catch (error) {
+    die(1, error.message);
+  }
+  die(1, "usage: discord.mjs bot check | init --channel <id> [--owner <id>] | move --channel <id> [--owner <id>]");
+}
+
 const [command, sub, ...rest] = process.argv.slice(2);
 if (command === "webhooks" && sub === "ensure") await ensureWebhooks(parseFlags(rest));
+else if (command === "bot") console.log(JSON.stringify(bot(sub, parseFlags(rest))));
 else if (command === "listening") console.log(JSON.stringify({ listening: listening() }));
 else if (command === "say") await say(parseFlags([sub, ...rest].filter((a) => a !== undefined)));
-else die(1, "usage: discord.mjs webhooks ensure --channel <id> | say --as <role> [--name <name>] [--thread <id>] [--text <text>] | listening");
+else die(1, "usage: discord.mjs webhooks ensure --channel <id> | say --as <role> [--name <name>] [--thread <id>] [--text <text>] | listening | bot check|init|move");

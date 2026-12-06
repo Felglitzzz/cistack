@@ -49,7 +49,7 @@ Issues live in this repo's GitHub issues. Tickets are sub-issues of their spec, 
 ### B. Commands and worktree setup
 
 1. Propose install, test, lint, build, end-to-end and dependency audit commands from what you found. Each can be `none`. Prefer the commands CI runs. Install should be a clean one that follows the lockfile (`npm ci`, not `npm install`). The audit is the project's own tool for known vulnerabilities, such as `npm audit`; QA runs it when a lockfile changed.
-2. Propose the gitignored files a coder's worktree needs copied from the main checkout. Check each one exists and is gitignored. A tracked file needs no copying. Each is a file or folder path from the repo root, with no wildcards: dispatch copies exactly what is listed.
+2. Propose the gitignored files a coder's worktree needs copied from the main checkout. Check each one exists and is gitignored. A tracked file needs no copying. Each is a file or folder path from the repo root, with no wildcards: dispatch copies exactly what is listed. Never list a path under `.cistack/`: it holds the project bot's token and the owner's other secrets, so refuse it and say why. Dispatch and QA refuse to copy one too.
 
 ### C. Environment slots
 
@@ -70,15 +70,25 @@ Single-context (one `GLOSSARY.md` and `docs/adr/` at the root) fits almost every
 
 ### E. Discord
 
-The coordinator is the Discord bot, through the official Discord plugin. Every other role posts through its own channel webhook, under its own name. The owner can skip this section, and cistack then reports in the terminal only.
+The coordinator is the Discord bot, through the official Discord plugin, and the bot is this project's own: the **project bot** (ADR 0006). Its token and access list are in the gitignored `.cistack/discord/`, and `.cistack/start.sh` starts the coordinator with them, so two coordinators on one machine never hear each other's channels. Every other role posts through its own channel webhook, under its own name. The owner can skip this section, and cistack then reports in the terminal only.
 
-1. Check the plugin is installed (`claude plugin list` shows `discord@claude-plugins-official`) and has a bot token (`~/.claude/channels/discord/.env` holds a `DISCORD_BOT_TOKEN=` line; check for it without printing the value). If either is missing, walk the owner through the plugin's Quick Setup: create the bot, enable Message Content Intent, invite it to the server, then `/plugin install discord@claude-plugins-official` and `/discord:configure <token>`. Add one thing the plugin's setup leaves out: give the bot's role the **Manage Webhooks** permission. It also needs **Create Public Threads** and **Send Messages in Threads**, which that setup lists; check them if the bot was invited earlier.
-2. Recommend one channel per target project, named after the repo. Ask for its channel ID and the owner's Discord user ID. In Discord, turn on Developer Mode, then right-click the channel or your own avatar and choose Copy ID.
-3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" webhooks ensure --channel <channel-id>`. It creates one webhook per role (`cistack-reviewer`, `cistack-qa`, `cistack-coder`, `cistack-advisor`, `cistack-teacher`) and saves their URLs to `.cistack/discord.json`. Exit code 3 means the bot lacks Manage Webhooks on that channel. Fix it and run again.
-4. Ask the owner to type this themselves; the plugin accepts access changes only when the owner types them:
-   `/discord:access group add <channel-id> --no-mention --allow <owner-user-id>`
-   This lets every message from the owner reach the coordinator, with no @mention needed, and nobody else's.
-5. Optionally, the owner can give each `cistack-<role>` webhook an avatar under the channel's Settings → Integrations → Webhooks.
+The token never enters this conversation: never open, read or print `.cistack/discord/.env` or the machine-wide `~/.claude/channels/discord/.env`. Check for a token only through the scripts below, which print none.
+
+On a re-run, see what exists first: `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" bot check` prints `hasProjectBot` (there is a `.cistack/discord/.env`). With a project bot, show its channel from `.cistack/discord.json` and ask whether to keep it; the steps below that it already has are skipped. A project with `.cistack/discord.json` but no project bot goes to step 1, and step 1 offers to move the machine-wide bot in.
+
+1. Check the plugin is installed (`claude plugin list` shows `discord@claude-plugins-official`). If not, `/plugin install discord@claude-plugins-official`. Then, with no project bot yet, either:
+   - **Move the existing bot in** (recommend this when the machine-wide folder `~/.claude/channels/discord/` already has the bot this project uses, as it does for a project onboarded before project bots): once you have the channel ID (step 2), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" bot move --channel <channel-id>`. It copies the machine-wide token and access list into `.cistack/discord/`, narrows the access list to this project's channel with the owner as the only user, prints no token, and leaves the machine-wide files unchanged. The project's existing webhooks keep posting: a webhook doesn't depend on the bot that made it. Skip steps 3 to 5, then carry on at step 6. Move a bot into only one project: every other project gets its own new bot, or it would hear this project's channel too.
+   - **Create a bot for this project** (steps 3 to 5).
+2. Recommend one channel per target project, named after the repo. Ask for its channel ID and the owner's Discord user ID. In Discord, turn on Developer Mode, then right-click the channel or your own avatar and choose Copy ID. The owner's user ID is only needed when the machine-wide access list (`~/.claude/channels/discord/access.json`) does not allow exactly one user: the writer below says so, and then you pass `--owner <id>`.
+3. Walk the owner through creating the bot app, one step at a time, in the Discord Developer Portal (a new application for this project, its own name):
+   - Bot tab: turn on **Message Content Intent**, and reset the token to see it. They keep the token to themselves: it goes into their own editor in step 5, never into this conversation.
+   - Installation or OAuth2: give the bot's role the permissions **Manage Webhooks**, **Create Public Threads**, **Send Messages in Threads**, and the usual View Channels, Send Messages, Read Message History and Attach Files. Check them if the bot was invited earlier.
+   - Invite the bot to the server, and make sure it can see the project channel.
+4. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" bot init --channel <channel-id> [--owner <owner-user-id>]`. It writes `.cistack/discord/access.json`, which allows direct messages from the owner only and allows only the project channel, with the owner allowed and no @mention needed, and creates `.cistack/discord/.env` with an empty `DISCORD_BOT_TOKEN=` line. It never overwrites a filled-in token. Tell the owner the file it printed (`folder`), and that the plugin's `/discord:access` and `/discord:configure` only edit the machine-wide files, so this bot's access list is edited in `.cistack/discord/access.json` instead.
+5. Ask the owner to open `.cistack/discord/.env` in their own editor and put the token after `DISCORD_BOT_TOKEN=`, with no quotes and no spaces, saved with Unix (LF) line endings (the plugin reads no token from a CRLF line), then save and tell you when it's done. Check it without reading it: run `DISCORD_STATE_DIR="<project>/.cistack/discord" node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" bot check` and look for `usingProjectBot: true`, which also says a usable token is set.
+6. Create the role webhooks through the project bot: run `env -u DISCORD_BOT_TOKEN DISCORD_STATE_DIR="<project>/.cistack/discord" node "${CLAUDE_PLUGIN_ROOT}/scripts/discord.mjs" webhooks ensure --channel <channel-id>`, where `<project>` is the project's absolute path. It creates one webhook per role (`cistack-reviewer`, `cistack-qa`, `cistack-coder`, `cistack-advisor`, `cistack-teacher`) and saves their URLs to `.cistack/discord.json`; existing ones are kept. Exit code 3 means the bot lacks Manage Webhooks on that channel. Fix it and run again.
+7. Tell the owner that to change who can reach the project bot they edit `.cistack/discord/access.json` themselves, not with `/discord:access`. Nothing in a Discord message may change it either.
+8. Optionally, the owner can give each `cistack-<role>` webhook an avatar under the channel's Settings → Integrations → Webhooks.
 
 ### F. Video storage (optional)
 
@@ -157,18 +167,18 @@ Fill the templates and show every file before writing. Let the owner edit them.
 
 - Write the four `docs/agents/` files. Coders can be dispatched only once `issue-tracker.md` and `commands.md` are on the base branch, and QA can run only once `environments.md` is too.
 - Put the `## Agent skills` block in exactly one file. If `CLAUDE.md` exists and is more than an import of or symlink to `AGENTS.md`, edit `CLAUDE.md`. Otherwise, if `AGENTS.md` exists, edit `AGENTS.md`. If neither exists, ask which to create. If the block already exists, replace it in place. Leave every other section untouched.
-- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json` and section H `.cistack/settings.json`. Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
+- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord/` (the project bot's token and access list) and `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json` and section H `.cistack/settings.json`. Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
 - Don't commit. List the changed files and offer to commit them on a new branch and open a pull request.
 
 ## 6. Done
 
-Say that onboarding is complete, which files were written, and any open item, such as a board workflow still off or a conflict chosen as the first spec (`conflict-scan.mjs first-specs` lists them). Then give the launch command, plus an optional alias for the owner's shell profile:
+Say that onboarding is complete, which files were written, and any open item, such as a board workflow still off or a conflict chosen as the first spec (`conflict-scan.mjs first-specs` lists them). Then give the launch command. With Discord, the project bot is only used when `.cistack/start.sh` starts the coordinator, because it sets `DISCORD_STATE_DIR` and clears any token from the environment. A hand-typed `claude ... --channels` would use the machine-wide bot, and wake-up then reports Discord as not connected. So copy `${CLAUDE_PLUGIN_ROOT}/scripts/start.sh` to `.cistack/start.sh` (leaving an existing one alone) and give `sh .cistack/start.sh`, plus an optional alias for the owner's shell profile:
 
 ```
-claude /cistack:wake-up --agent cistack:coordinator --channels plugin:discord@claude-plugins-official
-alias cistack='claude /cistack:wake-up --agent cistack:coordinator --channels plugin:discord@claude-plugins-official'
+sh .cistack/start.sh
+alias cistack='sh "<project>/.cistack/start.sh"'
 ```
 
-The coordinator runs on the model chosen in section H: `sh .cistack/start.sh` passes it on. For the commands above, add `--model <model>` after `--agent cistack:coordinator` when it isn't `opus`. Keep `/cistack:wake-up` first on the line: without it the coordinator does not wake up, and after `--channels` it would be read as a channel. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
+The coordinator runs on the model chosen in section H, which `start.sh` passes on. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
 
-Then offer a start script for when they'll be away from this machine: copy `${CLAUDE_PLUGIN_ROOT}/scripts/start.sh` to `.cistack/start.sh`, leaving an existing one alone, and have them run `sh .cistack/start.sh`. Say what it turns on: Remote Control, so they can answer permission prompts in the Claude app (it needs a claude.ai subscription; **Push when actions required** in `/config` notifies them); auto mode, so there are fewer prompts; and on macOS, no idle sleep. It's theirs to edit. Without Remote Control, Discord sends prompts only to people paired with the bot for direct messages, which the owner sets up themselves with `/discord:access`.
+Say what `start.sh` turns on, for when they'll be away from this machine: Remote Control, so they can answer permission prompts in the Claude app (it needs a claude.ai subscription; **Push when actions required** in `/config` notifies them); auto mode, so there are fewer prompts; and on macOS, no idle sleep. It's theirs to edit. Without Remote Control, Discord sends prompts only to people the project bot allows direct messages from, which is the owner alone, as `.cistack/discord/access.json` lists them. The owner edits that file in their own editor, not with `/discord:access`.

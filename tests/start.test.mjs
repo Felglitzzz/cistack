@@ -14,20 +14,25 @@ const COORDINATOR = ["/cistack:wake-up", "--agent", "cistack:coordinator", "--re
 const DISCORD = ["--channels", "plugin:discord@claude-plugins-official"];
 
 // A target project, and stand-ins for claude and caffeinate that print how they were run.
-function project(t, { discord = true } = {}) {
+// `bot` is the text of the project bot's .cistack/discord/.env, or null for no project bot.
+function project(t, { discord = true, bot = discord ? "DISCORD_BOT_TOKEN=abc.def\n" : null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-start-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
   mkdirSync(join(root, ".cistack"));
   mkdirSync(join(root, "src"));
   if (discord) writeFileSync(join(root, ".cistack/discord.json"), "{}");
+  if (bot !== null) {
+    mkdirSync(join(root, ".cistack/discord"));
+    writeFileSync(join(root, ".cistack/discord/.env"), bot);
+  }
   const bin = join(root, "bin");
   mkdirSync(bin);
   const fake = (name, body) => {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  fake("claude", 'pwd; printf "%s\\n" "$@"');
+  fake("claude", 'pwd; echo "state=${DISCORD_STATE_DIR-unset}"; echo "token=${DISCORD_BOT_TOKEN-unset}"; printf "%s\\n" "$@"');
   fake("caffeinate", 'echo "caffeinate $1"; shift; exec "$@"');
   return { root, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } };
 }
@@ -35,8 +40,8 @@ function project(t, { discord = true } = {}) {
 function start({ root, env }, { path = script, cwd = root, args = [] } = {}) {
   const run = spawnSync("sh", [path, ...args], { cwd, env, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
-  const [awake, dir, ...argv] = run.stdout.trimEnd().split("\n");
-  return { awake, dir, argv };
+  const [awake, dir, state, token, ...argv] = run.stdout.trimEnd().split("\n");
+  return { awake, dir, state: state.slice("state=".length), token: token.slice("token=".length), argv };
 }
 
 test("starts the coordinator ready to leave, from the project root", { skip }, (t) => {
@@ -76,4 +81,49 @@ test("a coordinator model the Agent tool doesn't know stops the start", { skip }
   assert.equal(run.status, 1);
   assert.match(run.stderr, /coordinator.*gpt.*opus, sonnet, haiku or fable/);
   assert.equal(run.stdout, "");
+});
+
+test("with a project bot, starts the coordinator on it: its folder as an absolute path, no token from the environment", { skip }, (t) => {
+  const p = project(t);
+  const run = start({ ...p, env: { ...p.env, DISCORD_BOT_TOKEN: "machine-token", DISCORD_STATE_DIR: "/elsewhere" } }, { cwd: join(p.root, "src") });
+  assert.equal(run.state, join(p.root, ".cistack/discord"));
+  assert.equal(run.token, "unset");
+  assert.deepEqual(run.argv, [...COORDINATOR, "--plugin-dir", checkout, ...DISCORD]);
+});
+
+for (const [name, bot] of [
+  ["empty", "DISCORD_BOT_TOKEN=\n"],
+  ["missing", "OTHER=1\n"],
+  ["double-quoted", 'DISCORD_BOT_TOKEN="abc.def"\n'],
+  ["single-quoted", "DISCORD_BOT_TOKEN='abc.def'\n"],
+  ["empty with a carriage return", "DISCORD_BOT_TOKEN=\r\n"],
+  ["followed by a carriage return (CRLF line endings)", "DISCORD_BOT_TOKEN=abc.def\r\n"],
+]) {
+  test(`a ${name} token in the project bot's .env stops the start before claude runs`, { skip }, (t) => {
+    const p = project(t, { bot });
+    const run = spawnSync("sh", [script], { cwd: p.root, env: p.env, encoding: "utf8" });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /Fill in DISCORD_BOT_TOKEN in \.cistack\/discord\/\.env/);
+    assert.doesNotMatch(run.stderr, /abc\.def/);
+    assert.doesNotMatch(run.stderr, /abc\.def/);
+    assert.equal(run.stdout, "");
+  });
+}
+
+test("with Discord set up but no project bot, starts without the Discord channel and says to run onboarding section E", { skip }, (t) => {
+  const p = project(t, { bot: null });
+  copyFileSync(script, join(p.root, ".cistack/start.sh"));
+  const run = spawnSync("sh", [".cistack/start.sh"], { cwd: p.root, env: { ...p.env, DISCORD_BOT_TOKEN: "machine-token" }, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /[Rr]un onboarding section E/);
+  assert.equal(run.stdout.includes("--channels"), false);
+  assert.equal(run.stdout.includes("DISCORD_STATE_DIR"), false);
+});
+
+test("without Discord, sets no Discord state and says nothing about it", { skip }, (t) => {
+  const p = project(t, { discord: false });
+  const run = spawnSync("sh", [script], { cwd: p.root, env: p.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stderr, "");
+  assert.match(run.stdout, /^state=unset$/m);
 });

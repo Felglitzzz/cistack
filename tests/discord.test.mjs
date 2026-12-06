@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,4 +181,196 @@ test("listening is true when the session was started with the Discord channel", 
 test("listening is false when the session was started without the Discord channel", async () => {
   assert.deepEqual(await listeningUnder(["--plugin-dir", "."]), { listening: false });
   assert.deepEqual(await listeningUnder(["--channels", "plugin:telegram@claude-plugins-official"]), { listening: false });
+});
+
+// The project bot's folder, with the .env text the test gives it (none: no .env).
+function projectBot(repo, env) {
+  const dir = join(repo, ".cistack/discord");
+  mkdirSync(dir, { recursive: true });
+  if (env !== undefined) writeFileSync(join(dir, ".env"), env);
+  return dir;
+}
+
+test("bot check says yes when DISCORD_STATE_DIR is this project's folder and a token is set there", async (t) => {
+  const { repo } = project(t);
+  const dir = projectBot(repo, "DISCORD_BOT_TOKEN=abc.def\n");
+  const result = await run(repo, ["bot", "check"], { DISCORD_STATE_DIR: dir });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: true, hasProjectBot: true });
+  assert.doesNotMatch(result.stdout + result.stderr, /abc\.def/);
+});
+
+test("bot check finds the project's folder from a worktree and accepts a trailing slash", async (t) => {
+  const { repo, root } = project(t);
+  const dir = projectBot(repo, "DISCORD_BOT_TOKEN=abc.def\n");
+  const worktree = join(root, "wt");
+  git(repo, "worktree", "add", "-q", "-b", "side", worktree);
+  const result = await run(worktree, ["bot", "check"], { DISCORD_STATE_DIR: `${dir}/` });
+  assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: true, hasProjectBot: true });
+});
+
+test("bot check says no when DISCORD_STATE_DIR is another folder, even with a token there", async (t) => {
+  const { repo, stateDir } = project(t);
+  projectBot(repo, "DISCORD_BOT_TOKEN=abc.def\n");
+  writeFileSync(join(stateDir, ".env"), "DISCORD_BOT_TOKEN=machine\n");
+  const result = await run(repo, ["bot", "check"], { DISCORD_STATE_DIR: stateDir });
+  assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: false, hasProjectBot: true });
+});
+
+test("bot check says no when DISCORD_STATE_DIR is not set, even if DISCORD_BOT_TOKEN is", async (t) => {
+  const { repo } = project(t);
+  projectBot(repo, "DISCORD_BOT_TOKEN=abc.def\n");
+  const result = await run(repo, ["bot", "check"], { DISCORD_STATE_DIR: "", DISCORD_BOT_TOKEN: "machine" });
+  assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: false, hasProjectBot: true });
+});
+
+for (const [name, env] of [
+  ["empty", "DISCORD_BOT_TOKEN=\n"],
+  ["quoted", 'DISCORD_BOT_TOKEN="abc.def"\n'],
+  ["missing", "OTHER=1\n"],
+  ["followed by a carriage return (CRLF line endings)", "DISCORD_BOT_TOKEN=abc.def\r\n"],
+]) {
+  test(`bot check says no when the project bot's token is ${name}`, async (t) => {
+    const { repo } = project(t);
+    const dir = projectBot(repo, env);
+    const result = await run(repo, ["bot", "check"], { DISCORD_STATE_DIR: dir });
+    assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: false, hasProjectBot: true });
+  });
+}
+
+test("bot check says the project has no project bot when there is no .env in its folder", async (t) => {
+  const { repo } = project(t);
+  const dir = projectBot(repo);
+  const result = await run(repo, ["bot", "check"], { DISCORD_STATE_DIR: dir });
+  assert.deepEqual(JSON.parse(result.stdout), { usingProjectBot: false, hasProjectBot: false });
+});
+
+// A machine-wide Discord folder in a made-up home: the plugin's token and access list.
+function machineWide(root, { token = "DISCORD_BOT_TOKEN=machine.secret\n", users = ["42"], groups = { 999: { requireMention: true, allowFrom: [] } } } = {}) {
+  const home = join(root, "home");
+  const dir = join(home, ".claude/channels/discord");
+  mkdirSync(dir, { recursive: true });
+  if (token !== null) writeFileSync(join(dir, ".env"), token);
+  const access = { dmPolicy: "pairing", allowFrom: users, groups, pending: { abc123: { senderId: "7" } }, mentionPatterns: ["@bot"] };
+  writeFileSync(join(dir, "access.json"), JSON.stringify(access, null, 2));
+  return { home, dir, before: { env: token, access: readFileSync(join(dir, "access.json"), "utf8") } };
+}
+
+const projectAccess = (repo) => JSON.parse(readFileSync(join(repo, ".cistack/discord/access.json"), "utf8"));
+const OWNER_ONLY = (owner) => ({
+  dmPolicy: "allowlist",
+  allowFrom: [owner],
+  groups: { [CHANNEL]: { requireMention: false, allowFrom: [owner] } },
+  pending: {},
+});
+
+test("bot init allows only the owner and only the project channel, and makes an empty .env to fill in", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root, { users: ["42"] });
+  const result = await run(repo, ["bot", "init", "--channel", CHANNEL], { HOME: home });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(projectAccess(repo), OWNER_ONLY("42"));
+  assert.equal(readFileSync(join(repo, ".cistack/discord/.env"), "utf8"), "DISCORD_BOT_TOKEN=\n");
+  assert.deepEqual(JSON.parse(result.stdout), { channel: CHANNEL, owner: "42", ownerFrom: "machine-wide access list", envCreated: true, folder: join(repo, ".cistack/discord") });
+});
+
+test("bot init takes the owner's id from --owner when the machine-wide list doesn't allow exactly one user", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root, { users: ["42", "43"] });
+  const refused = await run(repo, ["bot", "init", "--channel", CHANNEL], { HOME: home });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /--owner/);
+  assert.equal(existsSync(join(repo, ".cistack/discord/access.json")), false);
+
+  const given = await run(repo, ["bot", "init", "--channel", CHANNEL, "--owner", "43"], { HOME: home });
+  assert.equal(given.code, 0, given.stderr);
+  assert.deepEqual(projectAccess(repo), OWNER_ONLY("43"));
+});
+
+test("bot init asks for --owner when there is no machine-wide access list", async (t) => {
+  const { repo, root } = project(t);
+  const refused = await run(repo, ["bot", "init", "--channel", CHANNEL], { HOME: join(root, "empty-home") });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /--owner/);
+  const given = await run(repo, ["bot", "init", "--channel", CHANNEL, "--owner", "44"], { HOME: join(root, "empty-home") });
+  assert.equal(given.code, 0, given.stderr);
+  assert.deepEqual(projectAccess(repo), OWNER_ONLY("44"));
+});
+
+test("bot init never overwrites a filled-in token and never prints it", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root);
+  projectBot(repo, "DISCORD_BOT_TOKEN=filled.in\n");
+  const result = await run(repo, ["bot", "init", "--channel", CHANNEL], { HOME: home });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readFileSync(join(repo, ".cistack/discord/.env"), "utf8"), "DISCORD_BOT_TOKEN=filled.in\n");
+  assert.equal(JSON.parse(result.stdout).envCreated, false);
+  assert.doesNotMatch(result.stdout + result.stderr, /filled\.in/);
+});
+
+test("bot init refuses a channel id that isn't a number", async (t) => {
+  const { repo, root } = project(t);
+  const result = await run(repo, ["bot", "init", "--channel", "general", "--owner", "42"], { HOME: join(root, "home") });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /usage/);
+});
+
+test("bot move copies the machine-wide token and narrows the access list to this project's channel, printing no token", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root, { users: ["42"] });
+  const result = await run(repo, ["bot", "move", "--channel", CHANNEL], { HOME: home });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readFileSync(join(repo, ".cistack/discord/.env"), "utf8"), "DISCORD_BOT_TOKEN=machine.secret\n");
+  const access = projectAccess(repo);
+  assert.deepEqual(access.groups, OWNER_ONLY("42").groups);
+  assert.deepEqual(access.allowFrom, ["42"]);
+  assert.equal(access.dmPolicy, "allowlist");
+  assert.deepEqual(access.pending, {});
+  assert.doesNotMatch(result.stdout + result.stderr, /machine\.secret/);
+});
+
+test("bot move leaves the machine-wide files and the project's webhooks as they were", async (t) => {
+  const { repo, root } = project(t);
+  const wide = machineWide(root);
+  const discord = await startFakeDiscord();
+  t.after(discord.close);
+  writeConfig(repo, discord);
+  const hooks = readFileSync(join(repo, ".cistack/discord.json"), "utf8");
+  const result = await run(repo, ["bot", "move", "--channel", CHANNEL], { HOME: wide.home });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readFileSync(join(wide.dir, ".env"), "utf8"), wide.before.env);
+  assert.equal(readFileSync(join(wide.dir, "access.json"), "utf8"), wide.before.access);
+  assert.equal(readFileSync(join(repo, ".cistack/discord.json"), "utf8"), hooks);
+});
+
+test("bot move refuses when the project already has a project bot, and changes nothing", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root);
+  projectBot(repo, "DISCORD_BOT_TOKEN=filled.in\n");
+  const result = await run(repo, ["bot", "move", "--channel", CHANNEL], { HOME: home });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /already has a project bot/);
+  assert.equal(readFileSync(join(repo, ".cistack/discord/.env"), "utf8"), "DISCORD_BOT_TOKEN=filled.in\n");
+  assert.equal(existsSync(join(repo, ".cistack/discord/access.json")), false);
+});
+
+test("bot move refuses when the machine-wide token isn't set, and changes nothing", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root, { token: "DISCORD_BOT_TOKEN=\n" });
+  const result = await run(repo, ["bot", "move", "--channel", CHANNEL], { HOME: home });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /no bot token/);
+  assert.equal(existsSync(join(repo, ".cistack/discord")), false);
+});
+
+test("bot move takes the owner from --owner when the machine-wide list allows several users", async (t) => {
+  const { repo, root } = project(t);
+  const { home } = machineWide(root, { users: ["42", "43"] });
+  const refused = await run(repo, ["bot", "move", "--channel", CHANNEL], { HOME: home });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /--owner/);
+  assert.equal(existsSync(join(repo, ".cistack/discord/.env")), false);
+  const given = await run(repo, ["bot", "move", "--channel", CHANNEL, "--owner", "42"], { HOME: home });
+  assert.equal(given.code, 0, given.stderr);
+  assert.deepEqual(projectAccess(repo).allowFrom, ["42"]);
 });

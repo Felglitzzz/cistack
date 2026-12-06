@@ -12,6 +12,10 @@ _Avoid_: consuming repository, host project, client repo
 The GitHub Project that holds a target project's tickets and shows their status.
 _Avoid_: queue, tracker, kanban
 
+**Project bot**:
+The Discord bot that belongs to one target project. Its token and access list are kept in that project alone, so its coordinator hears only that project's channel.
+_Avoid_: shared bot, machine bot
+
 ## Work
 
 **Spec**:

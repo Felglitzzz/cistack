@@ -34,6 +34,7 @@ export function setupFiles(doc, root) {
   for (const file of files) {
     const inside = relative(root, resolve(root, file));
     if (!inside || inside.startsWith("..") || isAbsolute(inside)) die(`Setup file ${file} is outside the repository. Fix docs/agents/commands.md.`);
+    if (inside === ".cistack" || inside.startsWith(".cistack/")) die(`Setup file ${file} is under .cistack/, which holds the project bot's token and the owner's other secrets. It is never copied into a worktree. Take it out of docs/agents/commands.md.`);
     if (!existsSync(join(root, file))) die(`Setup file ${file} is not in the main checkout. Create it, or fix docs/agents/commands.md.`);
   }
   return files;

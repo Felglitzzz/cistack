@@ -44,6 +44,7 @@ import { die, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { agreedCommands, environment, setupFiles } from "./lib/docs.mjs";
 import { refuseWithheld } from "./lib/env-files.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { readerRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -170,6 +171,7 @@ function brief({ pr, ticket, run, docs, list, files }) {
       ? `- Setup files: ${ticked(files)}. Copy only what a check can't run without, with \`node "${qaScript}" copy --pr ${pr.number} --path <file>\`. Never copy one any other way.`
       : "- Setup files: none are listed. Copy nothing into your worktree from anywhere.",
     `- Post your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the Write tool, then run \`node "${qaScript}" post --pr ${pr.number} --file ${join(worktree, REPORT_FILE)}\`. It removes your worktree, so stop everything you started first.`,
+    ...readerRules,
     "",
     "## Acceptance criteria",
     "",

@@ -659,3 +659,9 @@ test("sweep with no review folder or worktrees yet removes nothing", (t) => {
   const p = project(t);
   assert.deepEqual(p.ok(p.run(["sweep"])).removed, []);
 });
+
+test("the reviewer's brief keeps it clear of the merge guard: read with Read and Grep, and the shell warning", (t) => {
+  const { brief } = project(t).next();
+  assert.match(brief, /Read and Grep tools/);
+  assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
+});

@@ -38,7 +38,7 @@ function put(root, path, text) {
 const commandsDoc = (setup) => `# Commands\n\n| Step | Command |\n|---|---|\n| Test | npm test |\n\n## Worktree setup\n\nCopy these gitignored files.\n\n${setup}\n`;
 
 // An onboarded target project cloned from an "origin" repository, and a fake gh.
-function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {} } = {}) {
+function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {}, gitignore = ".cistack/\n.env.local\nlocal/\n" } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-dispatch-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git");
@@ -46,7 +46,7 @@ function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.",
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "clone", "-q", origin, repo);
   put(repo, "README.md", "x\n");
-  put(repo, ".gitignore", ".cistack/\n.env.local\nlocal/\n");
+  put(repo, ".gitignore", gitignore);
   if (docs) {
     put(repo, "docs/agents/issue-tracker.md", "# Issue tracker\n");
     put(repo, "docs/agents/commands.md", commandsDoc(setup));
@@ -519,4 +519,24 @@ test("a reviewer recorded on the ticket doesn't stand in the way of its coder", 
   const { code, stderr, json } = p.start(41);
   assert.equal(code, 0, stderr);
   assert.doesNotMatch(json.brief, /From the owner/);
+});
+
+test("the coder's .cistack folder ignores itself from inside, so a message file there is never staged, even when the project's .gitignore doesn't list it", (t) => {
+  const { worktree } = project(t, { gitignore: ".env.local\n" }).start(41).json;
+  assert.equal(readFileSync(join(worktree, ".cistack/.gitignore"), "utf8"), "*\n");
+  writeFileSync(join(worktree, ".cistack/msg.txt"), "a message\n");
+  git(worktree, "add", "-A");
+  assert.equal(git(worktree, "status", "--porcelain"), "", "nothing is staged or left untracked");
+});
+
+test("the coder's brief keeps it clear of the merge guard: its file, staging, commit and shell rules", (t) => {
+  const { brief, worktree } = project(t).start(41, "--thread", "999").json;
+  assert.match(brief, /Write and Edit tools/);
+  for (const banned of ["sed -i", "perl -pi", "cat > file"]) assert.ok(brief.includes(`\`${banned}`), `${banned} is named as forbidden: ${brief}`);
+  assert.ok(brief.includes(`git -C "${worktree}" add -A`), "stages with add -A");
+  assert.match(brief, /not by naming files/);
+  assert.match(brief, /mentions the merge script/);
+  assert.match(brief, /with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`/);
+  assert.ok(brief.includes(`in \`${worktree}/.cistack/\``), "the file goes where git ignores it, so `add -A` never stages it");
+  assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });

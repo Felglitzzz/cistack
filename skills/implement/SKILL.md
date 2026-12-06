@@ -8,6 +8,15 @@ user-invocable: false
 
 Everything below happens in the worktree your brief names.
 
+## Keep clear of the merge guard
+
+A guard refuses any shell command whose text names the merge script, whatever the command does. So work in a way that never needs one:
+
+- Write and edit files with the Write and Edit tools, never with `sed -i`, `perl -pi` or `cat > file` heredocs.
+- Stage with `git add -A`, not by naming files.
+- Write a commit message or pull request body that mentions the merge script to a file with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`. Put every such file, and the pull request body in step 5, in `<worktree>/.cistack/`, which git ignores, so `git add -A` never stages it.
+- A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits.
+
 ## 1. Read
 
 Read the ticket and its spec from GitHub, and state the ticket's title. Then read `docs/agents/commands.md`, and the glossary and ADRs that `docs/agents/domain.md` names, and enough of the code to know what exists. Use the glossary's words.
@@ -24,13 +33,13 @@ Run typechecking and single test files often.
 
 ## 4. Commit and run the agreed checks
 
-Commit in the style of the repository's history, staging files by path. Then run the test, lint, build and end-to-end commands from `docs/agents/commands.md`, skipping those that say `none`. A run from before the commit doesn't count, even on the same files: the commit you name in the pull request must be one you ran them on. Open the pull request only when they pass, and run them again after any later commit.
+Commit in the style of the repository's history, staging with `git add -A`. Then run the test, lint, build and end-to-end commands from `docs/agents/commands.md`, skipping those that say `none`. A run from before the commit doesn't count, even on the same files: the commit you name in the pull request must be one you ran them on. Open the pull request only when they pass, and run them again after any later commit.
 
 If a check fails and you can't fix it, stop and report. If one can't run here, say so in the pull request, and never describe it as passed.
 
 ## 5. Open the pull request
 
-Push your branch with `git -C "<worktree>" push -u origin <branch>`, then run `gh pr create --head <branch> --base <base> --title "<what it does>" --body-file -` with this body:
+Push your branch with `git -C "<worktree>" push -u origin <branch>`, then run `gh pr create --head <branch> --base <base> --title "<what it does>" --body-file <file>`, with the body written to `<file>` first with the Write tool, in `<worktree>/.cistack/` so it is never staged:
 
 ```markdown
 ## Summary

@@ -21,7 +21,7 @@
 // 5 not now: the coder limit is reached or another ticket holds a shared resource.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
@@ -29,6 +29,7 @@ import { die, refuse, wait } from "./lib/cli.mjs";
 import { environment, setupFiles } from "./lib/docs.mjs";
 import { refuseWithheld } from "./lib/env-files.mjs";
 import { ghJson } from "./lib/gh.mjs";
+import { coderRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
 import { handOver } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -157,6 +158,16 @@ function ticketWorktree(root, { number, title }, base, mustExist) {
   return { worktree, branch, resumed: false };
 }
 
+// The coder writes the commit messages and pull request bodies that mention the merge script
+// in the worktree's `.cistack/` (scripts/lib/guard-notes.mjs). A worktree has only the tracked
+// files, and the project's .gitignore may not list the folder, so it ignores itself from inside.
+function ignoreCistackFolder(worktree) {
+  const folder = join(worktree, ".cistack");
+  mkdirSync(folder, { recursive: true });
+  const ignore = join(folder, ".gitignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+}
+
 function brief({ name, issue, worktree, branch, base, resumed, files, withheld, thread, pr }) {
   const unset = withheld.length ? `unset ${withheld.join(" ")} && ` : "";
   const task = pr
@@ -174,6 +185,7 @@ function brief({ name, issue, worktree, branch, base, resumed, files, withheld, 
     `- Shell: your \`cd\` is forgotten between commands. Run git as \`git -C "${worktree}" <command>\`, and the project's commands as \`cd "${worktree}" && ${unset}<command>\`.${withheld.length ? " The `unset` keeps live integration credentials out; never leave it off." : ""} Never put \`cd\` and git in one command: the owner is asked to approve each one.`,
     branchLine,
     `- Setup files copied in: ${files.length ? files.map((f) => `\`${f}\``).join(", ") : "none"}.`,
+    ...coderRules(worktree),
   ];
   if (resumed) lines.push("- An earlier dispatch worked on this branch. Read its commits and uncommitted changes before you add to them.");
   if (thread) {
@@ -216,6 +228,7 @@ function start(opts) {
 
   const { worktree, branch, resumed } = ticketWorktree(root, issue, base, Boolean(opts.pr));
   for (const file of files) cpSync(join(root, file), join(worktree, file), { recursive: true, force: false });
+  ignoreCistackFolder(worktree);
   move(issue.url);
 
   const state = readStatus();

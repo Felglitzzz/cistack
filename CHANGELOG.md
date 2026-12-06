@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.0
+
+- Agents' briefs keep them clear of the merge guard. The guard reads the text of a shell command, so it refuses any command that names the merge script or quotes a `gh pr merge`, even one that only edits, reads or commits. The guard is unchanged; the agents now work in a way that never trips it. The coder's brief and the `cistack:implement` skill say: write and edit files with the Write and Edit tools (never `sed -i`, `perl -pi` or `cat > file` heredocs), stage with `git add -A`, write a commit message or pull request body that mentions the merge script to a file with the Write tool and pass it with `git commit -F <file>` or `--body-file <file>` (the file goes in the worktree's `.cistack/`, which dispatch makes ignore itself with a `.gitignore` holding `*`, so `git add -A` never stages it, whatever the project's own `.gitignore` says), and a shell command that names the merge script or quotes a `gh pr merge` is refused. The reviewer's and QA's briefs say to read and search with the Read and Grep tools, and give the same shell warning. The skill's pull request step now writes the body to a file instead of piping it (#77).
+
 ## 0.20.0
 
 - Live confirmation after a merge. When a pull request merges under an unverified acceptance that carries a live-confirmation note, its ticket gets a comment saying what to confirm and how, and the `live-confirmation-pending` label, which stays on the closed ticket. A merge under an acceptance without a note, or under a QA pass, adds no comment and no label. A pull request the owner merged by hand is marked the same way when `cleanup` tidies it, and a later tidy adds nothing, not even after the confirmation was recorded (#57).

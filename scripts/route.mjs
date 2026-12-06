@@ -55,7 +55,7 @@ import { ghJson } from "./lib/gh.mjs";
 import { handOver, hold, quote, takeBack } from "./lib/inbox.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
-import { SORT, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { SORT, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 // Roles that run for the session, started by the first message for them.
 const SESSION_ROLES = ["advisor", "teacher"];
@@ -196,15 +196,6 @@ const reversal = (decision, words) =>
 const reversalHeld = (decision, words) =>
   `This is the owner's answer after the advisor's decision on your question (${decision.chose}). It takes the place of the decision: where it differs from it, redo the work from it; where it agrees, carry on.\n${words}`;
 
-// Ends an advisor decision on the ticket: the owner has written about it since.
-function dropDecision(issue) {
-  updateStatus((status) => {
-    const left = (status.decisions ?? []).filter((d) => d.issue !== issue);
-    if (left.length) status.decisions = left;
-    else delete status.decisions;
-  });
-}
-
 // The owner's message to the coder after an advisor decision on the ticket: the owner's answer.
 function reverse(decision, { issue, message }, words, agents) {
   const coderAgent = agents.find((a) => a.role === "coder");
@@ -225,8 +216,6 @@ function route({ chat, message }, words) {
   // Any reply of the owner's about a ticket, to anyone, ends its wait: nothing is settled for them.
   const stopped = issue ? stopWaiting(issue) : [];
   const stoppedWaits = stopped.length ? { waitStopped: stopped } : {};
-  // A message that stopped a wait answers that question: it is not a reversal of an earlier decision on the ticket.
-  if (stopped.length) dropDecision(issue);
   if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀", ...stoppedWaits };
   return { ...routeInThread({ issue, message }, named, words), ...stoppedWaits };
 }

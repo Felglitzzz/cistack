@@ -38,7 +38,18 @@ export function timed(entry, now = Date.now()) {
 
 export const waitMinutes = () => readSettings().advisorWait;
 
-// Removes and returns the entries about a ticket. The owner wrote about it, so nothing is settled for them.
+// Ends an advisor decision on the ticket: the owner has written about it since.
+export function dropDecision(issue) {
+  updateStatus((status) => {
+    const left = (status.decisions ?? []).filter((d) => d.issue !== issue);
+    if (left.length) status.decisions = left;
+    else delete status.decisions;
+  });
+}
+
+// Removes and returns the entries about a ticket. The owner wrote about it, so nothing is settled
+// for them. Their message answers that question, so an earlier advisor decision on the ticket
+// ends too: it is no longer theirs to reverse.
 export function stopWaiting(issue) {
   const stopped = [];
   updateStatus((status) => {
@@ -46,5 +57,6 @@ export function stopWaiting(issue) {
     stopped.push(...(status.waiting ?? []).filter(mine));
     if (stopped.length) status.waiting = status.waiting.filter((w) => !mine(w));
   });
+  if (stopped.length) dropDecision(issue);
   return stopped;
 }

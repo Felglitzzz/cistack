@@ -131,6 +131,28 @@ test("answered, for the owner's reply in the terminal, stops the wait", (t) => {
   assert.deepEqual(p.ok(p.run("next")).waiting, []);
 });
 
+test("answered, for a new question on a ticket with an advisor decision, ends the decision too: it is an answer, not a reversal", (t) => {
+  const p = waiting(t);
+  p.patchStatus((s) => {
+    s.decisions = [
+      { issue: 41, kind: "blocked", thread: "999", chose: "Use commas", why: "Common.", decidedAt: new Date().toISOString() },
+      { issue: 42, kind: "blocked", thread: "998", chose: "Use tabs", why: "Simple.", decidedAt: new Date().toISOString() },
+    ];
+  });
+  p.askedAgo(3);
+  p.ok(p.run("answered", "--issue", "41"));
+  assert.deepEqual(p.status().decisions.map((d) => d.issue), [42], "only this ticket's decision ends");
+});
+
+test("answered about a ticket nobody waits on keeps its advisor decision", (t) => {
+  const p = waiting(t);
+  p.patchStatus((s) => {
+    s.decisions = [{ issue: 41, kind: "blocked", thread: "999", chose: "Use commas", why: "Common.", decidedAt: new Date().toISOString() }];
+  });
+  p.ok(p.run("answered", "--issue", "41"));
+  assert.equal(p.status().decisions.length, 1);
+});
+
 test("answered about a ticket nobody waits on changes nothing", (t) => {
   const p = waiting(t);
   p.askedAgo(3);

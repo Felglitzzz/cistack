@@ -44,16 +44,29 @@ function runsMergeScript(argv) {
   if (MERGE_SCRIPT.test(argv[0])) return true;
   if (!NODES.has(argv[0])) return false;
   const test = argv.includes("--test");
+  // After a flag node may not know, the next word is its value or the script: look past it.
+  let afterFlag = false;
   for (let i = 1; i < argv.length; i++) {
     const word = argv[i];
-    if (/^(-e|-p|-pe|--eval|--print)(=|$)/.test(word)) return false;
+    if (/^(-e|-p|-pe|-c|--eval|--print|--check)(=|$)/.test(word)) return false;
     if (word === "--") return MERGE_SCRIPT.test(argv[i + 1] ?? "");
     if (word.startsWith("-")) {
-      if (NODE_VALUE_FLAGS.has(word)) i++;
+      // What a preload flag is given is run, so the script there is run.
+      if (word.includes("=")) {
+        if (MERGE_SCRIPT.test(word.slice(word.indexOf("=") + 1))) return true;
+        afterFlag = false;
+      } else if (NODE_VALUE_FLAGS.has(word)) {
+        if (MERGE_SCRIPT.test(argv[++i] ?? "")) return true;
+        afterFlag = false;
+      } else {
+        afterFlag = true;
+      }
     } else if (MERGE_SCRIPT.test(word)) {
       return true;
-    } else if (!test) {
+    } else if (!test && !afterFlag) {
       return false;
+    } else {
+      afterFlag = false;
     }
   }
   return false;

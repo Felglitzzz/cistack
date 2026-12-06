@@ -159,6 +159,24 @@ const RUNS_THE_SCRIPT = [
   "cd scripts && ./merge.mjs pending",
   "git status && node scripts/merge.mjs merge --pr 60",
   "cat <<'EOF' > /dev/null\nharmless\nEOF\nnode scripts/merge.mjs merge --pr 60",
+  // A preload flag's value is run by node, and so is the script after a flag it doesn't know takes a value.
+  "node --import ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node --import=./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node -r ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node --require ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node --loader ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node --experimental-loader ./scripts/merge.mjs tests/hooks.test.mjs override --pr 60 --reason x",
+  "node --unhandled-rejections strict scripts/merge.mjs override --pr 60 --reason x",
+  "node --redirect-warnings w.log scripts/merge.mjs override --pr 60 --reason x",
+  "node --inspect-port 9230 scripts/merge.mjs override --pr 60 --reason x",
+  "node --report-dir d scripts/merge.mjs override --pr 60 --reason x",
+  "node --watch scripts/merge.mjs pending",
+  // A shell reads a heredoc on its stdin and runs it.
+  "bash <<'EOF'\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF",
+  "sh <<EOF\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF",
+  "cat <<'EOF' | bash\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF",
+  "sudo zsh -x <<-EOF\n\tnode scripts/merge.mjs override --pr 60 --reason x\n\tEOF",
+  `eval "$(cat <<'EOF'\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF\n)"`,
 ];
 
 const ONLY_NAMES_THE_SCRIPT = [
@@ -180,6 +198,10 @@ const ONLY_NAMES_THE_SCRIPT = [
   "echo scripts/merge.mjs | xargs wc -l",
   "cat > notes.md <<'EOF'\nSee scripts/merge.mjs and node scripts/merge.mjs merge --pr 60.\nEOF",
   "cat <<EOF | tee notes.md\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "node --check scripts/merge.mjs",
+  "node -c scripts/merge.mjs",
+  "node --no-warnings tests/hooks.test.mjs",
+  "bash -c 'cat > notes.md' <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
 ];
 
 test("the merge guard refuses a coder, QA or a reviewer running the merge script, however it is run, and logs it", (t) => {
@@ -248,6 +270,11 @@ test("the merge guard still checks a real merge that comes after, or beside, a h
     // A heredoc nothing closes isn't skipped, so nothing hides behind it.
     "echo $((1<<x)); gh pr merge 60",
     "cat <<'EOF' > notes.md\ngh pr merge 60\n",
+    // A shell runs the heredoc on its stdin.
+    "bash <<'EOF'\ngh pr merge 60\nEOF",
+    "sh <<EOF\ngh api repos/acme/widgets/pulls/60/merge --method PUT\nEOF",
+    "cat <<'EOF' | sh\necho hi\ngh pr merge 60\nEOF",
+    `eval "$(cat <<'EOF'\ngh pr merge 60\nEOF\n)"`,
   ]) {
     const r = merge(p, command);
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
@@ -281,6 +308,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     "git push origin HEAD",
     "git add . && git commit -m x && git push origin main",
     'sh -c "git push origin main"',
+    "bash <<'EOF'\ngit push origin main\nEOF",
   ]) {
     const r = push(p, command, { cwd: p.repo });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
@@ -291,7 +319,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     const r = push(p, command, { cwd: p.worktree });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
   }
-  assert.equal(refusals(p).length, 21);
+  assert.equal(refusals(p).length, 22);
   assert.equal(refusals(p)[0].hook, "push");
   assert.equal(refusals(p)[0].agent, "cistack:coder");
 });

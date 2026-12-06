@@ -23,12 +23,15 @@ function heredocAt(command, i) {
   return { delimiter: m[1] ?? m[2] ?? m[3], strip, end: j + m[0].length };
 }
 
-// Where the line after the heredocs' bodies starts, given where the first body starts. A
-// heredoc nothing closes isn't skipped (null): bash would read it to the end, but a guard
-// must not let a command hide behind a `<<` that is really something else.
-function afterBodies(command, from, heredocs) {
+// The bodies of the heredocs a line opened, and where the line after them starts, given
+// where the first body starts. A heredoc nothing closes isn't skipped (null): bash would
+// read it to the end, but a guard must not let a command hide behind a `<<` that is really
+// something else.
+function readBodies(command, from, heredocs) {
   let pos = from;
+  const bodies = [];
   for (const { delimiter, strip } of heredocs) {
+    const lines = [];
     let closed = false;
     while (!closed && pos < command.length) {
       const newline = command.indexOf("\n", pos);
@@ -36,22 +39,27 @@ function afterBodies(command, from, heredocs) {
       const line = strip ? command.slice(pos, end).replace(/^\t+/, "") : command.slice(pos, end);
       pos = newline === -1 ? end : end + 1;
       closed = line === delimiter;
+      if (!closed) lines.push(line);
     }
     if (!closed) return null;
+    bodies.push(lines.join("\n"));
   }
-  return pos;
+  return { bodies, next: pos };
 }
 
-// Splits into words and separators. Quotes group, a backslash escapes, and the
-// operators ; | & ( ) { } and a newline, outside quotes, end a command. A heredoc's body
-// is text, not commands: it is left out, and the rest of the line it opens on is read.
-function segments(command) {
-  const out = [[]];
+// Splits into commands, each as {words, bodies}. Quotes group, a backslash escapes, and
+// the operators ; | & ( ) { } and a newline, outside quotes, end a command. A heredoc's
+// body is text, not commands: it is left out of the commands and kept in `bodies`, on
+// every command of the line it opens on (`cat <<EOF | bash` feeds it to a shell), and
+// the rest of that line is read. With `bodiesAreCommands` it is read as commands instead.
+function segments(command, bodiesAreCommands) {
+  const out = [{ words: [], bodies: [] }];
+  let lineStart = 0;
   let word = null;
   let quote = null;
   let heredocs = [];
   const endWord = () => {
-    if (word !== null) out.at(-1).push(word);
+    if (word !== null) out.at(-1).words.push(word);
     word = null;
   };
   for (let i = 0; i < command.length; i++) {
@@ -65,7 +73,7 @@ function segments(command) {
       word ??= "";
     } else if (ch === "\\" && i + 1 < command.length) {
       word = (word ?? "") + command[++i];
-    } else if (ch === "<" && heredocAt(command, i)) {
+    } else if (ch === "<" && !bodiesAreCommands && heredocAt(command, i)) {
       const heredoc = heredocAt(command, i);
       endWord();
       heredocs.push(heredoc);
@@ -74,18 +82,22 @@ function segments(command) {
       endWord();
     } else if (";|&(){}\n`".includes(ch)) {
       endWord();
-      if (out.at(-1).length) out.push([]);
       if (ch === "\n" && heredocs.length) {
-        const next = afterBodies(command, i + 1, heredocs);
-        if (next !== null) i = next - 1;
+        const read = readBodies(command, i + 1, heredocs);
+        if (read) {
+          for (const line of out.slice(lineStart)) line.bodies.push(...read.bodies);
+          i = read.next - 1;
+        }
         heredocs = [];
       }
+      if (out.at(-1).words.length) out.push({ words: [], bodies: [] });
+      if (ch === "\n") lineStart = out.length - 1;
     } else {
       word = (word ?? "") + ch;
     }
   }
   endWord();
-  return out.filter((words) => words.length);
+  return out.filter((line) => line.words.length);
 }
 
 // Drops what runs a program without being it: VAR=value, sudo, env, time and the like,
@@ -106,11 +118,12 @@ function program(words) {
 }
 
 // The simple commands in a command line, each as {argv, cwd}. `cwd` follows `cd` and
-// `pushd` earlier in the line. A shell's -c script, `eval` and what `xargs` runs are read too.
-export function simpleCommands(command, cwd) {
+// `pushd` earlier in the line. A shell's -c script, a heredoc fed to a shell that has no
+// -c script (it runs it), `eval` and what `xargs` runs are read too.
+export function simpleCommands(command, cwd, bodiesAreCommands = false) {
   const found = [];
   let here = cwd;
-  const visit = (words) => {
+  const visit = (words, bodies) => {
     const argv = program(words);
     if (!argv.length) return;
     const name = argv[0].split("/").pop();
@@ -121,15 +134,20 @@ export function simpleCommands(command, cwd) {
     found.push({ argv: [name, ...argv.slice(1)], cwd: here });
     if (SHELLS.has(name)) {
       const flag = argv.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
-      if (flag !== -1 && argv[flag + 1]) found.push(...simpleCommands(argv[flag + 1], here));
+      if (flag !== -1) {
+        if (argv[flag + 1]) found.push(...simpleCommands(argv[flag + 1], here));
+      } else {
+        for (const body of bodies) found.push(...simpleCommands(body, here));
+      }
     } else if (name === "eval") {
-      found.push(...simpleCommands(argv.slice(1).join(" "), here));
+      // What eval is given may be a command substitution that prints a heredoc: run as a script.
+      found.push(...simpleCommands(argv.slice(1).join(" "), here, true));
     } else if (name === "xargs") {
       let i = 1;
       while (argv[i]?.startsWith("-")) i += XARGS_VALUE_FLAGS.has(argv[i]) ? 2 : 1;
-      visit(argv.slice(i));
+      visit(argv.slice(i), bodies);
     }
   };
-  for (const words of segments(command)) visit(words);
+  for (const { words, bodies } of segments(command, bodiesAreCommands)) visit(words, bodies);
   return found;
 }

@@ -628,6 +628,16 @@ test("a message to another role after an advisor decision is no reversal and kee
   assert.equal(p.status().decisions.length, 1);
 });
 
+test("the owner's answer to a new question is an answer, not a reversal of an earlier advisor decision on the ticket", (t) => {
+  const p = project(t, { status: { decisions: [decision], waiting: [asked(3, { question: "And the header row?" })] } });
+  const json = p.ticket("Yes, include the header row.");
+  assert.deepEqual([json.to, json.deliver, json.agent], ["coder", "send", "coder-2"]);
+  assert.deepEqual(json.waitStopped.map((w) => w.issue), [41]);
+  assert.doesNotMatch(json.text, /advisor's decision|Use commas/);
+  assert.ok(json.text.includes("> Yes, include the header row."), json.text);
+  assert.equal(p.status().decisions, undefined, "the owner is engaged again: the old decision is not left to be reversed later");
+});
+
 test("a message in another ticket's thread leaves the decision alone", (t) => {
   const p = project(t, { status: { decisions: [{ ...decision, issue: 42 }] } });
   assert.doesNotMatch(p.ticket("Looks fine.").text, /advisor's decision/);

@@ -393,6 +393,7 @@ test("the coder's skill keeps it clear of the merge guard", () => {
   for (const banned of ["sed -i", "perl -pi", "cat > file"]) assert.ok(skill.includes(`\`${banned}`), banned);
   assert.match(skill, /`git add -A`/);
   assert.doesNotMatch(skill, /staging files by path/);
+  assert.match(skill, /in `<worktree>\/\.cistack\/`, which git ignores/, "a commit message or body file is never staged by add -A");
   assert.match(skill, /with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`/);
   assert.match(skill, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });

@@ -10,7 +10,7 @@ export const SHELL_WARNING =
 export const coderRules = (worktree) => [
   "- Files: write and edit them with the Write and Edit tools, never with `sed -i`, `perl -pi` or `cat > file` heredocs.",
   `- Staging: \`git -C "${worktree}" add -A\`, not by naming files.`,
-  "- A commit message or pull request body that mentions the merge script: write it to a file with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`.",
+  `- A commit message or pull request body that mentions the merge script: write it to a file with the Write tool, then pass it with \`git commit -F <file>\` or \`--body-file <file>\`. Put the file in \`${worktree}/.cistack/\`, which git ignores, so \`git add -A\` never stages it.`,
   `- ${SHELL_WARNING}`,
 ];
 

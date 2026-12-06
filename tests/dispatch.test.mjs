@@ -529,5 +529,6 @@ test("the coder's brief keeps it clear of the merge guard: its file, staging, co
   assert.match(brief, /not by naming files/);
   assert.match(brief, /mentions the merge script/);
   assert.match(brief, /with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`/);
+  assert.ok(brief.includes(`in \`${worktree}/.cistack/\``), "the file goes where git ignores it, so `add -A` never stages it");
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });

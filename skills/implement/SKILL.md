@@ -14,7 +14,7 @@ A guard refuses any shell command whose text names the merge script, whatever th
 
 - Write and edit files with the Write and Edit tools, never with `sed -i`, `perl -pi` or `cat > file` heredocs.
 - Stage with `git add -A`, not by naming files.
-- Write a commit message or pull request body that mentions the merge script to a file with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`.
+- Write a commit message or pull request body that mentions the merge script to a file with the Write tool, then pass it with `git commit -F <file>` or `--body-file <file>`. Put every such file, and the pull request body in step 5, in `<worktree>/.cistack/`, which git ignores, so `git add -A` never stages it.
 - A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits.
 
 ## 1. Read
@@ -39,7 +39,7 @@ If a check fails and you can't fix it, stop and report. If one can't run here, s
 
 ## 5. Open the pull request
 
-Push your branch with `git -C "<worktree>" push -u origin <branch>`, then run `gh pr create --head <branch> --base <base> --title "<what it does>" --body-file <file>`, with the body written to `<file>` first with the Write tool:
+Push your branch with `git -C "<worktree>" push -u origin <branch>`, then run `gh pr create --head <branch> --base <base> --title "<what it does>" --body-file <file>`, with the body written to `<file>` first with the Write tool, in `<worktree>/.cistack/` so it is never staged:
 
 ```markdown
 ## Summary

@@ -33,6 +33,8 @@ Delete the reviewers' leftovers for pull requests that are no longer open with `
 
 Keep `grilling` entries: they have no issue yet, and each is a request still waiting on the owner. Check `.cistack/plans/*/plan.json` too. A plan where some entries have a `number` but not every entry has `onBoard` was interrupted while publishing: offer to finish it with the `cistack:to-tickets` skill's publish step.
 
+Read the pending live confirmations too: `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" pending` lists the tickets, open or closed, that carry the `live-confirmation-pending` label, each with its pull request, the accepted items and the note on how to confirm them live. They come from GitHub, so a restart loses none. Only read them: record one only as the `cistack:merge-loop` skill's "Live confirmation" section says.
+
 ## 3. Find leftover worktrees
 
 `git worktree list --porcelain`. For every worktree other than the main checkout, note its branch, whether its pull request is merged (`gh pr list --state merged --head <branch> --json number`; a squash merge doesn't show in `git branch --merged`), and whether it has uncommitted changes (`git -C <path> status --porcelain`). A finished worktree is always removed, without asking: for each one whose pull request is merged, including one the owner merged by hand, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" cleanup --pr <n> --owner <owner> --project <number>`, which removes the worktree and branch and shows the ticket as Done. It keeps any with uncommitted work or commits the pull request lacks, and says so. Never delete a worktree with unmerged or uncommitted work without the owner's explicit OK, and list those. The exceptions are a QA worktree (`.../cistack-qa-*/pr-<n>`), which `qa.mjs done --pr <n>` removes, and a review worktree (`.worktrees/review-pr<n>-r<round>`, detached, on no branch), which holds no work: `review.mjs sweep` removes those of merged and closed pull requests, and leaves an open pull request's alone.
@@ -48,6 +50,7 @@ Post one short message to the project channel with the `reply` tool, or print it
 - open specs, and their tickets by status: todo, in progress, in review, in QA, blocked;
 - each open pull request's review: its round and score, or that it passed, and then where its QA stands;
 - what is waiting on the owner, including unfinished grilling, a first spec from the conflict scan you are starting on, the ones still to come, interrupted publishing, escalated reviews and unverified QA runs;
+- every pending live confirmation: the ticket, what to confirm and the note on how, so none is forgotten;
 - the owner's messages still held for a role, and any that were never delivered;
 - a running build: its scope, when it started, and what you dispatched for it;
 - a full lesson list: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" status`, and when it prints `suggestRetro`, offer a retro;

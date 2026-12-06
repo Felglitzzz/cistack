@@ -560,6 +560,140 @@ test("an acceptance refuses a missing reason, a bare @name and the wrong argumen
   assert.deepEqual(p.overrides(), {});
 });
 
+const LIVE = "Open a session and run /cistack:qa-loop on a pull request.";
+
+test("merging under an acceptance with a live-confirmation note comments on the ticket and labels it, and the label stays on the closed ticket", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  p.ok(accept(p, "C2", "--live", LIVE));
+  p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  const [comment, ...rest] = p.ticketComments();
+  assert.deepEqual(rest, []);
+  assert.match(comment, /live confirmation pending/);
+  assert.match(comment, /#60/);
+  assert.ok(comment.includes(p.head.slice(0, 7)));
+  assert.match(comment, /C2/);
+  assert.ok(comment.includes(LIVE));
+  assert.deepEqual(p.ticketLabels(), ["live-confirmation-pending"]);
+  assert.equal(p.state().issues.find((i) => i.number === 41).state, "CLOSED");
+});
+
+test("merging without a live-confirmation note, or without an acceptance, adds no label and no comment on the ticket", (t) => {
+  const bare = project(t, { qaPassed: false });
+  bare.qaUnverified(["C2"]);
+  bare.ok(accept(bare));
+  const json = bare.ok(bare.merge("merge", "--pr", "60", ...bare.boardFlags));
+  assert.equal(json.liveConfirmation, null);
+  assert.deepEqual(bare.ticketComments(), []);
+  assert.deepEqual(bare.ticketLabels(), []);
+  assert.ok(!bare.ghCalls().some((c) => /^issue (comment|edit)|^label create live/.test(c)));
+
+  const passed = project(t);
+  passed.ok(passed.merge("merge", "--pr", "60", ...passed.boardFlags));
+  assert.deepEqual(passed.ticketComments(), []);
+  assert.deepEqual(passed.ticketLabels(), []);
+});
+
+test("tidying a pull request that was merged by hand marks its ticket once, and a second tidy adds nothing", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  p.ok(accept(p, "C2", "--live", LIVE));
+  p.patchState((s) => {
+    s.prs[0].state = "MERGED";
+    s.issues.find((i) => i.number === 41).state = "CLOSED";
+  });
+  p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.equal(p.ticketComments().length, 1);
+  assert.deepEqual(p.ticketLabels(), ["live-confirmation-pending"]);
+});
+
+// Ticket #41 merged under an acceptance of C2 with the live note.
+const mergedPending = (t) => {
+  const p = project(t, { qaPassed: false });
+  p.qaUnverified(["C2"]);
+  p.ok(accept(p, "C2", "--live", LIVE));
+  p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  return p;
+};
+
+test("pending lists the tickets labelled live-confirmation-pending, closed or not, each with its note", (t) => {
+  const none = project(t);
+  assert.deepEqual(none.ok(none.merge("pending")), { pending: [] });
+
+  const p = mergedPending(t);
+  // A ticket with no label, and one labelled by hand with no record, are told apart.
+  p.patchState((s) => {
+    s.issues.push({ number: 52, title: "Other", state: "OPEN", parent: 39, blockedBy: [], closedBy: [] });
+    s.issues.push({ number: 53, title: "By hand", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], labels: ["live-confirmation-pending"] });
+  });
+  const { pending } = p.ok(p.merge("pending"));
+  assert.deepEqual(pending, [
+    { issue: 41, title: "Export button", url: "https://github.com/acme/widgets/issues/41", pr: 60, items: ["C2"], note: LIVE },
+    { issue: 53, title: "By hand", url: "https://github.com/acme/widgets/issues/53", pr: null, items: [], note: null },
+  ]);
+});
+
+test("a note a comment from someone else carries doesn't count as the ticket's record", (t) => {
+  const p = mergedPending(t);
+  p.patchState((s) => s.issues.find((i) => i.number === 41).comments.forEach((c) => (c.viewerDidAuthor = false)));
+  assert.equal(p.ok(p.merge("pending")).pending[0].note, null);
+});
+
+test("confirming posts its evidence on the ticket and removes the label, so the ticket leaves the list", (t) => {
+  const p = mergedPending(t);
+  const json = p.ok(p.merge("confirm", "--issue", "41", "--evidence", "Ran /cistack:qa-loop in the live session; it posted the report."));
+  assert.equal(json.issue, 41);
+  assert.match(p.ticketComments().at(-1), /live confirmation recorded/);
+  assert.match(p.ticketComments().at(-1), /Ran \/cistack:qa-loop in the live session; it posted the report\./);
+  assert.deepEqual(p.ticketLabels(), []);
+  assert.deepEqual(p.ok(p.merge("pending")), { pending: [] });
+  assert.equal(p.state().issues.find((i) => i.number === 41).state, "CLOSED");
+});
+
+test("tidying a merged pull request after its confirmation was recorded doesn't put the ticket back on the list", (t) => {
+  const p = mergedPending(t);
+  p.ok(p.merge("confirm", "--issue", "41", "--evidence", "It works live."));
+  const comments = p.ticketComments().length;
+  p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.deepEqual(p.ticketLabels(), []);
+  assert.equal(p.ticketComments().length, comments);
+  assert.deepEqual(p.ok(p.merge("pending")), { pending: [] });
+});
+
+test("confirming refuses a ticket that isn't pending, no evidence and a bare @name, and changes nothing", (t) => {
+  const p = project(t);
+  const notPending = p.merge("confirm", "--issue", "41", "--evidence", "It works.");
+  assert.equal(notPending.code, 4);
+  assert.match(notPending.stderr, /isn't waiting for a live confirmation/);
+  assert.deepEqual(p.ticketComments(), []);
+
+  const q = mergedPending(t);
+  assert.equal(q.merge("confirm", "--issue", "41").code, 1);
+  assert.equal(q.merge("confirm", "--evidence", "It works.").code, 1);
+  const at = q.merge("confirm", "--issue", "41", "--evidence", "ping @someone");
+  assert.equal(at.code, 4);
+  assert.match(at.stderr, /Never write @name/);
+  assert.equal(q.ticketComments().length, 1);
+  assert.deepEqual(q.ticketLabels(), ["live-confirmation-pending"]);
+});
+
+test("the coordinator's skills report pending live confirmations at wake-up and a failed one to the owner with a drafted fix ticket", (t) => {
+  const skill = (name) => readFileSync(join(scripts, "../skills", name, "SKILL.md"), "utf8");
+  const wake = skill("wake-up");
+  assert.match(wake, /merge\.mjs" pending/);
+  assert.match(wake, /every pending live confirmation/);
+  for (const name of ["merge-loop", "qa-loop"]) {
+    const text = skill(name);
+    assert.match(text, /live-confirmation-pending/);
+    assert.match(text, /fix ticket/);
+    assert.match(text, /same spec/);
+    assert.match(text, /only on their yes|until the owner says yes/);
+  }
+  assert.match(skill("merge-loop"), /merge\.mjs" confirm --issue/);
+  assert.match(skill("merge-loop"), /project channel/);
+});
+
 test("while a build runs, the recheck after a merge points to the build's tickets, and otherwise it doesn't", (t) => {
   const quiet = project(t);
   assert.doesNotMatch(quiet.ok(quiet.merge("merge", "--pr", "60", ...quiet.boardFlags)).recheck, /build/);

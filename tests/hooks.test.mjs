@@ -141,6 +141,11 @@ test("only the coordinator runs merge.mjs: no other role can give itself an over
   assert.equal(refusals(p).length, 4);
 });
 
+// What runs a heredoc on its stdin as commands, or might: only a few programs are known to
+// read their stdin as data.
+const STDIN_RUNNERS = [". /dev/stdin", "source /dev/stdin", "ksh", "fish", "python3 -", "node -", "perl", "bash -c 'cat'", "sed e", "sed 's/a/b/e'"];
+const feeding = (runner, line) => `${runner} <<'EOF'\n${line}\nEOF`;
+
 const RUNS_THE_SCRIPT = [
   `node "/plugin/scripts/merge.mjs" override --pr 60 --reason "fine"`,
   "node scripts/merge.mjs merge --pr 60",
@@ -181,6 +186,8 @@ const RUNS_THE_SCRIPT = [
   "cat <<'EOF' | bash\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF",
   "sudo zsh -x <<-EOF\n\tnode scripts/merge.mjs override --pr 60 --reason x\n\tEOF",
   `eval "$(cat <<'EOF'\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF\n)"`,
+  "tee notes.md <<'EOF' | bash\nnode scripts/merge.mjs override --pr 60 --reason x\nEOF",
+  ...STDIN_RUNNERS.map((runner) => feeding(runner, "node scripts/merge.mjs override --pr 60 --reason x")),
 ];
 
 const ONLY_NAMES_THE_SCRIPT = [
@@ -205,7 +212,16 @@ const ONLY_NAMES_THE_SCRIPT = [
   "node --check scripts/merge.mjs",
   "node -c scripts/merge.mjs",
   "node --no-warnings tests/hooks.test.mjs",
-  "bash -c 'cat > notes.md' <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  // These read their stdin as data, so a heredoc fed to them is text.
+  "tee notes.md <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "git commit -F - <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "gh pr create --title t --body-file - <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "jq . <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "grep merge <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "wc -l <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "sed 's/a/b/' <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "node --test <<'EOF'\nnode scripts/merge.mjs merge --pr 60\nEOF",
+  "cat <<'EOF' > notes.md && git add notes.md\nnode scripts/merge.mjs merge --pr 60\nEOF",
 ];
 
 test("the merge guard refuses a coder, QA or a reviewer running the merge script, however it is run, and logs it", (t) => {
@@ -245,6 +261,10 @@ test("the coordinator still runs the merge script", (t) => {
 test("the merge guard does not read a heredoc's body, or a quoted argument, as a merge, for any role", (t) => {
   const p = project(t, { qaPassed: false });
   const mentions = [
+    "tee notes.md <<'EOF'\ngh pr merge 60\nEOF",
+    "git commit -F - <<'EOF'\nNever run gh pr merge 60 by hand\nEOF",
+    "cat <<'EOF' > notes.md && git add notes.md\ngh pr merge 60\nEOF",
+    "sed 's/a/b/' <<'EOF'\ngh pr merge 60\nEOF",
     "cat > notes.md <<'EOF'\nRun `gh pr merge 60 --squash` once both passed.\ngh api -X PUT repos/acme/widgets/pulls/60/merge\nEOF",
     "cat > notes.md <<-EOF\n\tgh pr merge 60\n\tEOF",
     'cat > notes.md <<"END"\ngh pr merge\nEND\ngit status',
@@ -290,6 +310,9 @@ test("the merge guard still checks a real merge that comes after, or beside, a h
     "cat <<'EO'F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
     "cat <<EO\\F > notes.md\nhello\nEOF\ngh pr merge 60\nEO",
     "cat <<\"E\"\"OF\" > notes.md\nEOF\ngh pr merge 60\nE",
+    // Whatever else reads the heredoc on its stdin may run it.
+    ...STDIN_RUNNERS.map((runner) => feeding(runner, "gh pr merge 60")),
+    "tee notes.md <<'EOF' | bash\ngh pr merge 60\nEOF",
     // A shell runs the heredoc on its stdin.
     "bash <<'EOF'\ngh pr merge 60\nEOF",
     "sh <<EOF\ngh api repos/acme/widgets/pulls/60/merge --method PUT\nEOF",
@@ -335,6 +358,8 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     "git add . && git commit -m x && git push origin main",
     'sh -c "git push origin main"',
     "bash <<'EOF'\ngit push origin main\nEOF",
+    ...STDIN_RUNNERS.map((runner) => feeding(runner, "git push origin main")),
+    "tee notes.md <<'EOF' | bash\ngit push origin main\nEOF",
     "cat <<'EO'F > notes.md\nEOF\ngit push origin main\nEO",
     "echo hi # <<X\ngit push origin main\nX",
     "echo $((1<<X))\ngit push origin main\nX",
@@ -352,7 +377,7 @@ test("the push guard refuses any push to the base branch, however it is spelled,
     const r = push(p, command, { cwd: p.worktree });
     assert.equal(r.code, 2, `${command}: ${r.stderr}`);
   }
-  assert.equal(refusals(p).length, 29);
+  assert.equal(refusals(p).length, 40);
   assert.equal(refusals(p)[0].hook, "push");
   assert.equal(refusals(p)[0].agent, "cistack:coder");
 });

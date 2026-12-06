@@ -521,6 +521,14 @@ test("a reviewer recorded on the ticket doesn't stand in the way of its coder", 
   assert.doesNotMatch(json.brief, /From the owner/);
 });
 
+test("the coder's .cistack folder ignores itself from inside, so a message file there is never staged, whatever the project's .gitignore says", (t) => {
+  const { worktree } = project(t).start(41).json;
+  assert.equal(readFileSync(join(worktree, ".cistack/.gitignore"), "utf8"), "*\n");
+  writeFileSync(join(worktree, ".cistack/msg.txt"), "a message\n");
+  // The folder's own .gitignore is the rule that applies, not the project's.
+  assert.match(git(worktree, "check-ignore", "-v", ".cistack/msg.txt"), /^\.cistack\/\.gitignore:1:\*\t\.cistack\/msg\.txt/);
+});
+
 test("the coder's brief keeps it clear of the merge guard: its file, staging, commit and shell rules", (t) => {
   const { brief, worktree } = project(t).start(41, "--thread", "999").json;
   assert.match(brief, /Write and Edit tools/);

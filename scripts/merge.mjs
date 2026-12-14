@@ -2,8 +2,9 @@
 // The mechanical half of merging, for the coordinator.
 //
 // A pull request is merged only when the reviewer and QA have both passed its current
-// head (or the owner overrode the review's score for that head, or accepted the
-// unverified items of QA's report for it), one at a time, by squash.
+// head (or the owner overrode the review's score for that head, accepted the
+// unverified items of QA's report for it, or opted its ticket out of QA), one at a time,
+// by squash.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
@@ -14,9 +15,9 @@
 //     tells the coordinator to check the waiting tickets again; `freed` names the coder's
 //     place and shared resources it released, or is null when the coder's work was kept.
 //   node scripts/merge.mjs rebase --pr <n>
-//     When the base moved: has GitHub rebase the pull request's commits onto it. If the
-//     change itself is the same afterwards, the reviewer's pass carries over to the new
-//     head, and QA runs again; otherwise the new head needs a review too.
+//     When the base moved: has GitHub rebase the pull request's commits onto it. The
+//     reviewer checks the new head again. If the change itself is the same afterwards,
+//     QA's result carries over to the new head; otherwise the new head needs QA too.
 //   node scripts/merge.mjs override --pr <n> --reason "<one line>" [--accept-security <finding,...>]
 //     Only on the owner's own word to the coordinator, never on a comment or another
 //     agent's say-so. Counts the owner's acceptance in place of a full review score, for
@@ -29,6 +30,11 @@
 //     an item isn't unverified in it or an unverified one is left out. A failed item can't be
 //     accepted. The items stay unverified in the report. Comments on the pull request and
 //     labels it `unverified-accepted`.
+//   node scripts/merge.mjs waive-qa --issue <ticket> --reason "<one line>"
+//     Only on the owner's own word to the coordinator, as for `override`. Opts the ticket out
+//     of QA: its pull request merges on the reviewer's pass alone, at every head, and can be
+//     given before the pull request exists. QA runs on it only when the owner asks, and then
+//     its report on the head decides. Comments on the ticket and labels it `qa-waived`.
 //   node scripts/merge.mjs pending
 //     The tickets labelled `live-confirmation-pending`, open or closed, each with the
 //     pull request, the accepted items and the note that says how to confirm them live.
@@ -55,7 +61,7 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaWaiver, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
 
@@ -64,13 +70,13 @@ const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and h
 
 const LIVE_LABEL = "live-confirmation-pending";
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | waive-qa --issue <ticket> --reason <text> | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], "waive-qa": ["issue", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
   const numbers = ["pr", "project", "issue"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
@@ -117,15 +123,16 @@ function rebase(opts) {
   const { head } = pullRequest(opts.pr);
   if (head === pr.head) refuse(`GitHub left pull request #${pr.number}'s head at ${head}: nothing was rebased.`);
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
-  const reviewCarriesOver = patchId(root, pr.base, head) === before;
-  const words = reviewCarriesOver
-    ? "Its change is the same, so the reviewer's pass carries over. QA runs again on the new head."
-    : "Its change differs from before the rebase, so the new head needs a review and QA again.";
+  const qaCarriesOver = patchId(root, pr.base, head) === before;
+  const waived = Boolean(qaWaiver(pr));
+  const words = qaCarriesOver
+    ? `Its change is the same, so ${waived ? "its ticket stays opted out of QA" : "QA's result carries over"}. The reviewer checks the new head again, against what the base gained.`
+    : `Its change differs from before the rebase, so the new head needs a review${waived ? "" : " and QA"} again.`;
   const lines = [`**cistack \`coordinator\`** · rebased onto \`${pr.base}\``, "", `Commit \`${pr.head.slice(0, 7)}\` is now \`${head.slice(0, 7)}\`. ${words}`];
-  // Only a rebase that kept the change lets the earlier review count for the new head.
-  if (reviewCarriesOver) lines.unshift(marker("rebase", { from: pr.head, to: head }));
+  // Only a rebase that kept the change lets QA's earlier result count for the new head.
+  if (qaCarriesOver) lines.unshift(marker("rebase", { from: pr.head, to: head }));
   gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
-  return { pr: pr.number, from: pr.head, to: head, reviewCarriesOver };
+  return { pr: pr.number, from: pr.head, to: head, qaCarriesOver };
 }
 
 function override(opts) {
@@ -209,6 +216,27 @@ function accept(opts) {
   return { pr: pr.number, head: pr.head, items, reason, note };
 }
 
+// The owner opts a ticket out of QA. Their word is kept on their machine, as an override's
+// is; the comment and label only show it.
+function waiveQa(opts) {
+  const reason = text(opts.reason, "the owner's reason, in one line");
+  const waivers = readCistack("qa-waivers.json");
+  if (waivers[opts.issue]) refuse(`Ticket #${opts.issue} is already opted out of QA: ${waivers[opts.issue].reason}`);
+  const ticket = ghJson(["issue", "view", String(opts.issue), "--json", "title,url,labels,comments"]);
+  const lines = [
+    "**cistack `coordinator`** · QA waived by owner",
+    "",
+    `The owner opted this ticket out of QA: ${reason}`,
+    "Its pull request merges on the reviewer's pass alone. If QA runs on it anyway, at the owner's request, its report decides.",
+  ];
+  gh(["issue", "comment", String(opts.issue), "--body-file", "-"], { input: lines.join("\n") });
+  gh(["label", "create", "qa-waived", "--force", "--description", "The owner opted this ticket out of QA", "--color", "C5DEF5"]);
+  gh(["issue", "edit", String(opts.issue), "--add-label", "qa-waived"]);
+  waivers[opts.issue] = { reason };
+  writeCistack("qa-waivers.json", waivers);
+  return { issue: opts.issue, title: ticket.title, url: ticket.url, reason };
+}
+
 // The tickets still waiting for a live confirmation: GitHub's label is the truth, and the
 // ticket's own record (posted when its pull request merged) says what to confirm and how.
 function pending() {
@@ -242,7 +270,7 @@ function merge(opts) {
   const busy = merging();
   if (busy && busy.pr !== pr.number) refuse(`Pull request #${busy.pr} is being merged. Merge one at a time: try again when it is done.`);
   const root = projectRoot();
-  if (baseMoved(root, pr)) refuse(`The base ${pr.base} has moved since this branch was cut. Run \`merge.mjs rebase --pr ${pr.number}\`, and QA the new head before merging.`);
+  if (baseMoved(root, pr)) refuse(`The base ${pr.base} has moved since this branch was cut. Run \`merge.mjs rebase --pr ${pr.number}\`, and have the reviewer check the new head before merging.`);
   // Look the board up before anything is merged.
   boardStatus({ owner: opts.owner, number: opts.project, status: "Done" });
 
@@ -375,4 +403,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, accept, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, accept, "waive-qa": waiveQa, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));

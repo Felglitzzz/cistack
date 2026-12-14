@@ -192,18 +192,19 @@ test("cleanup never touches the work of a pull request that isn't merged", (t) =
   assert.ok(p.branches().includes(p.branch));
 });
 
-test("rebase moves a pull request onto the moved base, and the reviewer's pass carries over but QA's doesn't", (t) => {
+test("rebase moves a pull request onto the moved base, and QA's result carries over but the reviewer's pass doesn't", (t) => {
   const p = project(t);
   p.moveBase();
   const rebased = p.rebaseOntoBase();
   assert.notEqual(rebased, p.head);
   const json = p.ok(p.merge("rebase", "--pr", "60"));
-  assert.deepEqual([json.from, json.to, json.reviewCarriesOver], [p.head, rebased, true]);
+  assert.deepEqual([json.from, json.to, json.qaCarriesOver], [p.head, rebased, true]);
   assert.ok(p.ghCalls().includes("pr update-branch 60 --rebase"));
   assert.match(p.comments().at(-1).body, /rebased/);
-  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")), { pr: 60, issue: 41, head: rebased, action: "not-ready", missing: ["qa"] });
+  assert.match(p.comments().at(-1).body, /QA's result carries over\. The reviewer checks the new head again/);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")), { pr: 60, issue: 41, head: rebased, action: "not-ready", missing: ["review"] });
 
-  p.qa();
+  p.review();
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
 });
 
@@ -215,7 +216,7 @@ test("a rebase that changed the pull request's own change sends it back through 
   const changed = p.commit({ "export.js": "export const rows = [1];\n" }, "also changed while resolving");
   p.patchState((s) => (s.rebasedHead = changed));
   const json = p.ok(p.merge("rebase", "--pr", "60"));
-  assert.equal(json.reviewCarriesOver, false);
+  assert.equal(json.qaCarriesOver, false);
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
 });
 
@@ -492,7 +493,7 @@ test("a failed QA report can't be accepted or merged, even when an acceptance wa
   assert.equal(merged(later), false);
 });
 
-test("after a push or a rebase the earlier acceptance no longer counts", (t) => {
+test("after a push the earlier acceptance no longer counts, and after a rebase that kept the change it carries over with QA's report", (t) => {
   const pushed = project(t, { qaPassed: false });
   pushed.qaUnverified(["C2"]);
   pushed.ok(accept(pushed));
@@ -512,10 +513,8 @@ test("after a push or a rebase the earlier acceptance no longer counts", (t) => 
   rebased.moveBase();
   const to = rebased.rebaseOntoBase();
   rebased.ok(rebased.merge("rebase", "--pr", "60"));
-  assert.deepEqual(rebased.ok(rebased.merge("next", "--pr", "60")), { pr: 60, issue: 41, head: to, action: "not-ready", missing: ["qa"] });
-  rebased.qaUnverified(["C2"]);
-  assert.deepEqual(rebased.ok(rebased.merge("next", "--pr", "60")).missing, ["qa"]);
-  rebased.ok(accept(rebased));
+  assert.deepEqual(rebased.ok(rebased.merge("next", "--pr", "60")), { pr: 60, issue: 41, head: to, action: "not-ready", missing: ["review"] });
+  rebased.review();
   assert.equal(rebased.ok(rebased.merge("next", "--pr", "60")).action, "merge");
 });
 
@@ -714,4 +713,89 @@ test("while a build runs, the recheck after a merge points to the build's ticket
   const json = building.ok(building.merge("merge", "--pr", "60", ...building.boardFlags));
   assert.match(json.recheck, /build\.mjs next --owner acme --project 7/);
   assert.match(json.recheck, /cistack:build/);
+});
+
+const waive = (p, ...more) => p.merge("waive-qa", "--issue", "41", "--reason", "Docs only: nothing to run.", ...more);
+const qaNext = (p) => p.ok(p.runScript(join(scripts, "qa.mjs"), ["next", "--pr", "60"]));
+
+test("a QA waiver lets a reviewed pull request merge with no QA report, and qa next says so", (t) => {
+  const p = project(t, { qaPassed: false });
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.deepEqual(p.ok(waive(p)), { issue: 41, title: "Export button", url: "https://github.com/acme/widgets/issues/41", reason: "Docs only: nothing to run." });
+  assert.deepEqual(qaNext(p), { pr: 60, issue: 41, head: p.head, action: "passed", waived: true, reason: "Docs only: nothing to run." });
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
+});
+
+test("a QA waiver still needs the reviewer's pass", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  p.ok(waive(p));
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  assert.equal(qaNext(p).action, "review");
+});
+
+test("a QA waiver can be given before the pull request exists, and holds for every head", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  p.ok(waive(p));
+  p.review();
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  const newHead = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.prs[0].head = newHead));
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.review();
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("after a rebase a waived pull request needs only the reviewer's pass again, and the comment says so", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.ok(waive(p));
+  p.moveBase();
+  p.rebaseOntoBase();
+  assert.equal(p.ok(p.merge("rebase", "--pr", "60")).qaCarriesOver, true);
+  assert.match(p.comments().at(-1).body, /stays opted out of QA\. The reviewer checks the new head again/);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.review();
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("when QA runs on a waived ticket anyway, its report on the head decides", (t) => {
+  const failed = project(t, { qaPassed: false });
+  failed.ok(waive(failed));
+  failed.qa("failed", { failed: ["C1 failed: it broke"] });
+  assert.deepEqual(failed.ok(failed.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.equal(qaNext(failed).action, "fix");
+  assert.equal(failed.merge("merge", "--pr", "60", ...failed.boardFlags).code, 4);
+  assert.equal(merged(failed), false);
+
+  const unverified = project(t, { qaPassed: false });
+  unverified.ok(waive(unverified));
+  unverified.qaUnverified(["C2"]);
+  assert.deepEqual(unverified.ok(unverified.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.equal(qaNext(unverified).action, "owner");
+});
+
+test("a QA waiver comments on the ticket, labels it qa-waived and is kept on the owner's machine", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.ok(waive(p));
+  const comment = p.ticketComments().at(-1);
+  assert.match(comment, /QA waived by owner/);
+  assert.match(comment, /Docs only: nothing to run\./);
+  assert.deepEqual(p.ticketLabels(), ["qa-waived"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(p.repo, ".cistack/qa-waivers.json"), "utf8")), { 41: { reason: "Docs only: nothing to run." } });
+});
+
+test("a QA waiver is refused a second time and without a reason, and a label alone counts for nothing", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.ok(waive(p));
+  const again = waive(p);
+  assert.equal(again.code, 4, again.stderr);
+  assert.match(again.stderr, /already opted out of QA/);
+  assert.equal(p.ticketComments().filter((c) => /QA waived/.test(c)).length, 1);
+
+  const noReason = project(t, { qaPassed: false });
+  assert.equal(noReason.merge("waive-qa", "--issue", "41").code, 1);
+
+  const labelOnly = project(t, { qaPassed: false });
+  labelOnly.patchState((s) => (s.issues.find((i) => i.number === 41).labels = ["qa-waived"]));
+  assert.deepEqual(labelOnly.ok(labelOnly.merge("next", "--pr", "60")).missing, ["qa"]);
 });

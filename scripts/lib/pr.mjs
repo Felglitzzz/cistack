@@ -45,8 +45,9 @@ export function records(pr, kind) {
   });
 }
 
-// Whether a pass for `head` still holds for the pull request's current head: only when
-// the commits were rebased onto a moved base without their change differing.
+// Whether QA's result for `head` still holds for the pull request's current head: only
+// when the commits were rebased onto a moved base without their change differing. A
+// review never carries over: the reviewer checks a rebased head against what the base gained.
 function covers(pr, head) {
   const heads = new Set([head]);
   for (const { from, to } of records(pr, "rebase")) if (heads.has(from)) heads.add(to);
@@ -60,16 +61,20 @@ export const ownerOverride = (pr) => {
   return given?.score !== undefined && given.head === pr.head ? given : null;
 };
 
-// The owner's acceptance of the unverified items of QA's report, for this head only.
+// The owner's acceptance of the unverified items of QA's report, for this head (or what
+// it was rebased from, as the report carries over) only.
 export const unverifiedAcceptance = (pr) => {
   const given = readCistack("overrides.json")[pr.number]?.unverifiedAcceptance;
-  return given?.head === pr.head ? given : null;
+  return given && covers(pr, given.head) ? given : null;
 };
 
-// The latest verdict, when it judged the current head (or what it was rebased from).
+// The rebase that made the current head, when the change stayed the same: { from, to }.
+export const rebaseOf = (pr) => records(pr, "rebase").findLast((r) => r.to === pr.head) ?? null;
+
+// The latest verdict, when it judged the current head.
 export function verdictOnHead(pr) {
   const latest = records(pr, "verdict").at(-1);
-  return latest && covers(pr, latest.head) ? latest : null;
+  return latest?.head === pr.head ? latest : null;
 }
 
 // A pass counts only for the head it judged.
@@ -78,17 +83,24 @@ export function reviewPassed(pr) {
   return (Boolean(latest) && !failing(latest).length) || Boolean(ownerOverride(pr));
 }
 
-// What QA found on the current head, or nothing yet.
-export const qaReport = (pr) => records(pr, "qa").findLast((report) => report.head === pr.head);
+// What QA found on the current head (or what it was rebased from), or nothing yet.
+export const qaReport = (pr) => records(pr, "qa").findLast((report) => covers(pr, report.head));
 
 // The ids of what QA couldn't exercise: a report without them can't be accepted.
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
+// The owner's QA waiver for the pull request's ticket, kept on the owner's machine as an
+// override is. It holds for every head of the ticket's pull request.
+export const qaWaiver = (pr) => readCistack("qa-waivers.json")[pr.issue] ?? null;
+
 // QA passed the head, or found nothing failed and the owner accepted every unverified item.
+// With no report on the head, the owner's QA waiver counts; a report, run at the owner's
+// request after all, decides on its own.
 export function qaPassed(pr) {
   const report = qaReport(pr);
-  if (report?.result === "passed") return true;
-  if (report?.result !== "unverified") return false;
+  if (!report) return Boolean(qaWaiver(pr));
+  if (report.result === "passed") return true;
+  if (report.result !== "unverified") return false;
   const items = unverifiedItems(report);
   const accepted = unverifiedAcceptance(pr)?.items ?? [];
   return items.length > 0 && items.length === accepted.length && items.every((item) => accepted.includes(item));

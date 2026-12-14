@@ -7,7 +7,9 @@
 //   node scripts/qa.mjs next --pr <n>
 //     For the coordinator: what the pull request needs now (review, qa, running,
 //     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
-//     `accepted` once the owner has accepted every unverified item of this head).
+//     `accepted` once the owner has accepted every unverified item of this head; passed with
+//     `waived` and the owner's reason when the ticket is opted out of QA and no report is on
+//     the head).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in
@@ -51,7 +53,7 @@ import { git, onBase } from "./lib/git.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
-import { marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { marker, pullRequest, qaReport, qaPassed, qaWaiver, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
@@ -515,6 +517,8 @@ function next(opts) {
   if (!reviewPassed(pr)) return result("review");
   if (runOf(pr.number)) return result("running");
   const report = qaReport(pr);
+  // The owner opted the ticket out of QA: the merge loop takes it from here.
+  if (!report && qaWaiver(pr)) return result("passed", { waived: true, reason: qaWaiver(pr).reason });
   if (!report) return result("qa");
   if (report.result === "passed") return result("passed", { url: report.url });
   if (report.result === "failed") return result("fix", { url: report.url, message: fixMessage(pr, report) });

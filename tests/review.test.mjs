@@ -721,3 +721,42 @@ test("the reviewer's brief keeps it clear of the merge guard: read with Read and
   assert.match(brief, /Read and Grep tools/);
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });
+
+// What `merge.mjs rebase` leaves when the rebase kept the change: a record from the old head to the new.
+const rebaseRecord = (from, to) => ({
+  author: { login: "owner" },
+  viewerDidAuthor: true,
+  url: "https://github.com/acme/widgets/pull/60#issuecomment-rebase",
+  body: `<!-- cistack:rebase ${Buffer.from(JSON.stringify({ from, to })).toString("base64")} -->\n**cistack \`coordinator\`** · rebased onto \`main\``,
+});
+const rebase = (p) => p.patchPr({ head: PUSHED, comments: [...p.comments(), rebaseRecord(HEAD, PUSHED)] });
+
+test("a rebase that kept the change sends the head back to the reviewer, whose brief says to judge it against what the base gained", (t) => {
+  const p = project(t);
+  assert.doesNotMatch(p.next().brief, /is a rebase of/);
+  p.ok(p.post(verdict()));
+  assert.equal(p.next().action, "passed");
+  rebase(p);
+  const json = p.next();
+  assert.deepEqual([json.round, json.action], [2, "review"]);
+  assert.ok(json.brief.includes(`This head is a rebase of \`${HEAD}\``), json.brief);
+  assert.ok(json.brief.includes(`log -p ${HEAD}..origin/main`), json.brief);
+  assert.equal(p.column(), "In review");
+});
+
+test("a review after a rebase doesn't count toward the round limit or bring in the advisor", (t) => {
+  const late = project(t);
+  failRounds(late, 3);
+  late.ok(late.post(verdict([], { rulings: [dismissed("R3-1")] })));
+  rebase(late);
+  const fifth = late.next();
+  assert.deepEqual([fifth.round, fifth.action], [5, "review"]);
+
+  const early = project(t);
+  early.ok(early.post(verdict([finding("risk")])));
+  early.ok(early.answer([dispute("R1-1")]));
+  early.ok(early.post(verdict([], { rulings: [dismissed("R1-1")] })));
+  rebase(early);
+  const third = early.next();
+  assert.deepEqual([third.round, third.action, third.offerAdvisor], [3, "review", undefined]);
+});

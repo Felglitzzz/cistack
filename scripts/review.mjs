@@ -49,7 +49,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
-import { CHECKLIST, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
+import { CHECKLIST, failing, marker, pullRequest, rebaseOf, records, reviewPassed } from "./lib/pr.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | sweep";
 // The last round that needs no word from the owner.
@@ -251,7 +251,7 @@ function answerMessage(pr, verdict) {
   ].join("\n");
 }
 
-function reviewerBrief(pr, round, worktree, { disputes, settled }) {
+function reviewerBrief(pr, round, worktree, { disputes, settled }, rebase) {
   const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
   const verdictFile = verdictPath(pr, round);
@@ -265,6 +265,11 @@ function reviewerBrief(pr, round, worktree, { disputes, settled }) {
     `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`node "${reviewScript}" post --pr ${pr.number} --file "${verdictFile}"\`.`,
     ...readerRules,
   ];
+  if (rebase) {
+    lines.push(
+      `- This head is a rebase of \`${rebase.from}\`, which the reviewer passed, onto the moved base, and the change itself is the same. Judge correctness against what the base gained since: \`git -C "${worktree}" log -p ${rebase.from}..origin/${pr.base}\`. QA's result carries over, so a break the base's changes cause is yours to find.`,
+    );
+  }
   if (disputes.length) {
     lines.push("- Rule on each dispute in `rulings`, upheld or dismissed, with a reason. An upheld one is a finding again:");
     lines.push(...disputes.map((d) => `  ${findingLine(d)}. The coder disputes it: ${d.reason}`));
@@ -300,7 +305,11 @@ function next(opts) {
   const state = progress(pr);
   const { verdicts, latest, answers } = state;
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
-  const capped = state.action !== "passed" && verdicts.length >= LAST_ROUND && !opts.ownerOk;
+  // The head is a rebase of the head the reviewer last passed: a check against what the base
+  // gained, not a round of fixes, so it neither hits the round limit nor brings in the advisor.
+  const rebase = rebaseOf(pr);
+  const rebaseReview = Boolean(rebase && latest && !failing(latest).length && latest.head === rebase.from);
+  const capped = state.action !== "passed" && verdicts.length >= LAST_ROUND && !opts.ownerOk && !rebaseReview;
   const action = capped ? "escalate" : state.action;
   const round = action === "review" ? verdicts.length + 1 : latest.round;
   recordRound(pr.number, round);
@@ -310,10 +319,10 @@ function next(opts) {
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
   if (action === "review") {
     const worktree = createReviewWorktree(projectRoot(), pr, round);
-    Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, worktree, state) });
+    Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, worktree, state, rebaseReview ? rebase : null) });
   }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
-  if (action === "review" && round === 3) result.offerAdvisor = true;
+  if (action === "review" && round === 3 && !rebaseReview) result.offerAdvisor = true;
   if (action === "answer") result.message = answerMessage(pr, latest);
   return result;
 }

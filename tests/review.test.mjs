@@ -902,3 +902,71 @@ test("a draft pull request is waited on even after a push that follows a pass", 
   assert.equal(p.next().action, "wait");
   assert.equal(p.column(), null, "the ticket is not moved while the coder works");
 });
+
+// What `merge.mjs rebase` leaves when the rebase kept the change: a record from the old head to the new.
+const rebaseRecord = (from, to) => ({
+  author: { login: "owner" },
+  viewerDidAuthor: true,
+  url: "https://github.com/acme/widgets/pull/60#issuecomment-rebase",
+  body: `<!-- cistack:rebase ${Buffer.from(JSON.stringify({ from, to })).toString("base64")} -->\n**cistack \`coordinator\`** · rebased onto \`main\``,
+});
+const rebase = (p) => p.patchPr({ head: PUSHED, comments: [...p.comments(), rebaseRecord(HEAD, PUSHED)] });
+
+test("completed rebase reviews retain unique rounds without spending the advisor offer or cap", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([finding("risk")])));
+  p.ok(p.answer([dispute("R1-1")]));
+  p.ok(p.post(verdict([], { rulings: [dismissed("R1-1")] })));
+  rebase(p);
+  assert.equal(p.next().round, 3);
+  p.ok(p.post(verdict([finding("risk")], { head: PUSHED })));
+  assert.equal(p.next().action, "answer");
+  p.ok(p.answer([dispute("R3-1")]));
+  const next = p.next();
+  assert.deepEqual([next.round, next.action, next.offerAdvisor], [4, "review", true]);
+  p.ok(p.post(verdict([finding("risk")], { head: PUSHED, rulings: [{ finding: "R3-1", ruling: "upheld", reason: "Still broken" }] })));
+  p.ok(p.answer([dispute("R4-1")]));
+  assert.deepEqual([p.next().round, p.next().action], [5, "review"]);
+});
+
+test("an accepted review with findings gets its rebase review before answering or escalating", (t) => {
+  const p = project(t);
+  failRounds(p, 4);
+  const record = rebaseRecord(HEAD, PUSHED);
+  record.body = `<!-- cistack:rebase ${Buffer.from(JSON.stringify({ from: HEAD, to: PUSHED, reviewAccepted: true })).toString("base64")} -->`;
+  p.patchPr({ head: PUSHED, comments: [...p.comments(), record] });
+  const next = p.next();
+  assert.deepEqual([next.round, next.action, next.offerAdvisor], [5, "review", undefined]);
+  p.ok(p.post(verdict([], { head: PUSHED })));
+  assert.equal(p.next().action, "passed");
+});
+
+test("a rebase that kept the change sends the head back to the reviewer, whose brief says to judge it against what the base gained", (t) => {
+  const p = project(t);
+  assert.doesNotMatch(p.next().brief, /is a rebase of/);
+  p.ok(p.post(verdict()));
+  assert.equal(p.next().action, "passed");
+  rebase(p);
+  const json = p.next();
+  assert.deepEqual([json.round, json.action], [2, "review"]);
+  assert.ok(json.brief.includes(`This head is a rebase of \`${HEAD}\``), json.brief);
+  assert.ok(json.brief.includes(`log -p ${HEAD}..origin/main`), json.brief);
+  assert.equal(p.column(), "In review");
+});
+
+test("a review after a rebase doesn't count toward the round limit or bring in the advisor", (t) => {
+  const late = project(t);
+  failRounds(late, 3);
+  late.ok(late.post(verdict([], { rulings: [dismissed("R3-1")] })));
+  rebase(late);
+  const fifth = late.next();
+  assert.deepEqual([fifth.round, fifth.action], [5, "review"]);
+
+  const early = project(t);
+  early.ok(early.post(verdict([finding("risk")])));
+  early.ok(early.answer([dispute("R1-1")]));
+  early.ok(early.post(verdict([], { rulings: [dismissed("R1-1")] })));
+  rebase(early);
+  const third = early.next();
+  assert.deepEqual([third.round, third.action, third.offerAdvisor], [3, "review", undefined]);
+});

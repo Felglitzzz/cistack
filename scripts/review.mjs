@@ -54,7 +54,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
-import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
+import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, rebaseOf, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | revoke-round --pr <n> | sweep";
@@ -182,11 +182,15 @@ function progress(pr) {
   if (latest && failing(latest).length) action = answers ? "review" : "answer";
   // An override stands in for a full score on the head it was given for.
   if (reviewPassed(pr)) action = "passed";
+  const rebase = rebaseOf(pr);
+  const rebaseReview = Boolean(rebase && latest && latest.head === rebase.from &&
+    (rebase.reviewAccepted || reviewPassed({ ...pr, head: rebase.from })));
+  if (rebaseReview) action = "review";
 
   const raised = new Map(verdicts.flatMap((v) => v.findings.map((f) => [f.id, f])));
   const disputes = (answers?.answers ?? []).filter((a) => a.mark === "dispute").map((a) => ({ ...raised.get(a.finding), reason: a.reason }));
   const settled = verdicts.flatMap((v) => v.rulings.filter((r) => r.ruling === "dismissed").map((r) => raised.get(r.finding)));
-  return { verdicts, latest, answers, action, disputes, settled };
+  return { verdicts, latest, answers, action, disputes: rebaseReview ? [] : disputes, settled, rebaseReview, rebase };
 }
 
 const comment = (pr, body) => gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
@@ -202,10 +206,11 @@ function forgetReviewer(issue) {
 function post(opts) {
   const input = readInput(opts.file);
   const pr = pullRequest(opts.pr);
-  const { verdicts, latest, action, disputes } = progress(pr);
+  const { verdicts, latest, action, disputes, rebaseReview } = progress(pr);
   if (action === "passed") refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
   if (action === "answer") refuse(`Round ${latest.round} of pull request #${pr.number} isn't answered yet.`);
   const verdict = checkedVerdict(input, pr, verdicts.length + 1, disputes);
+  if (rebaseReview) verdict.rebaseReview = true;
   const permission = advisorPermission(readCistack("status.json"), pr.number, verdict.round);
   if (permission?.revoked) refuse(`The owner withdrew the advisor's permission for review round ${verdict.round}.`);
   const advisorAllowed = Boolean(permission);
@@ -284,7 +289,7 @@ function reviewScope(pr, worktree, latest) {
   ];
 }
 
-function reviewerBrief(pr, round, worktree, { disputes, settled, latest }) {
+function reviewerBrief(pr, round, worktree, { disputes, settled, latest }, rebase) {
   const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
   const verdictFile = verdictPath(pr, round);
@@ -299,6 +304,11 @@ function reviewerBrief(pr, round, worktree, { disputes, settled, latest }) {
     ...readerRules,
     ...reviewScope(pr, worktree, latest),
   ];
+  if (rebase) {
+    lines.push(
+      `- This head is a rebase of \`${rebase.from}\`, which the reviewer passed, onto the moved base, and the change itself is the same. Judge correctness against what the base gained since: \`git -C "${worktree}" log -p ${rebase.from}..origin/${pr.base}\`. QA's result carries over, so a break the base's changes cause is yours to find.`,
+    );
+  }
   if (disputes.length) {
     lines.push("- Rule on each dispute in `rulings`, upheld or dismissed, with a reason. An upheld one is a finding again:");
     lines.push(...disputes.map((d) => `  ${findingLine(d)}. The coder disputes it: ${d.reason}`));
@@ -334,7 +344,7 @@ function recordRound(pr, round, permission) {
 function revokeRound(opts) {
   const pr = pullRequest(opts.pr);
   const { verdicts, latest } = progress(pr);
-  if (verdicts.length < LAST_ROUND) refuse("There is no escalated review.");
+  if (verdicts.filter((v) => !v.rebaseReview).length < LAST_ROUND) refuse("There is no escalated review.");
   const round = verdicts.length + 1;
   updateStatus((status) => {
     const permission = advisorPermission(status, pr.number, round);
@@ -387,10 +397,11 @@ function waitForCoder(pr, state, opts) {
 
 function next(opts) {
   const pr = pullRequest(opts.pr);
-  reconcileAdvisorOverrideLabel(pr);
   const state = progress(pr);
-  const { verdicts, latest, answers } = state;
-  const escalated = state.action !== "passed" && verdicts.length >= LAST_ROUND;
+  reconcileAdvisorOverrideLabel(pr);
+  const { verdicts, latest, answers, rebaseReview, rebase } = state;
+  const counted = verdicts.filter((v) => !v.rebaseReview).length;
+  const escalated = state.action !== "passed" && counted >= LAST_ROUND && !rebaseReview;
   const nextRound = verdicts.length + 1;
   let permission = advisorPermission(readCistack("status.json"), pr.number, nextRound);
   if (opts.advisorOk) {
@@ -401,25 +412,27 @@ function next(opts) {
   if (pr.draft) return waitForCoder(pr, state, opts);
   const advisorAllowed = escalated && !opts.ownerOk && permission && !permission.revoked;
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
-  const capped = escalated && !opts.ownerOk && !advisorAllowed;
+  // The head is a rebase of the head the reviewer last passed: a check against what the base
+  // gained, not a round of fixes, so it neither hits the round limit nor brings in the advisor.
+  const capped = escalated && !opts.ownerOk && !advisorAllowed && !rebaseReview;
   const action = capped ? "escalate" : state.action;
   const round = action === "review" ? verdicts.length + 1 : latest.round;
   recordRound(pr.number, round, advisorAllowed || capped ? permission : null);
 
-  const handler = capped ? "owner" : handlerOf(round);
+  const handler = capped ? "owner" : handlerOf(counted + (action === "review" ? 1 : 0));
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
   if (action === "review") {
     const model = modelFor("reviewer");
     const worktree = createReviewWorktree(projectRoot(), pr, round);
-    Object.assign(result, { model, brief: reviewerBrief(pr, round, worktree, state) });
+    Object.assign(result, { model, brief: reviewerBrief(pr, round, worktree, state, rebaseReview ? rebase : null) });
     if (runningEngine() === "codex") {
       const verdictFile = verdictPath(pr, round);
       Object.assign(result, { verdictFile, postCommand: postCommand(pr, verdictFile) });
     }
   }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
-  if (action === "review" && round === 3) result.offerAdvisor = true;
+  if (action === "review" && counted + 1 === 3 && !rebaseReview) result.offerAdvisor = true;
   if (action === "answer") result.message = answerMessage(pr, latest);
   return result;
 }

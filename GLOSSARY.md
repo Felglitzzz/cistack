@@ -86,7 +86,11 @@ _Avoid_: skipped, N/A
 
 **Unverified acceptance**:
 The owner's acceptance of the unverified items they name in a QA run, for one head commit, so the pull request can merge with nothing failed; the items stay unverified, and only the owner can give it.
-_Avoid_: QA override, waiver, skip
+_Avoid_: QA override, QA waiver, skip
+
+**QA waiver**:
+The owner's choice to opt a ticket out of QA, so its pull request merges on the reviewer's pass alone at every head; a QA report on the head, run only at the owner's request, still decides, and only the owner can give it.
+_Avoid_: QA skip, QA override, unverified acceptance
 
 **Live confirmation**:
 The check, after a merge, that an item merged under an unverified acceptance works when it next happens for real, done the way the owner said when accepting it.

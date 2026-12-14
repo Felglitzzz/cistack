@@ -134,9 +134,11 @@ MIT, with notices for adapted third-party work at the end of [LICENSE](LICENSE).
 
 ## Merge
 
-The coordinator squash-merges a pull request once the reviewer and QA have both passed its current head, one at a time, and removes the coder's worktree and branch. If the base moved, it has GitHub rebase the pull request first, and QA runs again on the new head. The ticket moves to Done and the project channel gets a notice. A worktree with uncommitted work, or commits the pull request lacks, is kept and reported. A pull request you merged by hand is cleaned up the same way when the coordinator wakes or you tell it.
+The coordinator squash-merges a pull request once the reviewer and QA have both passed its current head, one at a time, and removes the coder's worktree and branch. If the base moved, it has GitHub rebase the pull request first, and the reviewer checks the new head against what the base gained. QA's result carries over when the change itself is the same. The ticket moves to Done and the project channel gets a notice. A worktree with uncommitted work, or commits the pull request lacks, is kept and reported. A pull request you merged by hand is cleaned up the same way when the coordinator wakes or you tell it.
 
 You can accept a pull request that didn't get a full review score. Tell the coordinator, with a one-line reason and, for a failing security item, each finding you accept. It covers that head commit only, the score stays as it was, and QA must still pass.
+
+You can opt a ticket out of QA, for work where running it proves nothing, such as a docs or config change. Tell the coordinator the ticket and a one-line reason, before or after its pull request opens. Its pull request then merges on the reviewer's pass alone, through review fixes and rebases. If you ask for QA on it after all, QA's report decides.
 
 Hooks enforce the hard rules even when an agent ignores its instructions: no merge without both passes on the head, no push to the base branch, and no write outside a coder's or QA's worktree, or a reviewer's outside `.cistack/review/`. Each refusal is logged in `.cistack/refusals.log`. See [what they can and can't see](docs/limitations.md#the-guard-hooks-catch-what-they-can-read).
 

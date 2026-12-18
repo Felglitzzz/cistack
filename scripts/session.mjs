@@ -14,8 +14,8 @@
 //   node scripts/session.mjs hooks
 //     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
 //   node scripts/session.mjs install-hooks
-//     Writes them to .codex/hooks.json in the project. Codex runs them once the owner approves
-//     them in Codex.
+//     Writes them to .codex/hooks.json in the project, and says the two approvals Codex needs from the
+//     owner before it runs them: trust in the project, then in each hook.
 //
 // Exit codes: 0 ok, 1 usage or setup error, or the supervisor refused.
 
@@ -85,6 +85,14 @@ if (command === "start") {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(codexHooks(), null, 2) + "\n");
   console.log(file);
+  console.log(
+    [
+      "",
+      "Codex runs a project's hooks only once you approve them, twice over:",
+      `1. Trust the project: in ~/.codex/config.toml, add [projects."${projectRoot()}"] with trust_level = "trusted". Until then Codex loads no project hook, and no guard runs.`,
+      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push and guard-writes. A change to them (a cistack update) needs it again.",
+    ].join("\n"),
+  );
 } else {
   die(USAGE);
 }

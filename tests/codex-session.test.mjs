@@ -303,3 +303,14 @@ test("the Codex hooks name cistack's three guards by their absolute path, and in
   assert.equal(installed.code, 0, installed.stderr);
   assert.deepEqual(JSON.parse(readFileSync(join(p.repo, ".codex/hooks.json"), "utf8")), JSON.parse(shown.stdout));
 });
+
+test("install-hooks says what Codex still needs from the owner before it runs the hooks: trust in the project, then in each hook", (t) => {
+  const p = project(t);
+  const installed = p.session("install-hooks");
+  assert.equal(installed.code, 0, installed.stderr);
+  assert.ok(installed.stdout.includes(join(p.repo, ".codex/hooks.json")));
+  assert.match(installed.stdout, /trusted/);
+  assert.match(installed.stdout, /trust_level/);
+  assert.match(installed.stdout, /\/hooks/);
+  for (const guard of ["guard-merge", "guard-push", "guard-writes"]) assert.ok(installed.stdout.includes(guard), guard);
+});

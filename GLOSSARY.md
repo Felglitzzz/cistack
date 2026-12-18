@@ -16,6 +16,18 @@ _Avoid_: queue, tracker, kanban
 The Discord bot that belongs to one target project. Its token and access list are kept in that project alone, so its coordinator hears only that project's channel.
 _Avoid_: shared bot, machine bot
 
+**Engine**:
+The coding-agent tool the whole team runs on at a given time, Claude Code or Codex. cistack keeps one set of skills, agents and scripts; only a thin layer differs by engine.
+_Avoid_: backend, provider, runtime
+
+**Engine switch**:
+The whole team moving from the engine that is running out to the other one, by itself, with a notice to the owner. Neither engine is the main one: the owner chooses which to start with.
+_Avoid_: failover, fallback
+
+**Supervisor**:
+The process, with no model of its own, that runs the coordinator on the current engine and carries out each engine switch.
+_Avoid_: watchdog, launcher
+
 ## Work
 
 **Spec**:

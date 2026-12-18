@@ -1,0 +1,255 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const checkout = resolve(here, "..");
+const supervisorScript = join(checkout, "scripts/supervisor.mjs");
+const sessionScript = join(checkout, "scripts/session.mjs");
+const fakeCodex = join(here, "fakes/codex.mjs");
+
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+
+// A target project with a ticket's worktree, and a stand-in `codex` first on the PATH. The folder's
+// name is short: a unix socket's path can't be long.
+function project(t, { reply = "ok", status, slow } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cx-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, ".gitignore"), ".cistack/\n.worktrees/\n");
+  mkdirSync(join(repo, "docs/agents"), { recursive: true });
+  writeFileSync(join(repo, "docs/agents/issue-tracker.md"), "# Issue tracker\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  const worktree = join(repo, ".worktrees/ticket-87");
+  git(repo, "worktree", "add", "-q", "-b", "ticket/87-x", worktree);
+
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "${fakeCodex}" "$@"\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  const log = join(root, "codex.log");
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_CODEX_LOG: log, FAKE_CODEX_REPLY: reply, ...(status ? { FAKE_CODEX_STATUS: status } : {}), ...(slow ? { FAKE_CODEX_SLOW: slow } : {}) };
+  delete env.DISCORD_STATE_DIR;
+
+  const session = (...args) => {
+    const r = spawnSync(process.execPath, [sessionScript, ...args], { cwd: repo, env, encoding: "utf8" });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, json: r.status === 0 && r.stdout.trim().startsWith("{") ? JSON.parse(r.stdout) : null };
+  };
+  const received = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+  const registry = () => JSON.parse(readFileSync(join(repo, ".cistack/codex-sessions.json"), "utf8"));
+  const turnsOn = (thread) => received().filter((m) => m.method === "turn/start" && m.params.threadId === thread);
+  const settle = async (done, what) => {
+    for (let i = 0; i < 100; i++) {
+      if (done()) return;
+      await sleep(30);
+    }
+    assert.fail(`Waited for ${what}, and it didn't happen. The app-server was sent: ${JSON.stringify(received().map((m) => m.method))}`);
+  };
+  return { root, repo, worktree, env, session, received, registry, turnsOn, settle };
+}
+
+// Runs the supervisor, which holds the app-server, until the test ends.
+async function serve(t, p) {
+  const child = spawn(process.execPath, [supervisorScript, "serve"], { cwd: p.repo, env: p.env, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stderr.on("data", (chunk) => (output += chunk));
+  t.after(() => child.kill());
+  await new Promise((resolveReady, reject) => {
+    child.stdout.on("data", (chunk) => /ready/.test(String(chunk)) && resolveReady());
+    child.on("exit", () => reject(new Error(`The supervisor stopped before it was ready: ${output}`)));
+  });
+  return { child, output: () => output };
+}
+
+const coderArgs = (p, extra = []) => ["start", "--role", "coder", "--worktree", p.worktree, "--model", "gpt-5.6-terra", ...extra];
+
+test("starting a coder session opens a thread in the given worktree, on the given model, in the coder sandbox, and prints its name", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const brief = join(p.repo, ".cistack/brief.txt");
+  mkdirSync(dirname(brief), { recursive: true });
+  writeFileSync(brief, "You are coder-1. Implement ticket #87.");
+  const r = p.session(...coderArgs(p, ["--name", "coder-1", "--brief-file", brief]));
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.name, "coder-1");
+  assert.equal(r.json.role, "coder");
+
+  const calls = p.received();
+  assert.deepEqual(calls.slice(0, 2).map((m) => m.method), ["initialize", "initialized"]);
+  const started = calls.find((m) => m.method === "thread/start").params;
+  assert.equal(started.cwd, p.worktree);
+  assert.equal(started.model, "gpt-5.6-terra");
+  assert.equal(started.sandbox, "workspace-write");
+  assert.equal(started.approvalPolicy, "never");
+
+  const turn = calls.find((m) => m.method === "turn/start").params;
+  assert.equal(turn.threadId, r.json.thread);
+  assert.equal(turn.input[0].text, "You are coder-1. Implement ticket #87.");
+  const gitDir = realpathSync(join(p.repo, ".git"));
+  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [p.worktree, gitDir], networkAccess: true });
+  assert.equal(turn.approvalPolicy, "never");
+});
+
+test("the session carries its role: it is recorded under its thread's id, where the guards look it up", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const r = p.session(...coderArgs(p));
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(p.registry()[r.json.thread], { name: r.json.name, role: "coder", worktree: p.worktree, model: "gpt-5.6-terra" });
+  assert.equal(p.received().some((m) => m.method === "turn/start"), false, "with no brief, no turn starts");
+});
+
+test("a session without --model takes its role's Codex model from the settings, and without one set it says so and starts nothing", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const none = p.session("start", "--role", "coder", "--worktree", p.worktree);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /No Codex model is set for coder/);
+  assert.equal(p.received().some((m) => m.method === "thread/start"), false);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { coder: "opus" }, codexModels: { coder: "gpt-5.6-luna" } }));
+  const r = p.session("start", "--role", "coder", "--worktree", p.worktree);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(p.received().find((m) => m.method === "thread/start").params.model, "gpt-5.6-luna");
+});
+
+test("sessions get their own names, and the coordinator's thread has full access in the project", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const coordinator = p.session("start", "--role", "coordinator", "--model", "gpt-5.6-terra");
+  assert.equal(coordinator.code, 0, coordinator.stderr);
+  assert.equal(coordinator.json.name, "coordinator");
+  const first = p.session(...coderArgs(p));
+  const second = p.session(...coderArgs(p));
+  assert.notEqual(first.json.name, second.json.name);
+  assert.match(first.json.name, /^coder-/);
+  const [coordinatorStart] = p.received().filter((m) => m.method === "thread/start");
+  assert.equal(coordinatorStart.params.cwd, p.repo);
+  assert.equal(coordinatorStart.params.sandbox, "danger-full-access");
+});
+
+test("when the coder's turn ends, its final message reaches the coordinator session as a new turn that names the coder", async (t) => {
+  const p = project(t, { reply: "Opened pull request #7. All checks passed." });
+  await serve(t, p);
+  const coordinator = p.session("start", "--role", "coordinator", "--model", "gpt-5.6-terra");
+  const brief = join(p.repo, ".cistack/brief.txt");
+  writeFileSync(brief, "Implement ticket #87.");
+  const coder = p.session(...coderArgs(p, ["--name", "coder-1", "--brief-file", brief]));
+  assert.equal(coder.code, 0, coder.stderr);
+
+  await p.settle(() => p.turnsOn(coordinator.json.thread).length === 1, "the coder's report to reach the coordinator");
+  const [turn] = p.turnsOn(coordinator.json.thread);
+  const text = turn.params.input[0].text;
+  assert.match(text, /coder-1/);
+  assert.match(text, /Opened pull request #7\. All checks passed\./);
+  assert.equal(p.turnsOn(coder.json.thread).length, 1, "nothing more is sent to the coder");
+});
+
+test("a turn that ends without completing is reported to the coordinator as it ended", async (t) => {
+  const p = project(t, { status: "failed", reply: "I hit a usage limit." });
+  await serve(t, p);
+  const coordinator = p.session("start", "--role", "coordinator", "--model", "gpt-5.6-terra");
+  const brief = join(p.repo, ".cistack/brief.txt");
+  writeFileSync(brief, "Implement ticket #87.");
+  p.session(...coderArgs(p, ["--name", "coder-1", "--brief-file", brief]));
+  await p.settle(() => p.turnsOn(coordinator.json.thread).length === 1, "the report");
+  assert.match(p.turnsOn(coordinator.json.thread)[0].params.input[0].text, /coder-1.*failed/s);
+});
+
+test("a report that comes while the coordinator is mid-turn waits for that turn to end", async (t) => {
+  const p = project(t, { slow: "thr_1" });
+  await serve(t, p);
+  const brief = join(p.repo, ".cistack/brief.txt");
+  writeFileSync(brief, "Go.");
+  const coordinator = p.session("start", "--role", "coordinator", "--model", "gpt-5.6-terra", "--brief-file", brief);
+  assert.equal(coordinator.json.thread, "thr_1");
+  p.session(...coderArgs(p, ["--name", "coder-1", "--brief-file", brief]));
+  await sleep(150);
+  assert.equal(p.turnsOn("thr_1").length, 1, "the coordinator's own turn is still running");
+  await p.settle(() => p.turnsOn("thr_1").length === 2, "the report, once the coordinator's turn ended");
+  assert.match(p.turnsOn("thr_1")[1].params.input[0].text, /coder-1/);
+});
+
+test("a report that comes before any coordinator session is held until one starts", async (t) => {
+  const p = project(t, { reply: "Done early." });
+  await serve(t, p);
+  const brief = join(p.repo, ".cistack/brief.txt");
+  writeFileSync(brief, "Go.");
+  p.session(...coderArgs(p, ["--name", "coder-1", "--brief-file", brief]));
+  await p.settle(() => p.received().some((m) => m.method === "turn/start"), "the coder's turn");
+  await sleep(150);
+  const coordinator = p.session("start", "--role", "coordinator", "--model", "gpt-5.6-terra");
+  await p.settle(() => p.turnsOn(coordinator.json.thread).length === 1, "the held report");
+  assert.match(p.turnsOn(coordinator.json.thread)[0].params.input[0].text, /Done early\./);
+});
+
+for (const [name, args, reason] of [
+  ["a role it doesn't start yet", ["start", "--role", "reviewer", "--model", "m"], /reviewer/],
+  ["a role that doesn't exist", ["start", "--role", "boss", "--model", "m"], /role/],
+  ["a coder with no worktree", ["start", "--role", "coder", "--model", "m"], /--worktree/],
+  ["a worktree that isn't there", ["start", "--role", "coder", "--model", "m", "--worktree", "/nonexistent/worktree"], /worktree/],
+  ["a brief file that can't be read", ["start", "--role", "coordinator", "--model", "m", "--brief-file", "/nonexistent/brief.txt"], /brief/],
+  ["no command", [], /usage/],
+]) {
+  test(`session refuses ${name}, and starts nothing`, async (t) => {
+    const p = project(t);
+    await serve(t, p);
+    const r = p.session(...args);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, reason);
+    assert.equal(p.received().some((m) => m.method === "thread/start"), false);
+    assert.equal(existsSync(join(p.repo, ".cistack/codex-sessions.json")), false);
+  });
+}
+
+test("session says the supervisor isn't running when nothing listens on its socket", (t) => {
+  const p = project(t);
+  const r = p.session(...coderArgs(p));
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /supervisor isn't running/);
+});
+
+test("the supervisor takes down its socket when it is stopped", async (t) => {
+  const p = project(t);
+  const { child } = await serve(t, p);
+  const socket = join(p.repo, ".cistack/codex.sock");
+  assert.equal(existsSync(socket), true);
+  child.kill("SIGTERM");
+  await new Promise((done) => child.on("exit", done));
+  assert.equal(existsSync(socket), false);
+});
+
+test("the supervisor starts over a stale socket left by one that was killed", async (t) => {
+  const p = project(t);
+  const first = await serve(t, p);
+  first.child.kill("SIGKILL");
+  await new Promise((done) => first.child.on("exit", done));
+  assert.equal(existsSync(join(p.repo, ".cistack/codex.sock")), true);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+});
+
+test("the Codex hooks name cistack's three guards by their absolute path, and install-hooks writes them for the project", (t) => {
+  const p = project(t);
+  const shown = p.session("hooks");
+  assert.equal(shown.code, 0, shown.stderr);
+  const { hooks } = JSON.parse(shown.stdout);
+  const wired = hooks.PreToolUse.flatMap(({ matcher, hooks: list }) => list.map(({ type, command }) => [matcher, type, command.match(/hooks\/(guard-[a-z]+\.mjs)"$/)[1]]));
+  assert.deepEqual(wired, [
+    ["Bash", "command", "guard-merge.mjs"],
+    ["Bash", "command", "guard-push.mjs"],
+    ["apply_patch|Edit|Write", "command", "guard-writes.mjs"],
+  ]);
+  for (const { hooks: list } of hooks.PreToolUse) for (const { command } of list) assert.ok(command.includes(join(checkout, "hooks")), command);
+
+  const installed = p.session("install-hooks");
+  assert.equal(installed.code, 0, installed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(p.repo, ".codex/hooks.json"), "utf8")), JSON.parse(shown.stdout));
+});

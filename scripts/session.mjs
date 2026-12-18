@@ -1,0 +1,90 @@
+#!/usr/bin/env node
+// Starts a Codex session through the supervisor (scripts/supervisor.mjs), and sets up cistack's
+// Codex hooks. Run it inside the target project.
+//
+// Usage:
+//   node scripts/session.mjs start --role coder --worktree <path> [--model <name>] [--name <name>] [--brief-file <path>]
+//   node scripts/session.mjs start --role coordinator [--model <name>] [--name <name>] [--brief-file <path>]
+//     Opens a thread of the supervisor's Codex app-server on the role's Codex model (settings.mjs;
+//     --model overrides it), carrying its role and sandbox: a coder in its worktree, with the
+//     repository's git directory and the network, the coordinator with full access. With
+//     --brief-file, the file's text is the session's first turn. Prints the session as JSON, with
+//     its `name`. When a helper's turn ends, the supervisor gives its final message to the
+//     coordinator session as a new turn that names the helper.
+//   node scripts/session.mjs hooks
+//     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
+//   node scripts/session.mjs install-hooks
+//     Writes them to .codex/hooks.json in the project. Codex runs them once the owner approves
+//     them in Codex.
+//
+// Exit codes: 0 ok, 1 usage or setup error, or the supervisor refused.
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { dirname, isAbsolute, join } from "node:path";
+import { die } from "./lib/cli.mjs";
+import { codexHooks } from "./lib/codex-hooks.mjs";
+import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
+import { cistackPath, projectRoot } from "./lib/project.mjs";
+import { modelFor } from "./lib/settings.mjs";
+
+const USAGE = "usage: session.mjs start --role <role> [--worktree <path>] [--model <name>] [--name <name>] [--brief-file <path>] | hooks | install-hooks";
+
+function parseStart(args) {
+  const opts = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    if (!["--role", "--worktree", "--model", "--name", "--brief-file"].includes(flag) || !args[i + 1]) die(USAGE);
+    opts[flag.slice(2)] = args[i + 1];
+  }
+  if (!opts.role) die(USAGE);
+  if (!SESSION_ROLES.includes(opts.role)) die(`Unknown role "${opts.role}". The roles are ${SESSION_ROLES.join(", ")}.`);
+  return opts;
+}
+
+// One request to the supervisor, and its answer.
+function ask(method, params) {
+  const socket = cistackPath("codex.sock");
+  return new Promise((done) => {
+    const connection = createConnection(socket);
+    let reply = "";
+    connection.on("connect", () => connection.write(JSON.stringify({ method, params }) + "\n"));
+    connection.on("data", (chunk) => (reply += chunk));
+    connection.on("end", () => done(JSON.parse(reply)));
+    connection.on("error", () => die("The supervisor isn't running. Start it first: node scripts/supervisor.mjs serve"));
+  });
+}
+
+async function start(args) {
+  const opts = parseStart(args);
+  if (opts.role === "coder") {
+    if (!opts.worktree) die("A coder session needs --worktree: the one place it writes.");
+    if (!isAbsolute(opts.worktree) || !existsSync(opts.worktree)) die(`--worktree ${opts.worktree} isn't an existing folder, given by its absolute path.`);
+  }
+  let brief;
+  if (opts["brief-file"]) {
+    try {
+      brief = readFileSync(opts["brief-file"], "utf8");
+    } catch (error) {
+      die(`Can't read the brief ${opts["brief-file"]}: ${error.message}`);
+    }
+  }
+  const model = opts.model ?? modelFor(opts.role, "codex");
+  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, name: opts.name, brief });
+  if (!answer.ok) die(answer.error);
+  console.log(JSON.stringify(answer.result, null, 2));
+}
+
+const [command, ...args] = process.argv.slice(2);
+if (command === "start") {
+  await start(args);
+} else if (command === "hooks" && !args.length) {
+  console.log(JSON.stringify(codexHooks(), null, 2));
+} else if (command === "install-hooks" && !args.length) {
+  const file = join(projectRoot(), ".codex", "hooks.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(codexHooks(), null, 2) + "\n");
+  console.log(file);
+} else {
+  die(USAGE);
+}

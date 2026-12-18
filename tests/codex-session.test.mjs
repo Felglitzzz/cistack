@@ -20,7 +20,18 @@ const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c",
 // a stand-in `codex` first on the PATH. The folder's name is short: a unix socket's path can't be long.
 function project(t, { reply = "ok", status, slow } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cx-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Supervisors started by the test are stopped before the folder goes: one still writing into it would make the removal fail.
+  const children = [];
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const closed = new Promise((done) => child.on("close", done));
+        child.kill();
+        await closed;
+      }
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
   const repo = join(root, "repo");
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
@@ -66,7 +77,7 @@ function project(t, { reply = "ok", status, slow } = {}) {
     }
     assert.fail(`Waited for ${what}, and it didn't happen. The app-server was sent: ${JSON.stringify(received().map((m) => m.method))}`);
   };
-  return { root, repo, origin, worktree, other, env, session, received, registry, turnsOn, settle };
+  return { children, root, repo, origin, worktree, other, env, session, received, registry, turnsOn, settle };
 }
 
 const COORDINATOR = "thr_1";
@@ -83,7 +94,7 @@ async function serve(t, p, { brief, model = "gpt-5.6-terra", env = {} } = {}) {
   const child = spawn(process.execPath, args, { cwd: p.repo, env: { ...p.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stderr.on("data", (chunk) => (output += chunk));
-  t.after(() => child.kill());
+  p.children.push(child);
   await new Promise((resolveReady, reject) => {
     child.stdout.on("data", (chunk) => /ready/.test(String(chunk)) && resolveReady());
     child.on("close", () => reject(new Error(`The supervisor stopped before it was ready: ${output}`)));

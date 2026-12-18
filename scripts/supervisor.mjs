@@ -77,6 +77,8 @@ await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorB
 
 const methods = {
   start: (params) => supervisor.start(params),
+  add: (params) => supervisor.add(params),
+  commit: (params) => supervisor.commit(params),
 };
 
 const listener = createServer((connection) => {

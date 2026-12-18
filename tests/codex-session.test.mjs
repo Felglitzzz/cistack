@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -67,14 +68,14 @@ const COORDINATOR = "thr_1";
 
 // Runs the supervisor, which holds the app-server and starts the coordinator's session itself, until the test ends.
 // `brief` is the coordinator's first turn.
-async function serve(t, p, { brief, model = "gpt-5.6-terra" } = {}) {
+async function serve(t, p, { brief, model = "gpt-5.6-terra", env = {} } = {}) {
   const args = [supervisorScript, "serve", ...(model ? ["--coordinator-model", model] : [])];
   if (brief) {
     const file = join(p.repo, ".cistack/coordinator-brief.txt");
     writeFileSync(file, brief);
     args.push("--coordinator-brief-file", file);
   }
-  const child = spawn(process.execPath, args, { cwd: p.repo, env: p.env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, args, { cwd: p.repo, env: { ...p.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stderr.on("data", (chunk) => (output += chunk));
   t.after(() => child.kill());
@@ -110,8 +111,7 @@ test("starting a coder session opens a thread in the given worktree, on the give
 
   const turn = calls.find((m) => m.method === "turn/start" && m.params.threadId === r.json.thread).params;
   assert.equal(turn.input[0].text, "You are coder-1. Implement ticket #87.");
-  const gitDir = realpathSync(join(p.repo, ".git"));
-  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [p.worktree, gitDir], networkAccess: true });
+  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [p.worktree], networkAccess: true }, "the repository's git directory is not writable from the sandbox: the supervisor commits for the coder");
   assert.equal(turn.approvalPolicy, "never");
 });
 
@@ -313,4 +313,138 @@ test("install-hooks says what Codex still needs from the owner before it runs th
   assert.match(installed.stdout, /trust_level/);
   assert.match(installed.stdout, /\/hooks/);
   for (const guard of ["guard-merge", "guard-push", "guard-writes"]) assert.ok(installed.stdout.includes(guard), guard);
+});
+
+// Commits are made by the supervisor, outside the coder's sandbox, because Codex keeps a worktree's git
+// directory read-only inside it. What it runs is fixed, and where it runs is the worktree it has on record.
+
+const rawRequest = (p, method, params) =>
+  new Promise((done, fail) => {
+    const connection = createConnection(join(p.repo, ".cistack/codex.sock"));
+    let reply = "";
+    connection.on("connect", () => connection.write(JSON.stringify({ method, params }) + "\n"));
+    connection.on("data", (chunk) => (reply += chunk));
+    connection.on("end", () => done(JSON.parse(reply)));
+    connection.on("error", fail);
+  });
+
+const message = (p, text = "Add the export button") => {
+  mkdirSync(join(p.worktree, ".cistack"), { recursive: true });
+  const file = join(p.worktree, ".cistack/message.txt");
+  writeFileSync(file, text + "\n");
+  return file;
+};
+const lastCommit = (cwd) => git(cwd, "log", "-1", "--format=%an|%s");
+
+test("the supervisor adds and commits for a coder in its worktree, and the commit is on the ticket's branch", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  writeFileSync(join(p.worktree, "export.js"), "export const rows = [];\n");
+  const added = p.session("add", "--session", "coder-1");
+  assert.equal(added.code, 0, added.stderr);
+  const committed = p.session("commit", "--session", "coder-1", "--message-file", message(p));
+  assert.equal(committed.code, 0, committed.stderr);
+  assert.match(lastCommit(p.worktree), /\|Add the export button$/);
+  assert.equal(git(p.worktree, "show", "--stat", "--format=", "HEAD"), git(p.worktree, "show", "--stat", "--format=", "ticket/87-x"));
+  assert.match(git(p.worktree, "show", "--stat", "--format=", "HEAD"), /export\.js/);
+  assert.equal(git(p.worktree, "status", "--porcelain"), "", "the message file is ignored, so nothing is left over");
+  assert.match(lastCommit(p.repo), /init/, "the main checkout's branch is untouched");
+});
+
+test("git's hooks don't run on a commit the supervisor makes, whether in the git directory or a folder the coder set core.hooksPath to", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  const marker = join(p.root, "hook-ran");
+  const hook = `#!/bin/sh\ntouch "${marker}"\n`;
+  for (const folder of [join(p.repo, ".git/hooks"), join(p.worktree, ".githooks")]) {
+    mkdirSync(folder, { recursive: true });
+    for (const name of ["pre-commit", "commit-msg", "post-commit"]) {
+      writeFileSync(join(folder, name), hook);
+      chmodSync(join(folder, name), 0o755);
+    }
+  }
+  git(p.repo, "config", "core.hooksPath", join(p.worktree, ".githooks"));
+  writeFileSync(join(p.worktree, "export.js"), "x\n");
+  assert.equal(p.session("add", "--session", "coder-1").code, 0);
+  assert.equal(p.session("commit", "--session", "coder-1", "--message-file", message(p)).code, 0);
+  assert.equal(existsSync(marker), false, "no hook ran");
+  assert.match(lastCommit(p.worktree), /Add the export button/);
+});
+
+test("the supervisor's git gets none of the environment a caller could mean to give it: no GIT_ variable reaches it", async (t) => {
+  const p = project(t);
+  await serve(t, p, { env: { GIT_AUTHOR_NAME: "Leaked Author", GIT_COMMITTER_NAME: "Leaked Author", GIT_DIR: join(p.repo, ".git"), GIT_WORK_TREE: p.repo } });
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  writeFileSync(join(p.worktree, "export.js"), "x\n");
+  assert.equal(p.session("add", "--session", "coder-1").code, 0);
+  assert.equal(p.session("commit", "--session", "coder-1", "--message-file", message(p)).code, 0);
+  assert.doesNotMatch(lastCommit(p.worktree), /Leaked Author/);
+  assert.match(git(p.worktree, "show", "--stat", "--format=", "HEAD"), /export\.js/, "it worked in the worktree, not the main checkout");
+  assert.equal(git(p.repo, "log", "-1", "--format=%s", "main"), "init");
+});
+
+test("a request names a session, never a path: a worktree it passes is ignored", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  writeFileSync(join(p.worktree, "export.js"), "x\n");
+  writeFileSync(join(p.repo, "loose.js"), "main checkout\n");
+  const added = await rawRequest(p, "add", { session: "coder-1", worktree: p.repo, cwd: p.repo });
+  assert.equal(added.ok, true, added.error);
+  const committed = await rawRequest(p, "commit", { session: "coder-1", worktree: p.repo, messageFile: message(p) });
+  assert.equal(committed.ok, true, committed.error);
+  assert.equal(git(p.repo, "log", "-1", "--format=%s", "main"), "init");
+  assert.match(git(p.repo, "status", "--porcelain"), /loose\.js/, "the main checkout's file wasn't committed");
+  assert.match(git(p.worktree, "show", "--stat", "--format=", "HEAD"), /export\.js/);
+});
+
+test("only a live coder session can have its work committed: not the coordinator, an unknown name, or a session from before a restart", async (t) => {
+  const p = project(t);
+  const first = await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  writeFileSync(join(p.worktree, "export.js"), "x\n");
+  for (const session of ["coordinator", "coder-9", "../coder-1", ""]) {
+    const r = p.session("add", "--session", session || "none");
+    assert.equal(r.code, 1, session);
+    assert.match(r.stderr, /no coder session/i, session);
+  }
+  const missing = await rawRequest(p, "commit", { messageFile: message(p) });
+  assert.equal(missing.ok, false);
+  first.child.kill();
+  await new Promise((done) => first.child.on("exit", done));
+  await serve(t, p);
+  const after = p.session("add", "--session", "coder-1");
+  assert.equal(after.code, 1);
+  assert.match(after.stderr, /no coder session/i);
+  assert.match(git(p.worktree, "status", "--porcelain"), /export\.js/, "nothing was added");
+});
+
+test("a commit message file must be a file inside the coder's own worktree", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  writeFileSync(join(p.worktree, "export.js"), "x\n");
+  assert.equal(p.session("add", "--session", "coder-1").code, 0);
+  const outside = join(p.root, "secret.txt");
+  writeFileSync(outside, "a secret\n");
+  symlinkSync(outside, join(p.worktree, "link.txt"));
+  mkdirSync(join(p.worktree, "folder"));
+  for (const file of [outside, join(p.repo, "docs/agents/issue-tracker.md"), join(p.worktree, "link.txt"), join(p.worktree, "folder"), join(p.worktree, "missing.txt"), "relative.txt"]) {
+    const r = p.session("commit", "--session", "coder-1", "--message-file", file);
+    assert.equal(r.code, 1, file);
+    assert.match(r.stderr, /message file/i, file);
+  }
+  assert.equal(git(p.worktree, "log", "-1", "--format=%s"), "init", "nothing was committed");
+});
+
+test("a commit with nothing staged says what git said and makes no commit", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  const r = p.session("commit", "--session", "coder-1", "--message-file", message(p));
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /nothing to commit|no changes/i);
+  assert.equal(git(p.worktree, "log", "-1", "--format=%s"), "init");
 });

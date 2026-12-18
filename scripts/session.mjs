@@ -11,6 +11,14 @@
 //     file's text is the session's first turn. Prints the session as JSON, with its `name`. When the
 //     coder's turn ends, the supervisor gives its final message to the coordinator session as a new
 //     turn that names the coder. The coordinator's own session is started by the supervisor, not here.
+//   node scripts/session.mjs add --session <name>
+//   node scripts/session.mjs commit --session <name> --message-file <path>
+//     For a coder, in place of `git add -A` and `git commit -F`: Codex's sandbox keeps a worktree's git
+//     directory read-only, so the supervisor makes the commit for it, outside the sandbox, in the worktree
+//     it started that session in (never one you give). `<name>` is the coder's, as it signs its brief; the
+//     message file is one you wrote with the Write tool inside your worktree (in .cistack/), by its absolute
+//     path. Git's hooks don't run on these commits, so run the project's checks yourself first. Prints git's
+//     output as JSON. Push your branch yourself, as always.
 //   node scripts/session.mjs hooks
 //     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
 //   node scripts/session.mjs install-hooks
@@ -21,14 +29,14 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { codexHooks } from "./lib/codex-hooks.mjs";
 import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | add --session <name> | commit --session <name> --message-file <path> | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
@@ -75,9 +83,25 @@ async function start(args) {
   console.log(JSON.stringify(answer.result, null, 2));
 }
 
+// add and commit: a flag and its value, each.
+async function commitWork(command, args) {
+  const opts = {};
+  const allowed = command === "add" ? ["--session"] : ["--session", "--message-file"];
+  for (let i = 0; i < args.length; i += 2) {
+    if (!allowed.includes(args[i]) || !args[i + 1]) die(USAGE);
+    opts[args[i].slice(2)] = args[i + 1];
+  }
+  if (!opts.session || (command === "commit" && !opts["message-file"])) die(USAGE);
+  const answer = await ask(command, { session: opts.session, ...(command === "commit" ? { messageFile: resolve(opts["message-file"]) } : {}) });
+  if (!answer.ok) die(answer.error);
+  console.log(JSON.stringify(answer.result, null, 2));
+}
+
 const [command, ...args] = process.argv.slice(2);
 if (command === "start") {
   await start(args);
+} else if (command === "add" || command === "commit") {
+  await commitWork(command, args);
 } else if (command === "hooks" && !args.length) {
   console.log(JSON.stringify(codexHooks(), null, 2));
 } else if (command === "install-hooks" && !args.length) {

@@ -10,10 +10,19 @@
 // coordinator's session itself, and a coder session starts only in a worktree that dispatch.mjs
 // recorded a coder for in .cistack/status.json, which a coder can't write.
 
-import { realpathSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { sep } from "node:path";
+import { promisify } from "node:util";
 import { recordSession } from "./codex-sessions.mjs";
 import { sandboxFor } from "./codex-sandbox.mjs";
 import { readCistack } from "./project.mjs";
+
+const run = promisify(execFile);
+
+// What the supervisor's git is given of its own environment: where to find git and the owner's git
+// identity, and nothing else, so no GIT_ variable steers it.
+const GIT_ENV = Object.fromEntries(["PATH", "HOME", "LANG"].flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
 
 const realOrNull = (path) => {
   try {
@@ -57,6 +66,45 @@ export class Supervisor {
       throw new Error(`${real} already has a session (${coder.name}).`);
     }
     return this.#open({ role, name: coder.name, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
+  }
+
+  // The coder's commits are made here, outside its sandbox, because Codex keeps a worktree's git directory
+  // read-only inside the sandbox. What runs is fixed (`git add -A`, `git commit -F <file>`), it runs in the
+  // worktree this session was started in and never in a path a caller gives, and git's hooks and fsmonitor are
+  // off: a coder can write a hook, or set core.hooksPath to a folder in its worktree, and that would be a way
+  // out of the sandbox. So the coder runs the project's checks itself before it asks for the commit.
+  add({ session }) {
+    return this.#git(this.#coder(session), ["add", "-A"]);
+  }
+
+  async commit({ session, messageFile }) {
+    const coder = this.#coder(session);
+    return this.#git(coder, ["commit", "-F", this.#messageFile(coder, messageFile)]);
+  }
+
+  #coder(name) {
+    const coder = typeof name === "string" && [...this.#threads.values()].find((thread) => thread.role === "coder" && thread.name === name);
+    if (!coder) throw new Error(`There is no coder session named ${JSON.stringify(name)}. Commits are made for a coder session this supervisor started.`);
+    return coder;
+  }
+
+  // The commit message is read by git outside the sandbox, so it must be a file of the coder's own worktree.
+  #messageFile(coder, given) {
+    const bad = (why) => new Error(`The message file ${JSON.stringify(given)} ${why}. Write it with the Write tool inside your worktree (in .cistack/) and give its absolute path.`);
+    if (typeof given !== "string" || !given.startsWith(sep)) throw bad("isn't an absolute path");
+    const real = realOrNull(given);
+    if (!real || !lstatSync(real).isFile()) throw bad("isn't a file");
+    if (!real.startsWith(coder.worktree + sep)) throw bad("isn't inside your worktree");
+    return real;
+  }
+
+  async #git(coder, args) {
+    try {
+      const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 60_000, maxBuffer: 1 << 20 });
+      return { output: stdout.trim() };
+    } catch (error) {
+      throw new Error(`git ${args[0]} failed: ${[error.stderr, error.stdout].filter(Boolean).join("\n").trim() || error.message}`);
+    }
   }
 
   async #open({ role, name, model, sandbox, brief }) {

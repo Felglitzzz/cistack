@@ -66,7 +66,7 @@ Once your pull request is open, its state tells the review loop whether your hea
 - Push after each step, as in step 3.
 - When the fixes are pushed and the agreed checks pass on the head, mark it ready: `gh pr ready <number>`, then post your marks (if there are any) and report. The review loop reviews only a ready pull request.
 
-Leave it ready if you have nothing to change (every finding disputed or duplicate, say): you never marked it draft.
+Leave it ready if you have nothing to change (every finding disputed or duplicate, say): you never marked it draft. If you are dispatched on a pull request that is already a draft, an earlier coder stopped partway: read its commits, finish the work, and mark it ready when done.
 
 ## Answering a review
 

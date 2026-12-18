@@ -4,13 +4,16 @@
 // Run it inside the target project.
 //
 // Usage:
-//   node scripts/supervisor.mjs serve
-//     Runs `codex app-server`, listens on .cistack/codex.sock and prints `ready <socket>` once it
-//     does. Stops, and takes the socket down, on SIGTERM or SIGINT, and stops when the app-server
-//     does. scripts/session.mjs talks to it.
+//   node scripts/supervisor.mjs serve [--coordinator-model <name>] [--coordinator-brief-file <path>]
+//     Runs `codex app-server`, starts the coordinator's session in it (on its Codex model from
+//     settings.mjs unless one is given; the file's text is its first turn), listens on
+//     .cistack/codex.sock and prints `ready <socket>` once it does. Stops, and takes the socket
+//     down, on SIGTERM or SIGINT, and stops when the app-server does. scripts/session.mjs talks to it.
 //
 // The socket takes one JSON request per connection, {"method": "start", "params": {...}}, and
-// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}.
+// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}. It starts coder sessions only,
+// in a worktree dispatch.mjs recorded a coder for: a coder has network access and can reach the socket,
+// so it can't be allowed to start a session with another role or place (ADR 0009).
 //
 // Exit codes: 0 stopped when asked, 1 usage or setup error, or the app-server stopped.
 
@@ -23,8 +26,27 @@ import { die } from "./lib/cli.mjs";
 import { AppServer } from "./lib/codex-rpc.mjs";
 import { Supervisor } from "./lib/codex-supervisor.mjs";
 import { cistackFolder, projectRoot } from "./lib/project.mjs";
+import { modelFor } from "./lib/settings.mjs";
 
-if (process.argv.length !== 3 || process.argv[2] !== "serve") die("usage: supervisor.mjs serve");
+const USAGE = "usage: supervisor.mjs serve [--coordinator-model <name>] [--coordinator-brief-file <path>]";
+const [command, ...flags] = process.argv.slice(2);
+const given = {};
+for (let i = 0; i < flags.length; i += 2) {
+  if (!["--coordinator-model", "--coordinator-brief-file"].includes(flags[i]) || !flags[i + 1]) die(USAGE);
+  given[flags[i]] = flags[i + 1];
+}
+if (command !== "serve") die(USAGE);
+
+// Settled before anything starts: without a model the coordinator can't start, and nothing else works without it.
+const coordinatorModel = given["--coordinator-model"] ?? modelFor("coordinator", "codex");
+let coordinatorBrief;
+if (given["--coordinator-brief-file"]) {
+  try {
+    coordinatorBrief = readFileSync(given["--coordinator-brief-file"], "utf8");
+  } catch (error) {
+    die(`Can't read the coordinator's brief: ${error.message}`);
+  }
+}
 
 const root = projectRoot();
 const version = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../.claude-plugin/plugin.json"), "utf8")).version;
@@ -51,6 +73,7 @@ server.exited.then((how) => {
 });
 await server.initialize(version);
 const supervisor = new Supervisor(server, root);
+await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorBrief });
 
 const methods = {
   start: (params) => supervisor.start(params),

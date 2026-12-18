@@ -57,6 +57,7 @@ const LAST_ROUND = 4;
 const here = dirname(fileURLToPath(import.meta.url));
 const reviewScript = join(here, "review.mjs");
 const discordScript = join(here, "discord.mjs");
+const dispatchScript = join(here, "dispatch.mjs");
 
 function parseArgs(argv) {
   if (argv.length === 1 && argv[0] === "sweep") return { command: "sweep" };
@@ -296,8 +297,21 @@ function backToReview(pr, opts) {
 }
 
 // A coder marks its pull request draft while it works on fixes, and ready when done. A draft's head
-// may be a half-done step, so nothing is reviewed or recorded until it is ready.
-function waitForCoder(pr) {
+// may be a half-done step, so nothing is reviewed or recorded until it is ready. A coder that stopped
+// partway (a usage limit, a restart) leaves the pull request a draft, so when no coder is recorded for
+// the ticket the coordinator is told to dispatch one on the pull request, as for an `answer` whose coder is gone.
+function waitForCoder(pr, state, opts) {
+  const coderRunning = (readCistack("status.json").agents ?? []).some((a) => a.role === "coder" && a.issue === pr.issue);
+  const { latest, answers } = state;
+  const thread = readCistack("status.json").threads?.[pr.issue];
+  const dispatch = `node "${dispatchScript}" start --issue ${pr.issue} --pr ${pr.number} --owner ${opts.owner} --project ${opts.project}${thread ? ` --thread ${thread}` : ""}`;
+  const toAnswer = latest && failing(latest).length && !answers && !reviewPassed(pr);
+  const message = coderRunning
+    ? `Pull request #${pr.number} is a draft: its coder is still working on it. Wait for the coder to report or to mark it ready (\`gh pr ready ${pr.number}\`), then run \`next\` again. No review starts on a draft.`
+    : [
+        `Pull request #${pr.number} is a draft and no coder is recorded for #${pr.issue}: the coder that marked it draft stopped partway (a usage limit, a restart). No review starts on a draft.`,
+        `Dispatch a coder on it, which continues in the ticket's worktree: \`${dispatch}\`, as for an \`answer\` whose coder is gone. Give it the brief${toAnswer ? " followed by `answerMessage`" : ", and tell it the pull request is a draft an earlier coder left, to finish the work and mark it ready"}. It marks the pull request ready when done; then run \`next\` again.`,
+      ].join(" ");
   return {
     pr: pr.number,
     issue: pr.issue,
@@ -305,14 +319,17 @@ function waitForCoder(pr) {
     head: pr.head,
     handler: "coder",
     action: "wait",
-    message: `Pull request #${pr.number} is a draft: its coder is still working on it. Wait for the coder to mark it ready (\`gh pr ready ${pr.number}\`), then run \`next\` again. No review starts on a draft.`,
+    coderRunning,
+    message,
+    ...(latest ? { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] } : {}),
+    ...(toAnswer ? { answerMessage: answerMessage(pr, latest) } : {}),
   };
 }
 
 function next(opts) {
   const pr = pullRequest(opts.pr);
-  if (pr.draft) return waitForCoder(pr);
   const state = progress(pr);
+  if (pr.draft) return waitForCoder(pr, state, opts);
   const { verdicts, latest, answers } = state;
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
   const capped = state.action !== "passed" && verdicts.length >= LAST_ROUND && !opts.ownerOk;

@@ -3,15 +3,30 @@
 // helper's turn ends, as Claude Code's task notification does.
 //
 // A report is a new turn on the coordinator's thread. A thread takes one turn at a time, so a
-// report that comes while the coordinator is mid-turn, or before any coordinator exists, waits.
+// report that comes while the coordinator is mid-turn waits.
+//
+// The socket (scripts/supervisor.mjs) answers to any process that can reach it, and a Codex coder
+// has network access, so it is never trusted to name a role or a place. The supervisor starts the
+// coordinator's session itself, and a coder session starts only in a worktree that dispatch.mjs
+// recorded a coder for in .cistack/status.json, which a coder can't write.
 
-import { recordSession, sessions } from "./codex-sessions.mjs";
-import { STARTABLE, sandboxFor } from "./codex-sandbox.mjs";
+import { realpathSync } from "node:fs";
+import { recordSession } from "./codex-sessions.mjs";
+import { sandboxFor } from "./codex-sandbox.mjs";
+import { readCistack } from "./project.mjs";
+
+const realOrNull = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
 
 export class Supervisor {
   #server;
   #root;
-  // thread id -> {name, role, policy, active, last}
+  // thread id -> {name, role, worktree, policy, active, last}
   #threads = new Map();
   #coordinator = null;
   #reports = [];
@@ -22,31 +37,36 @@ export class Supervisor {
     server.onNotification((method, params) => this.#notified(method, params));
   }
 
-  // Starts a session. `brief`, when given, is its first turn.
-  async start({ role, model, worktree, name, brief }) {
-    if (!STARTABLE.includes(role)) throw new Error(`A ${role} session isn't started by this script yet. It starts ${STARTABLE.join(" and ")} sessions.`);
-    if (role === "coder" && !worktree) throw new Error("A coder session needs --worktree: the one place it writes.");
-    if (!model) throw new Error(`A ${role} session needs a model.`);
-    const sandbox = sandboxFor(role, { worktree, root: this.#root });
-    const sessionName = name ?? this.#nameFor(role);
-    if ([...this.#threads.values()].some((thread) => thread.name === sessionName)) throw new Error(`A session named ${sessionName} already exists.`);
-
-    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack" });
-    // Recorded before its first turn, so a guard sees the role from its first tool call.
-    recordSession(thread.id, { name: sessionName, role, worktree: sandbox.cwd, model });
-    this.#threads.set(thread.id, { name: sessionName, role, policy: sandbox.policy, active: false, last: null });
-    if (role === "coordinator") {
-      this.#coordinator = thread.id;
-      this.#deliver();
-    }
-    if (brief) await this.#turn(thread.id, brief);
-    return { name: sessionName, role, thread: thread.id, model, worktree: sandbox.cwd };
+  // The coordinator's session, started by the supervisor itself. `brief`, when given, is its first turn.
+  startCoordinator({ model, brief }) {
+    return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief });
   }
 
-  #nameFor(role) {
-    if (role === "coordinator") return "coordinator";
-    const taken = Object.values(sessions()).filter((s) => s.role === role).length;
-    return `${role}-${taken + 1}`;
+  // What a script may ask for over the socket: a session for a coder, in its ticket's worktree.
+  async start({ role, model, worktree, brief }) {
+    if (role === "coordinator") throw new Error("A script can't start a coordinator session: the supervisor starts it itself.");
+    if (role !== "coder") throw new Error(`A ${role} session isn't started by this script yet. It starts coder sessions.`);
+    if (!worktree) throw new Error("A coder session needs --worktree: the one place it writes.");
+    if (!model) throw new Error("A coder session needs a model.");
+    const real = realOrNull(worktree);
+    const coder = (readCistack("status.json").agents ?? []).find((a) => a.role === "coder" && a.worktree && realOrNull(a.worktree) === real);
+    if (!real || !coder) {
+      throw new Error(`No coder is recorded for ${worktree} in .cistack/status.json. A coder session starts only in the worktree dispatch.mjs made for its ticket, never in the main checkout.`);
+    }
+    if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === "coder")) {
+      throw new Error(`${real} already has a session (${coder.name}).`);
+    }
+    return this.#open({ role, name: coder.name, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
+  }
+
+  async #open({ role, name, model, sandbox, brief }) {
+    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack" });
+    // Recorded before its first turn, so a guard sees the role from its first tool call.
+    recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
+    this.#threads.set(thread.id, { name, role, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });
+    if (role === "coordinator") this.#coordinator = thread.id;
+    if (brief) await this.#turn(thread.id, brief);
+    return { name, role, thread: thread.id, model, worktree: sandbox.cwd };
   }
 
   async #turn(threadId, text) {

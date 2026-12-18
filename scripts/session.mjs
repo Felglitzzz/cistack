@@ -3,14 +3,14 @@
 // Codex hooks. Run it inside the target project.
 //
 // Usage:
-//   node scripts/session.mjs start --role coder --worktree <path> [--model <name>] [--name <name>] [--brief-file <path>]
-//   node scripts/session.mjs start --role coordinator [--model <name>] [--name <name>] [--brief-file <path>]
-//     Opens a thread of the supervisor's Codex app-server on the role's Codex model (settings.mjs;
-//     --model overrides it), carrying its role and sandbox: a coder in its worktree, with the
-//     repository's git directory and the network, the coordinator with full access. With
-//     --brief-file, the file's text is the session's first turn. Prints the session as JSON, with
-//     its `name`. When a helper's turn ends, the supervisor gives its final message to the
-//     coordinator session as a new turn that names the helper.
+//   node scripts/session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>]
+//     Opens a thread of the supervisor's Codex app-server on the coder's Codex model (settings.mjs;
+//     --model overrides it), carrying its role and its sandbox: its worktree, the repository's git
+//     directory and the network. The worktree must be the one dispatch.mjs made for the coder, which
+//     .cistack/status.json records; the coder's name is the one dispatch gave it. With --brief-file, the
+//     file's text is the session's first turn. Prints the session as JSON, with its `name`. When the
+//     coder's turn ends, the supervisor gives its final message to the coordinator session as a new
+//     turn that names the coder. The coordinator's own session is started by the supervisor, not here.
 //   node scripts/session.mjs hooks
 //     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
 //   node scripts/session.mjs install-hooks
@@ -28,13 +28,13 @@ import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role <role> [--worktree <path>] [--model <name>] [--name <name>] [--brief-file <path>] | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i];
-    if (!["--role", "--worktree", "--model", "--name", "--brief-file"].includes(flag) || !args[i + 1]) die(USAGE);
+    if (!["--role", "--worktree", "--model", "--brief-file"].includes(flag) || !args[i + 1]) die(USAGE);
     opts[flag.slice(2)] = args[i + 1];
   }
   if (!opts.role) die(USAGE);
@@ -70,7 +70,7 @@ async function start(args) {
     }
   }
   const model = opts.model ?? modelFor(opts.role, "codex");
-  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, name: opts.name, brief });
+  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, brief });
   if (!answer.ok) die(answer.error);
   console.log(JSON.stringify(answer.result, null, 2));
 }

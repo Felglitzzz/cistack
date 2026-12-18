@@ -734,18 +734,46 @@ test("the reviewer's brief keeps it clear of the merge guard: read with Read and
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });
 
+const coderRecorded = { threads: { 41: "999" }, agents: [{ name: "coder-1", role: "coder", issue: 41, worktree: "/tmp/ticket-41", branch: "ticket/41-export-button" }] };
+
 test("next on a draft pull request says to wait for the coder, starts no review and makes no worktree", (t) => {
-  const p = project(t);
+  const p = project(t, { status: coderRecorded });
   p.patchPr({ isDraft: true });
   const json = p.next();
   assert.equal(json.action, "wait");
   assert.equal(json.handler, "coder");
+  assert.equal(json.coderRunning, true);
   assert.match(json.message, /draft/);
   assert.match(json.message, /ready/);
   assert.equal("brief" in json, false);
   assert.equal("model" in json, false);
   assert.deepEqual(p.reviewWorktrees(), []);
   assert.equal(p.status().reviewRounds, undefined, "no round is recorded for a draft");
+});
+
+test("a draft with no coder recorded for its ticket says so and how to carry on: dispatch one on the pull request, with the latest findings", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([finding("risk")])));
+  p.patchPr({ isDraft: true });
+  const json = p.next();
+  assert.equal(json.action, "wait");
+  assert.equal(json.coderRunning, false);
+  assert.match(json.message, /no coder is recorded for #41/);
+  assert.match(json.message, /dispatch\.mjs" start --issue 41 --pr 60 --owner acme --project 7/);
+  assert.match(json.message, /draft/);
+  assert.equal(json.findings.length, 1);
+  assert.match(json.answerMessage, /R1-1/, "the findings the new coder is sent");
+  assert.equal("brief" in json, false);
+  assert.deepEqual(p.reviewWorktrees(), []);
+});
+
+test("a draft with no findings to answer and no coder says to dispatch one to finish the work", (t) => {
+  const p = project(t);
+  p.patchPr({ isDraft: true });
+  const json = p.next();
+  assert.equal(json.coderRunning, false);
+  assert.match(json.message, /dispatch\.mjs" start --issue 41 --pr 60/);
+  assert.equal("answerMessage" in json, false);
 });
 
 test("next on the same pull request once it is ready says a review is due at its head", (t) => {

@@ -14,7 +14,7 @@
 // Usage:
 //   node scripts/review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok]
 //     For the coordinator: what the pull request needs now (review, answer, passed or
-//     escalate), the brief and model for a fresh reviewer (its worktree is made for the round)
+//     escalate, or wait while the pull request is a draft), the brief and model for a fresh reviewer (its worktree is made for the round)
 //     or the message for the coder, and
 //     `offerAdvisor` when the coordinator takes over at round 3. A push after a pass moves
 //     the ticket back to In review.
@@ -295,8 +295,23 @@ function backToReview(pr, opts) {
   move(ghJson(["issue", "view", String(pr.issue), "--json", "url"]).url);
 }
 
+// A coder marks its pull request draft while it works on fixes, and ready when done. A draft's head
+// may be a half-done step, so nothing is reviewed or recorded until it is ready.
+function waitForCoder(pr) {
+  return {
+    pr: pr.number,
+    issue: pr.issue,
+    url: pr.url,
+    head: pr.head,
+    handler: "coder",
+    action: "wait",
+    message: `Pull request #${pr.number} is a draft: its coder is still working on it. Wait for the coder to mark it ready (\`gh pr ready ${pr.number}\`), then run \`next\` again. No review starts on a draft.`,
+  };
+}
+
 function next(opts) {
   const pr = pullRequest(opts.pr);
+  if (pr.draft) return waitForCoder(pr);
   const state = progress(pr);
   const { verdicts, latest, answers } = state;
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);

@@ -31,6 +31,8 @@ Use the `cistack:tdd` skill. The seams to test at are the ones in the spec's Tes
 
 Run typechecking and single test files often.
 
+Push your branch after each step: when a step of the ticket is done and committed, run `git -C "<worktree>" push -u origin <branch>`, so little is lost if the engine you run on runs out and another takes over in this worktree. Commit and push a step only when it leaves the tests passing; the agreed checks of step 4 still run before the pull request opens.
+
 ## 4. Commit and run the agreed checks
 
 Commit in the style of the repository's history, staging with `git add -A`. Then run the test, lint, build and end-to-end commands from `docs/agents/commands.md`, skipping those that say `none`. A run from before the commit doesn't count, even on the same files: the commit you name in the pull request must be one you ran them on. Open the pull request only when they pass, and run them again after any later commit.
@@ -56,6 +58,16 @@ Closes #<ticket number>
 
 Then report. Review and QA are other roles' work; don't review your own pull request.
 
+## Draft while you work on fixes
+
+Once your pull request is open, its state tells the review loop whether your head is final. While you work on findings, QA failures or a merge conflict, keep it a draft, and mark it ready only when you are done:
+
+- Before you change anything for an answer, mark it draft: `gh pr ready <number> --undo`. A draft's head is never reviewed, so a half-done step you push can't be.
+- Push after each step, as in step 3.
+- When the fixes are pushed and the agreed checks pass on the head, mark it ready: `gh pr ready <number>`, then post your marks (if there are any) and report. The review loop reviews only a ready pull request.
+
+Leave it ready if you have nothing to change (every finding disputed or duplicate, say): you never marked it draft.
+
 ## Answering a review
 
 The coordinator comes back to you, or dispatches you, with a review round's findings. Check each one against the code before you act on it: a reviewer can be wrong. Give every finding one mark:
@@ -66,11 +78,11 @@ The coordinator comes back to you, or dispatches you, with a review round's find
 
 Don't change code you believe is right to get a pass. A fresh reviewer rules on your disputes next round.
 
-Commit your fixes, run the agreed checks on the new commit as in step 4, push, and update the commit and results in the pull request's body. Then post your marks with the command in the message, and report.
+Mark the pull request draft before you start on the fixes. Commit your fixes, run the agreed checks on the new commit as in step 4, push, and update the commit and results in the pull request's body. Mark the pull request ready, then post your marks with the command in the message, and report.
 
 ## Answering a failed QA run
 
-The coordinator sends what QA found failing. Check each one against the code and, where you can, run it yourself. Fix what stands with the `cistack:tdd` skill, run the agreed checks on the new commit, push, and update the commit and results in the pull request's body. If you believe one is wrong, give your evidence instead of changing the code. Then report: what you did about each, the pushed commit and the checks' results. There are no marks to post.
+The coordinator sends what QA found failing. Check each one against the code and, where you can, run it yourself. Mark the pull request draft, fix what stands with the `cistack:tdd` skill, run the agreed checks on the new commit, push, update the commit and results in the pull request's body, and mark it ready. If you believe one is wrong, give your evidence instead of changing the code. Then report: what you did about each, the pushed commit and the checks' results. There are no marks to post.
 
 ## Resolving a merge conflict
 
@@ -83,4 +95,4 @@ With several coders at work, another pull request often changes the lines yours 
 5. **Push your own branch, safely.** `git -C "<worktree>" push --force-with-lease origin <branch>`: only your ticket's branch, never the base, and never plain `--force`. If it is refused because the branch moved, fetch it and look at what is there before you try again.
 6. **Say how you resolved it.** Add a `## Conflict resolution` section to the pull request's body: each conflicting file, the pull request it conflicted with, and in a line how you kept both. Update the commit and the checks' results in the body too. The reviewer uses this list to check that nothing was lost.
 
-Then report as for a review round: `ANSWERED #<number>`, with the files, how each was resolved, the pushed commit and the checks' results. The head is new, so a fresh review follows.
+Mark the pull request draft before you rebase and ready again once you have pushed and the checks pass. Then report as for a review round: `ANSWERED #<number>`, with the files, how each was resolved, the pushed commit and the checks' results. The head is new, so a fresh review follows.

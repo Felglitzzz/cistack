@@ -12,10 +12,11 @@ export const failing = ({ checklist }) => CHECKLIST.filter((item) => checklist[i
 
 // A pull request as GitHub has it, open or not. `selector` is a number, URL or branch.
 export function fetchPullRequest(selector) {
-  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments"]);
+  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments"]);
   return {
     number: pr.number,
     state: pr.state,
+    draft: pr.isDraft === true,
     issue: pr.closingIssuesReferences[0]?.number,
     url: pr.url,
     head: pr.headRefOid,

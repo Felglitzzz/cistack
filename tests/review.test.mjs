@@ -733,3 +733,36 @@ test("the reviewer's brief keeps it clear of the merge guard: read with Read and
   assert.match(brief, /Read and Grep tools/);
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });
+
+test("next on a draft pull request says to wait for the coder, starts no review and makes no worktree", (t) => {
+  const p = project(t);
+  p.patchPr({ isDraft: true });
+  const json = p.next();
+  assert.equal(json.action, "wait");
+  assert.equal(json.handler, "coder");
+  assert.match(json.message, /draft/);
+  assert.match(json.message, /ready/);
+  assert.equal("brief" in json, false);
+  assert.equal("model" in json, false);
+  assert.deepEqual(p.reviewWorktrees(), []);
+  assert.equal(p.status().reviewRounds, undefined, "no round is recorded for a draft");
+});
+
+test("next on the same pull request once it is ready says a review is due at its head", (t) => {
+  const p = project(t);
+  p.patchPr({ isDraft: true });
+  assert.equal(p.next().action, "wait");
+  p.patchPr({ isDraft: false });
+  const json = p.next();
+  assert.equal(json.action, "review");
+  assert.equal(json.head, HEAD);
+  assert.ok(json.brief);
+});
+
+test("a draft pull request is waited on even after a push that follows a pass", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict()));
+  p.patchPr({ isDraft: true, head: "b".repeat(40) });
+  assert.equal(p.next().action, "wait");
+  assert.equal(p.column(), null, "the ticket is not moved while the coder works");
+});

@@ -11,7 +11,7 @@ Every step starts with the script. It reads the rounds from the pull request and
 node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" next --pr <n> --owner <owner> --project <number>
 ```
 
-The board's owner and number are in `docs/agents/issue-tracker.md`. Run it after every push to the pull request, too: a push after a pass moves the ticket back to In review.
+The board's owner and number are in `docs/agents/issue-tracker.md`. Run it after every push to the pull request, too: a push after a pass moves the ticket back to In review. The review loop reviews only a ready pull request: a coder keeps its pull request a draft while it works on fixes.
 
 Do what `action` says, then run it again. Exit code 4 means the pull request can't be reviewed, and says why: tell the owner.
 
@@ -22,6 +22,7 @@ Do what `action` says, then run it again. Exit code 4 means the pull request can
   node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" start --issue <ticket> --role reviewer
   ```
   Then start it with the Agent tool: `subagent_type` `cistack:reviewer`, `name` set to the `name` route.mjs printed, `model` set to the `model` review.mjs printed, `run_in_background` true, and the `brief` as the prompt, word for word. When route.mjs printed `add` (the owner's messages for the reviewer), put it under the brief, word for word. One new agent every round: never send an earlier reviewer a message, and add nothing about earlier rounds. The one thing you send a running reviewer is the owner's message that `route.mjs message` routes to it. When it reports, run `next` again. If it ended without posting a verdict, run `route.mjs stop --issue <ticket> --role reviewer`, which keeps the owner's messages for the next one, and start another from the top of this step. After a second failure, tell the owner what it said.
+- **`wait`**: the pull request is a draft, so its coder is still working on fixes and its head may be half done. Start no reviewer. Wait for the coder to report, or for it to mark the pull request ready, then run `next` again. Don't mark it ready for the coder.
 - **`answer`**: send `message` to the ticket's coder with SendMessage, word for word. It fixes, pushes and posts its marks. If that coder is gone, remove its entry from `agents` in `.cistack/status.json` and start one with
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.mjs" start --issue <ticket> --pr <n> --owner <owner> --project <number> --thread <thread-id>`,
   then dispatch it as `cistack:dispatch` does (with the `model` it printed), with the `brief` followed by `message` as its prompt. If that script says to wait (exit code 5), the coder limit or a shared resource is taken: tell the owner, and send the answer when it frees. A coder that ends without posting its marks gets the reason put right and the message again.

@@ -65,7 +65,7 @@ export class Supervisor {
     if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === "coder")) {
       throw new Error(`${real} already has a session (${coder.name}).`);
     }
-    return this.#open({ role, name: coder.name, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
+    return this.#open({ role, name: coder.name, branch: coder.branch, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
   }
 
   // The coder's commits are made here, outside its sandbox, because Codex keeps a worktree's git directory
@@ -80,6 +80,39 @@ export class Supervisor {
   async commit({ session, messageFile }) {
     const coder = this.#coder(session);
     return this.#git(coder, ["commit", "-F", this.#messageFile(coder, messageFile)]);
+  }
+
+  // Fetch, push and rebase go through here for the same reason: they write the git directory. Fetch is
+  // from origin only. Push sends the branch checked out in the session's worktree, which must be a ticket's
+  // branch, to the same name on origin, never a name or refspec a caller gives (so never the base branch).
+  // Rebase puts the ticket's commits on origin's copy of a base branch, and resumes or abandons one that
+  // stopped on a conflict, which the coder resolves in its worktree and stages with `add`.
+  fetch({ session }) {
+    return this.#git(this.#coder(session), ["fetch", "origin"]);
+  }
+
+  async push({ session, forceWithLease }) {
+    const coder = this.#coder(session);
+    const branch = (await this.#git(coder, ["branch", "--show-current"])).output;
+    if (!branch.startsWith("ticket/") || (coder.branch && coder.branch !== branch)) {
+      throw new Error(`${coder.name}'s worktree has ${branch ? `${JSON.stringify(branch)} checked out` : "no branch checked out"}, not its ticket branch (${coder.branch ?? "ticket/<n>-..."}), so nothing is pushed.`);
+    }
+    return this.#git(coder, ["push", ...(forceWithLease === true ? ["--force-with-lease"] : []), "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+  }
+
+  async rebase({ session, base, action }) {
+    const coder = this.#coder(session);
+    if (action === "continue") return this.#git(coder, ["-c", "core.editor=true", "rebase", "--continue"]);
+    if (action === "abort") return this.#git(coder, ["rebase", "--abort"]);
+    if (action !== undefined || typeof base !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base) || base.includes("..")) {
+      throw new Error("Rebase takes a base branch of origin's (say `--base main`), or --continue or --abort.");
+    }
+    try {
+      await this.#git(coder, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`]);
+    } catch {
+      throw new Error(`There is no origin/${base} here. Fetch first, and name a branch of origin's.`);
+    }
+    return this.#git(coder, ["-c", "core.editor=true", "rebase", `refs/remotes/origin/${base}`]);
   }
 
   #coder(name) {
@@ -100,18 +133,18 @@ export class Supervisor {
 
   async #git(coder, args) {
     try {
-      const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 60_000, maxBuffer: 1 << 20 });
+      const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 120_000, maxBuffer: 1 << 20 });
       return { output: stdout.trim() };
     } catch (error) {
       throw new Error(`git ${args[0]} failed: ${[error.stderr, error.stdout].filter(Boolean).join("\n").trim() || error.message}`);
     }
   }
 
-  async #open({ role, name, model, sandbox, brief }) {
+  async #open({ role, name, branch, model, sandbox, brief }) {
     const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack" });
     // Recorded before its first turn, so a guard sees the role from its first tool call.
     recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
-    this.#threads.set(thread.id, { name, role, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });
+    this.#threads.set(thread.id, { name, role, branch, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });
     if (role === "coordinator") this.#coordinator = thread.id;
     if (brief) await this.#turn(thread.id, brief);
     return { name, role, thread: thread.id, model, worktree: sandbox.cwd };

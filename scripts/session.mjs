@@ -19,6 +19,16 @@
 //     message file is one you wrote with the Write tool inside your worktree (in .cistack/), by its absolute
 //     path. Git's hooks don't run on these commits, so run the project's checks yourself first. Prints git's
 //     output as JSON. Push your branch yourself, as always.
+//   node scripts/session.mjs fetch --session <name>
+//   node scripts/session.mjs push --session <name> [--force-with-lease]
+//   node scripts/session.mjs rebase --session <name> --base <branch> | --continue | --abort
+//     Also for a coder, for the same reason: they write the git directory. `fetch` is `git fetch origin`.
+//     `push` sends the ticket branch checked out in the coder's worktree to the same name on origin (a
+//     branch that isn't a `ticket/` one is refused, and you can't name another), with --force-with-lease
+//     after a rebase. `rebase --base main` puts your commits on origin's `main` (fetch first); when it
+//     stops on a conflict, resolve the files in your worktree, stage them with `add`, and run
+//     `rebase --continue`, or `rebase --abort` to give up. No hooks or editor run, and only PATH, HOME
+//     and LANG reach git, so an ssh agent is not passed on.
 //   node scripts/session.mjs hooks
 //     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
 //   node scripts/session.mjs install-hooks
@@ -36,7 +46,7 @@ import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | add --session <name> | commit --session <name> --message-file <path> | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
@@ -86,13 +96,21 @@ async function start(args) {
 // add and commit: a flag and its value, each.
 async function commitWork(command, args) {
   const opts = {};
-  const allowed = command === "add" ? ["--session"] : ["--session", "--message-file"];
-  for (let i = 0; i < args.length; i += 2) {
-    if (!allowed.includes(args[i]) || !args[i + 1]) die(USAGE);
-    opts[args[i].slice(2)] = args[i + 1];
+  const valued = { add: ["--session"], commit: ["--session", "--message-file"], fetch: ["--session"], push: ["--session"], rebase: ["--session", "--base"] }[command];
+  const switches = { push: ["--force-with-lease"], rebase: ["--continue", "--abort"] }[command] ?? [];
+  for (let i = 0; i < args.length; i++) {
+    if (switches.includes(args[i])) opts[args[i].slice(2)] = true;
+    else if (valued.includes(args[i]) && args[i + 1]) opts[args[i++].slice(2)] = args[i];
+    else die(USAGE);
   }
-  if (!opts.session || (command === "commit" && !opts["message-file"])) die(USAGE);
-  const answer = await ask(command, { session: opts.session, ...(command === "commit" ? { messageFile: resolve(opts["message-file"]) } : {}) });
+  const chosen = ["base", "continue", "abort"].filter((name) => opts[name]);
+  if (!opts.session || (command === "commit" && !opts["message-file"]) || (command === "rebase" && chosen.length !== 1)) die(USAGE);
+  const answer = await ask(command, {
+    session: opts.session,
+    ...(command === "commit" ? { messageFile: resolve(opts["message-file"]) } : {}),
+    ...(command === "push" && opts["force-with-lease"] ? { forceWithLease: true } : {}),
+    ...(command === "rebase" ? (opts.base ? { base: opts.base } : { action: opts.continue ? "continue" : "abort" }) : {}),
+  });
   if (!answer.ok) die(answer.error);
   console.log(JSON.stringify(answer.result, null, 2));
 }
@@ -100,7 +118,7 @@ async function commitWork(command, args) {
 const [command, ...args] = process.argv.slice(2);
 if (command === "start") {
   await start(args);
-} else if (command === "add" || command === "commit") {
+} else if (["add", "commit", "fetch", "push", "rebase"].includes(command)) {
   await commitWork(command, args);
 } else if (command === "hooks" && !args.length) {
   console.log(JSON.stringify(codexHooks(), null, 2));

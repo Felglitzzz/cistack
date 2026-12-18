@@ -29,6 +29,11 @@ function project(t, { reply = "ok", status, slow } = {}) {
   writeFileSync(join(repo, "docs/agents/issue-tracker.md"), "# Issue tracker\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
+  const origin = join(root, "origin.git");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "push", "-q", "origin", "main");
+  git(repo, "fetch", "-q", "origin");
   const worktree = join(repo, ".worktrees/ticket-87");
   const other = join(repo, ".worktrees/ticket-88");
   git(repo, "worktree", "add", "-q", "-b", "ticket/87-x", worktree);
@@ -36,7 +41,7 @@ function project(t, { reply = "ok", status, slow } = {}) {
   mkdirSync(join(repo, ".cistack"));
   writeFileSync(
     join(repo, ".cistack/status.json"),
-    JSON.stringify({ agents: [{ name: "coder-1", role: "coder", issue: 87, worktree }, { name: "coder-2", role: "coder", issue: 88, worktree: other }], coderCount: 2 }),
+    JSON.stringify({ agents: [{ name: "coder-1", role: "coder", issue: 87, worktree, branch: "ticket/87-x" }, { name: "coder-2", role: "coder", issue: 88, worktree: other, branch: "ticket/88-y" }], coderCount: 2 }),
   );
 
   const bin = join(root, "bin");
@@ -61,7 +66,7 @@ function project(t, { reply = "ok", status, slow } = {}) {
     }
     assert.fail(`Waited for ${what}, and it didn't happen. The app-server was sent: ${JSON.stringify(received().map((m) => m.method))}`);
   };
-  return { root, repo, worktree, other, env, session, received, registry, turnsOn, settle };
+  return { root, repo, origin, worktree, other, env, session, received, registry, turnsOn, settle };
 }
 
 const COORDINATOR = "thr_1";
@@ -447,4 +452,149 @@ test("a commit with nothing staged says what git said and makes no commit", asyn
   assert.equal(r.code, 1);
   assert.match(r.stderr, /nothing to commit|no changes/i);
   assert.equal(git(p.worktree, "log", "-1", "--format=%s"), "init");
+});
+
+// Fetch, push and rebase go through the supervisor too: they write the git directory, which the sandbox keeps
+// read-only. Each is fixed, and only for the session's own ticket branch and origin.
+
+// Another clone of origin, where the base branch moves on.
+function moveOn(p, files, message = "Someone else's change") {
+  const clone = join(p.root, "elsewhere");
+  if (!existsSync(clone)) git(p.root, "clone", "-q", p.origin, clone);
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(clone, path), text);
+  git(clone, "add", "-A");
+  git(clone, "commit", "-q", "-m", message);
+  git(clone, "push", "-q", "origin", "main");
+  return git(clone, "rev-parse", "HEAD");
+}
+
+async function committed(p, files, name = "coder-1", tree = p.worktree) {
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(tree, path), text);
+  assert.equal(p.session("add", "--session", name).code, 0);
+  mkdirSync(join(tree, ".cistack"), { recursive: true });
+  const file = join(tree, ".cistack/message.txt");
+  writeFileSync(file, "Add the export button\n");
+  const r = p.session("commit", "--session", name, "--message-file", file);
+  assert.equal(r.code, 0, r.stderr);
+}
+
+test("fetch brings in origin's branches and nothing from another remote, with hooks off", async (t) => {
+  const p = project(t);
+  const elsewhere = join(p.root, "not-origin.git");
+  git(p.root, "init", "-q", "--bare", "-b", "main", elsewhere);
+  git(p.repo, "remote", "add", "other", elsewhere);
+  const marker = join(p.root, "hook-ran");
+  writeFileSync(join(p.repo, ".git/hooks/reference-transaction"), `#!/bin/sh\ntouch "${marker}"\n`);
+  chmodSync(join(p.repo, ".git/hooks/reference-transaction"), 0o755);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  const moved = moveOn(p, { "base.js": "x\n" });
+  const r = p.session("fetch", "--session", "coder-1");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(p.repo, "rev-parse", "origin/main"), moved);
+  assert.equal(existsSync(marker), false, "no hook ran");
+  assert.equal(git(p.repo, "for-each-ref", "refs/remotes/other"), "", "only origin is fetched");
+});
+
+test("push sends the session's own ticket branch to origin and updates its remote-tracking ref, and a request can't name another", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  await committed(p, { "export.js": "x\n" });
+  const marker = join(p.root, "hook-ran");
+  writeFileSync(join(p.repo, ".git/hooks/pre-push"), `#!/bin/sh\ntouch "${marker}"\n`);
+  chmodSync(join(p.repo, ".git/hooks/pre-push"), 0o755);
+
+  const r = await rawRequest(p, "push", { session: "coder-1", branch: "main", refspec: "HEAD:main", remote: "other", worktree: p.repo });
+  assert.equal(r.ok, true, r.error);
+  const head = git(p.worktree, "rev-parse", "HEAD");
+  assert.equal(git(p.origin, "rev-parse", "ticket/87-x"), head);
+  assert.equal(git(p.repo, "rev-parse", "origin/ticket/87-x"), head, "the remote-tracking ref is updated");
+  assert.equal(git(p.origin, "rev-parse", "main"), git(p.repo, "rev-parse", "main"), "the base branch is untouched");
+  assert.equal(existsSync(marker), false, "no hook ran");
+});
+
+test("push refuses a branch that isn't a ticket's, so it can't reach the base branch", async (t) => {
+  const p = project(t);
+  const release = join(p.repo, ".worktrees/release");
+  git(p.repo, "worktree", "add", "-q", "-b", "release", release);
+  const status = JSON.parse(readFileSync(join(p.repo, ".cistack/status.json"), "utf8"));
+  status.agents.push({ name: "coder-3", role: "coder", issue: 90, worktree: release, branch: "release" });
+  writeFileSync(join(p.repo, ".cistack/status.json"), JSON.stringify(status));
+  await serve(t, p);
+  assert.equal(p.session("start", "--role", "coder", "--worktree", release, "--model", "m").code, 0);
+  const r = p.session("push", "--session", "coder-3");
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /ticket branch/);
+  assert.equal(git(p.origin, "branch", "--list", "release"), "");
+});
+
+test("push needs --force-with-lease to rewrite what it pushed, and rebase brings in the base branch's new work", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  await committed(p, { "export.js": "x\n" });
+  assert.equal(p.session("push", "--session", "coder-1").code, 0);
+  const moved = moveOn(p, { "base.js": "x\n" });
+  assert.equal(p.session("fetch", "--session", "coder-1").code, 0);
+  const rebased = p.session("rebase", "--session", "coder-1", "--base", "main");
+  assert.equal(rebased.code, 0, rebased.stderr);
+  assert.equal(git(p.worktree, "rev-parse", "HEAD~1"), moved, "the coder's commit sits on origin's new main");
+  const plain = p.session("push", "--session", "coder-1");
+  assert.equal(plain.code, 1, "a rewritten branch isn't pushed without the lease");
+  const forced = p.session("push", "--session", "coder-1", "--force-with-lease");
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.equal(git(p.origin, "rev-parse", "ticket/87-x"), git(p.worktree, "rev-parse", "HEAD"));
+});
+
+test("a rebase that conflicts stops for the coder to resolve it, then continues or aborts, with no editor and no hooks", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  await committed(p, { "app.js": "ours\n" });
+  const marker = join(p.root, "hook-ran");
+  writeFileSync(join(p.repo, ".git/hooks/post-rewrite"), `#!/bin/sh\ntouch "${marker}"\n`);
+  chmodSync(join(p.repo, ".git/hooks/post-rewrite"), 0o755);
+  moveOn(p, { "app.js": "theirs\n" });
+  assert.equal(p.session("fetch", "--session", "coder-1").code, 0);
+
+  const conflict = p.session("rebase", "--session", "coder-1", "--base", "main");
+  assert.equal(conflict.code, 1);
+  assert.match(conflict.stderr, /CONFLICT/);
+  assert.match(readFileSync(join(p.worktree, "app.js"), "utf8"), /<<<<<<</);
+  const aborted = p.session("rebase", "--session", "coder-1", "--abort");
+  assert.equal(aborted.code, 0, aborted.stderr);
+  assert.equal(readFileSync(join(p.worktree, "app.js"), "utf8"), "ours\n");
+
+  assert.equal(p.session("rebase", "--session", "coder-1", "--base", "main").code, 1);
+  writeFileSync(join(p.worktree, "app.js"), "both\n");
+  assert.equal(p.session("add", "--session", "coder-1").code, 0);
+  const continued = p.session("rebase", "--session", "coder-1", "--continue");
+  assert.equal(continued.code, 0, continued.stderr);
+  assert.equal(readFileSync(join(p.worktree, "app.js"), "utf8"), "both\n");
+  assert.match(git(p.worktree, "log", "--format=%s"), /Someone else's change/);
+  assert.equal(existsSync(marker), false, "no hook ran");
+});
+
+test("rebase takes one of a base branch of origin's, --continue or --abort, and nothing else", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  for (const args of [["--base", "-x"], ["--base", "a b"], ["--base", "../main"], ["--base", "nonexistent"], [], ["--base", "main", "--abort"], ["--onto", "main"]]) {
+    const r = p.session("rebase", "--session", "coder-1", ...args);
+    assert.equal(r.code, 1, args.join(" "));
+  }
+  assert.equal(git(p.worktree, "status", "--porcelain=v2", "--branch").includes("rebase"), false);
+});
+
+test("fetch, push and rebase are only for a live coder session", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  for (const command of [["fetch"], ["push"], ["rebase", "--abort"]]) {
+    for (const session of ["coordinator", "coder-9"]) {
+      const r = p.session(...command.slice(0, 1), "--session", session, ...command.slice(1));
+      assert.equal(r.code, 1, command.join(" "));
+      assert.match(r.stderr, /no coder session/i);
+    }
+  }
 });

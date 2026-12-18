@@ -79,6 +79,9 @@ const methods = {
   start: (params) => supervisor.start(params),
   add: (params) => supervisor.add(params),
   commit: (params) => supervisor.commit(params),
+  fetch: (params) => supervisor.fetch(params),
+  push: (params) => supervisor.push(params),
+  rebase: (params) => supervisor.rebase(params),
 };
 
 const listener = createServer((connection) => {

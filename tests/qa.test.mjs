@@ -807,6 +807,18 @@ test("start prints QA's configured model, and a changed model applies from the n
   assert.equal(p.ok(p.start()).model, "opus");
 });
 
+test("start prints QA's Codex model when Codex is the running engine, and with none set says so before anything is made", (t) => {
+  const p = project(t);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { qa: "opus" } }));
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  const missing = p.start();
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /No Codex model is set for qa/);
+  assert.deepEqual(JSON.parse(readFileSync(join(p.repo, ".cistack/status.json"), "utf8")).agents?.filter((a) => a.role === "qa") ?? [], []);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { qa: "opus" }, codexModels: { qa: "gpt-5.6-luna" } }));
+  assert.equal(p.ok(p.start()).model, "gpt-5.6-luna");
+});
+
 test("start names every QA run apart, so the owner's messages reach the one running", (t) => {
   const p = project(t);
   assert.equal(p.ok(p.start()).name, "qa-1");

@@ -309,8 +309,9 @@ function next(opts) {
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
   if (action === "review") {
+    const model = modelFor("reviewer");
     const worktree = createReviewWorktree(projectRoot(), pr, round);
-    Object.assign(result, { model: modelFor("reviewer"), brief: reviewerBrief(pr, round, worktree, state) });
+    Object.assign(result, { model, brief: reviewerBrief(pr, round, worktree, state) });
   }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
   if (action === "review" && round === 3) result.offerAdvisor = true;

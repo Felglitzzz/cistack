@@ -430,6 +430,25 @@ test("start prints the coder's configured model, and a changed model applies fro
   assert.equal(p.start(42).json.model, "opus");
 });
 
+test("start prints the coder's Codex model when Codex is the running engine, and Claude's when it is not", (t) => {
+  const p = project(t, { issues: three });
+  saveSettings(p, { models: { coder: "opus" }, codexModels: { coder: "gpt-5.6-terra" } });
+  assert.equal(p.start(41).json.model, "opus");
+  put(p.repo, ".cistack/engine.json", JSON.stringify({ engine: "codex" }));
+  assert.equal(p.start(42).json.model, "gpt-5.6-terra");
+});
+
+test("start with Codex running and no Codex coder model says so, and makes no worktree or record", (t) => {
+  const p = project(t, { issues: three });
+  saveSettings(p, { models: { coder: "opus" } });
+  put(p.repo, ".cistack/engine.json", JSON.stringify({ engine: "codex" }));
+  const r = p.start(41);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /No Codex model is set for coder/);
+  assert.equal(existsSync(join(p.repo, ".worktrees/ticket-41")), false);
+  assert.equal(existsSync(join(p.repo, ".cistack/status.json")), false, "no coder is recorded");
+});
+
 // Shared resources.
 
 const resourcesDoc = "# Environments\n\n## Shared resources\n\n- `database`: the local Postgres, one schema\n- `port 3000`: the dev server\n\n## Seed and cleanup\n";

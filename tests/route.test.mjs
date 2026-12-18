@@ -316,6 +316,13 @@ test("the advisor starts on the model the owner chose for it", (t) => {
   assert.equal(p.ticket(ask).model, "opus");
 });
 
+test("the advisor starts on its Codex model when Codex is the running engine", (t) => {
+  const p = project(t);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ models: { advisor: "opus" }, codexModels: { advisor: "gpt-5.6-terra" } }));
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  assert.equal(p.ticket(ask).model, "gpt-5.6-terra");
+});
+
 test("a message without a role never goes to the advisor, even while it runs", (t) => {
   const p = project(t, { agents: [coder(), advisorRun] });
   assert.equal(p.ticket("How far are you?").agent, "coder-2");

@@ -592,6 +592,18 @@ test("the reviewer's brief comes with its configured model, and a changed model 
   assert.equal(p.next().model, "fable");
 });
 
+test("the reviewer's model is its Codex one when Codex is the running engine, and with none set no worktree is made", (t) => {
+  const p = project(t);
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  const before = existsSync(join(p.repo, ".worktrees")) ? readdirSync(join(p.repo, ".worktrees")) : [];
+  const missing = p.run(["next", "--pr", "60", "--owner", "acme", "--project", "7"]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /No Codex model is set for reviewer/);
+  assert.deepEqual(existsSync(join(p.repo, ".worktrees")) ? readdirSync(join(p.repo, ".worktrees")) : [], before);
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { reviewer: "gpt-5.6-terra" } }));
+  assert.equal(p.next().model, "gpt-5.6-terra");
+});
+
 test("a round that isn't a review carries no model", (t) => {
   const p = project(t);
   p.ok(p.post(verdict([finding("risk")])));

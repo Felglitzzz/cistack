@@ -11,8 +11,8 @@
 // recorded a coder for in .cistack/status.json, which a coder can't write.
 
 import { execFile } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { recordSession } from "./codex-sessions.mjs";
 import { PROJECT_ROOT_MARKER, sandboxFor } from "./codex-sandbox.mjs";
@@ -66,10 +66,12 @@ export class Supervisor {
 
   // What a script may ask for over the socket: a session for a coder, in its ticket's worktree; for QA, in the
   // worktree qa.mjs made for its run; and for a reviewer, by the name route.mjs recorded for it.
-  async start({ role, model, worktree, name, brief }) {
+  async start({ role, model, worktree, name, briefFile }) {
     if (role === "coordinator") throw new Error("A script can't start a coordinator session: the supervisor starts it itself.");
     if (!["coder", "qa", "reviewer"].includes(role)) throw new Error(`A ${role} session isn't started by this script yet. It starts coder, QA and reviewer sessions.`);
     if (!model) throw new Error(`A ${role} session needs a model.`);
+    // Read here, never taken from the socket: see #textFrom.
+    const brief = briefFile === undefined ? undefined : this.#textFrom(briefFile, "brief");
     const agents = readCistack("status.json").agents ?? [];
     let recorded;
     let where;
@@ -91,7 +93,7 @@ export class Supervisor {
       if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === role)) {
         throw new Error(`${real} already has a session (${recorded.name}).`);
       }
-      where = sandboxFor(role, { worktree: real, root: this.#root });
+      where = sandboxFor(role, { worktree: real, root: this.#root, name: recorded.name });
     }
     return this.#open({ role, name: recorded.name, branch: recorded.branch, model, sandbox: where, brief });
   }
@@ -143,14 +145,31 @@ export class Supervisor {
     return this.#git(coder, ["-c", "core.editor=true", "rebase", `refs/remotes/origin/${base}`]);
   }
 
+  // The words a helper is given are the coordinator's. The socket answers to any process that can reach it, a
+  // coder or the pull request's own code run by QA included, so text is never taken from a request: it is read
+  // here, from a `brief-*.txt` or `send-*.txt` file directly in the project's .cistack/, which no helper's sandbox
+  // can write (the reviewer's is .cistack/review/, a folder below it, so a file there doesn't count).
+  #textFrom(given, kind) {
+    const folder = realOrNull(join(this.#root, ".cistack"));
+    const bad = (why) => new Error(`${JSON.stringify(given)} ${why}. A ${kind} is a ${kind}-*.txt file directly in ${join(this.#root, ".cistack")}/, written by the coordinator, and its absolute path.`);
+    if (typeof given !== "string" || !isAbsolute(given)) throw bad("isn't an absolute path");
+    const real = realOrNull(given);
+    if (!real) throw bad("can't be read");
+    if (!folder || dirname(real) !== folder || !new RegExp(`^${kind}(-[\\w.-]+)?\\.txt$`).test(basename(real))) throw bad("isn't one");
+    if (!lstatSync(real).isFile()) throw bad("isn't a file");
+    const text = readFileSync(real, "utf8").trim();
+    if (!text) throw bad("is empty");
+    return text;
+  }
+
   // A message for a running helper, by the name its script gave it (the `agent` route.mjs prints with
   // `deliver: send`). It joins the helper's turn when one is running, and starts a new one when it
   // has ended: a helper keeps its context, as it does when the Agent tool's SendMessage reaches it.
   // The coordinator is not one: a helper has the socket, and nothing it sends may steer the coordinator.
-  async send({ session, text }) {
+  async send({ session, file }) {
     const entry = typeof session === "string" ? [...this.#threads].find(([, thread]) => thread.role !== "coordinator" && thread.name === session) : undefined;
     if (!entry) throw new Error(`There is no running session named ${JSON.stringify(session)}. A message reaches a helper session this supervisor started, by the name its script gave it.`);
-    if (typeof text !== "string" || !text.trim()) throw new Error("There is no message to send: the text is empty.");
+    const text = this.#textFrom(file, "send");
     const [id, thread] = entry;
     if (thread.role === "coder") this.#unguarded(thread.worktree);
     if (thread.active && thread.turnId) {
@@ -210,11 +229,13 @@ export class Supervisor {
     if (role === "coder") this.#unguarded(sandbox.cwd);
     const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack", ...(sandbox.config ? { config: sandbox.config } : {}) });
     // Recorded before its first turn, so a guard sees the role from its first tool call.
-    recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
-    this.#threads.set(thread.id, { name, role, branch, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });
+    // The worktree a guard holds the session to is where it may write, which for QA is not its cwd.
+    const worktree = sandbox.worktree ?? sandbox.cwd;
+    recordSession(thread.id, { name, role, worktree, model });
+    this.#threads.set(thread.id, { name, role, branch, worktree, policy: sandbox.policy, active: false, last: null });
     if (role === "coordinator") this.#coordinator = thread.id;
     if (brief) await this.#turn(thread.id, brief);
-    return { name, role, thread: thread.id, model, worktree: sandbox.cwd };
+    return { name, role, thread: thread.id, model, worktree };
   }
 
   // A coder's thread is guarded only while its worktree isn't a project root for Codex: with the marker file in

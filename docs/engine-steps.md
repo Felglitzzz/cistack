@@ -22,7 +22,7 @@ The scripts print what to start it with (`name`, `model`, `brief` or `text`). St
 | reviewer | `node "${CLAUDE_PLUGIN_ROOT}/scripts/session.mjs" start --role reviewer --name <the name route.mjs start printed> --model <model> --brief-file <file>` | `.cistack/review/` only |
 | QA | `node "${CLAUDE_PLUGIN_ROOT}/scripts/session.mjs" start --role qa --worktree <the worktree qa.mjs printed> --model <model> --brief-file <file>` | its QA worktree only |
 
-It prints the session as JSON and the session runs by itself: there is no background flag. A session starts only for an agent the scripts recorded in `.cistack/status.json` (a coder or QA by its worktree, a reviewer by its name), and never twice. The advisor and the teacher have no Codex session yet. A Codex session is guarded by the hooks `session.mjs install-hooks` wrote, as on Claude, and carries its role, so a guard never lets one through for want of it. A coder's commits, fetches, pushes and rebases go through the supervisor (`session.mjs add`, `commit`, `fetch`, `push`, `rebase`), which its brief says.
+The supervisor reads the brief itself and takes only a `brief-*.txt` file directly in `.cistack/`: the socket answers to any process that can reach it, helpers included, so it never takes text from a request. It prints the session as JSON and the session runs by itself: there is no background flag. A session starts only for an agent the scripts recorded in `.cistack/status.json` (a coder or QA by its worktree, a reviewer by its name), and never twice. The advisor and the teacher have no Codex session yet. A Codex session is guarded by the hooks `session.mjs install-hooks` wrote, as on Claude, and carries its role, so a guard never lets one through for want of it. A coder's commits, fetches, pushes and rebases go through the supervisor (`session.mjs add`, `commit`, `fetch`, `push`, `rebase`), which its brief says.
 
 ## When an agent ends
 
@@ -47,7 +47,7 @@ A coder posts its own marks and opens its own pull request, on both engines.
 node "${CLAUDE_PLUGIN_ROOT}/scripts/session.mjs" send --session <agent> --file <path>
 ```
 
-The supervisor gives it to that helper's session: added to its turn if one is running, as a new turn if not, so the helper keeps its context. It removes the file. It reaches a helper, never the coordinator. If it says there is no running session by that name (the helper ended, or the supervisor restarted), take it as you take a SendMessage that can't reach its agent: remove the agent's record as the coordinator's instructions say, and route the message again.
+The supervisor reads the file itself, and only a `send-*.txt` file directly in `.cistack/`, never text from a request. It gives it to that helper's session: added to its turn if one is running, as a new turn if not, so the helper keeps its context. The script removes the file. It reaches a helper, never the coordinator. If it says there is no running session by that name (the helper ended, or the supervisor restarted), take it as you take a SendMessage that can't reach its agent: remove the agent's record as the coordinator's instructions say, and route the message again.
 
 The same goes for every message you send a coder, reviewer or QA in the skills: the review loop's findings, QA's failures, a merge conflict, an advisor decision.
 
@@ -59,5 +59,5 @@ The same goes for every message you send a coder, reviewer or QA in the skills: 
 
 ## What is not the same on Codex
 
-- **QA's guards.** A QA session's worktree is in the system temp folder (ADR 0001), outside the project, so Codex loads no project hooks for it. Its sandbox still limits what it writes (its worktree), but the merge and push guards do not run in a QA session. Confirm it live before relying on them there.
+- **QA's cwd.** A QA session's worktree is in the system temp folder (ADR 0001), outside the project, where Codex would find no project hooks. So its session starts in a folder of its own, `.cistack/qa/<name>/`, inside the project: the guards load and the owner's trust applies as for every session, and the only place it may write is its worktree (not even that folder). Its briefs name absolute paths under the worktree.
 - **Hooks need the owner's approval** in Codex, twice (the project, then each hook). `session.mjs install-hooks` says how.

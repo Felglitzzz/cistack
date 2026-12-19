@@ -52,7 +52,7 @@
 //
 // Exit codes: 0 ok, 1 usage or setup error, or the supervisor refused.
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { die } from "./lib/cli.mjs";
@@ -95,16 +95,11 @@ async function start(args) {
     if (!opts.worktree) die(`A ${opts.role === "qa" ? "QA" : "coder"} session needs --worktree: the one place it writes.`);
     if (!isAbsolute(opts.worktree) || !existsSync(opts.worktree)) die(`--worktree ${opts.worktree} isn't an existing folder, given by its absolute path.`);
   }
-  let brief;
-  if (opts["brief-file"]) {
-    try {
-      brief = readFileSync(opts["brief-file"], "utf8");
-    } catch (error) {
-      die(`Can't read the brief ${opts["brief-file"]}: ${error.message}`);
-    }
-  }
+  // The supervisor reads the brief itself, from a brief-*.txt file in .cistack/: it never takes text from a caller.
+  const briefFile = opts["brief-file"] ? resolve(opts["brief-file"]) : undefined;
+  if (briefFile && !existsSync(briefFile)) die(`Can't read the brief ${opts["brief-file"]}: there is no such file.`);
   const model = opts.model ?? modelFor(opts.role, "codex");
-  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, name: opts.name, brief });
+  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, name: opts.name, briefFile });
   if (!answer.ok) die(answer.error);
   console.log(JSON.stringify(answer.result, null, 2));
 }
@@ -117,17 +112,15 @@ async function send(args) {
     opts[args[i].slice(2)] = args[i + 1];
   }
   if (!opts.session || !opts.file) die(USAGE);
-  let text;
-  try {
-    text = readFileSync(opts.file, "utf8").trim();
-  } catch (error) {
-    die(`Can't read ${opts.file}: ${error.message}`);
-  }
-  if (!text) die(`${opts.file} is empty: there is no message to send.`);
-  const answer = await ask("send", { session: opts.session, text });
+  // The supervisor reads the file itself, from a send-*.txt file in .cistack/: it never takes text from a caller.
+  const answer = await ask("send", { session: opts.session, file: resolve(opts.file) });
   if (!answer.ok) die(answer.error);
   // Like route.mjs, it removes the file once the message is delivered.
-  unlinkSync(opts.file);
+  try {
+    unlinkSync(opts.file);
+  } catch {
+    // A caller that can't delete it (a helper's sandbox) leaves it for the coordinator.
+  }
   console.log(JSON.stringify(answer.result, null, 2));
 }
 

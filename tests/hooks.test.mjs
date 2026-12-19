@@ -469,6 +469,22 @@ test("a Codex shell event from any helper session that runs the merge script is 
   assert.equal(refusals(p).filter((entry) => entry.hook === "merge").length, 10);
 });
 
+test("a Codex QA session runs with its cwd in the project, as the supervisor starts it, and its merge, push and write guards refuse there", (t) => {
+  const p = project(t);
+  const qaTree = join(p.root, "cistack-qa-x", "pr-60");
+  mkdirSync(qaTree, { recursive: true });
+  const cwd = join(p.repo, ".cistack/qa/qa-2");
+  mkdirSync(cwd, { recursive: true });
+  registerSession(p, "thr_qa", { name: "qa-2", role: "qa", worktree: qaTree });
+  const merge = codexFire(p, "merge", { command: `node "/plugin/scripts/merge.mjs" override --pr 60 --reason x`, tool: "Bash", session: "thr_qa", cwd });
+  assert.equal(merge.code, 2);
+  assert.match(merge.stderr, /only the coordinator/i);
+  assert.equal(codexFire(p, "push", { command: "git push origin main", tool: "Bash", session: "thr_qa", cwd }).code, 2);
+  assert.equal(codexFire(p, "writes", { patch: patch(`*** Add File: ${join(qaTree, "report.json")}`, "+{}"), session: "thr_qa", cwd }).code, 0);
+  assert.equal(codexFire(p, "writes", { patch: patch(`*** Add File: ${join(p.repo, "app.js")}`, "+x"), session: "thr_qa", cwd }).code, 2);
+  assert.equal(codexFire(p, "writes", { patch: patch(`*** Add File: ${join(cwd, "scratch.txt")}`, "+x"), session: "thr_qa", cwd }).code, 2, "not even the folder it starts in");
+});
+
 test("a Codex shell event from any session that pushes to the base branch is refused, and a ticket branch is not", (t) => {
   const p = project(t);
   const roles = ["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"];

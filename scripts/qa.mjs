@@ -226,6 +226,8 @@ function newWorktree(root, pr) {
 }
 
 function start(opts) {
+  // Before anything is made: a missing model for the running engine stops the run whole.
+  const model = modelFor("qa");
   const pr = pullRequest(opts.pr);
   if (!reviewPassed(pr)) refuse(`The reviewer hasn't passed pull request #${pr.number} at ${pr.head}. Review it first.`);
   if (qaReport(pr)?.result === "passed") refuse(`Pull request #${pr.number} already passed QA at ${pr.head}.`);
@@ -250,7 +252,7 @@ function start(opts) {
   state.agents = [...(state.agents ?? []), run];
   writeCistack("status.json", state);
   const task = [brief({ pr, ticket, run, docs, list, files }), owners].filter(Boolean).join("\n\n");
-  return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model: modelFor("qa"), worktree, brief: task };
+  return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model, worktree, brief: task };
 }
 
 function copy(opts) {

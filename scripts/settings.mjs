@@ -3,24 +3,32 @@
 //
 // Usage:
 //   node scripts/settings.mjs show
-//     Prints each role's model, the coder limit and the advisor wait (minutes) as they apply now,
-//     defaults included.
-//   node scripts/settings.mjs set [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>]
-//     Records what it is given, keeps the rest, and prints the result.
-//   node scripts/settings.mjs model <role>
-//     Prints one role's model.
+//     Prints each role's Claude model, the Codex models once any is set, the coder limit and
+//     the advisor wait (minutes) as they apply now, defaults included.
+//   node scripts/settings.mjs set [--engine claude|codex] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>]
+//     Records what it is given, keeps the rest, and prints the result. The models are
+//     the engine's (Claude unless --engine codex).
+//   node scripts/settings.mjs model <role> [--engine claude|codex]
+//     Prints one role's model on an engine: the running engine's (.cistack/engine.json,
+//     Claude when there is none) unless one is named.
+//   node scripts/settings.mjs suggest --codex-models <name>,<name>,...
+//     Prints a Codex model for each role that follows the Claude choice, from the installed
+//     Codex models, the most capable first. Saves nothing.
 //
-// Models are the names the Agent tool takes (opus, sonnet, haiku, fable). Exit codes: 0 ok,
-// 1 usage error or a bad value, nothing written.
+// Claude models are the names the Agent tool takes (opus, sonnet, haiku, fable); a Codex
+// model is any name the installed Codex lists. Exit codes: 0 ok, 1 usage error or a bad
+// value, nothing written.
 
 import { die } from "./lib/cli.mjs";
-import { MODELS, ROLES, modelFor, readSettings, saveSettings } from "./lib/settings.mjs";
+import { ENGINES, engineProblem } from "./lib/engine.mjs";
+import { MODELS, ROLES, modelFor, readSettings, saveSettings, suggestCodexModels } from "./lib/settings.mjs";
 
-const USAGE = `usage: settings.mjs show | model <role> | set [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>]
-roles: ${ROLES.join(", ")}; models: ${MODELS.join(", ")}`;
+const USAGE = `usage: settings.mjs show | model <role> [--engine <engine>] | set [--engine <engine>] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>] | suggest --codex-models <name>,<name>,...
+roles: ${ROLES.join(", ")}; Claude models: ${MODELS.join(", ")}; engines: ${ENGINES.join(", ")}`;
 
 function parseSet(args) {
-  const models = {};
+  const models = [];
+  let engine = "claude";
   let coderLimit;
   let advisorWait;
   for (let i = 0; i < args.length; i += 2) {
@@ -28,7 +36,11 @@ function parseSet(args) {
     if (args[i] === "--model") {
       const [role, model, ...extra] = (value ?? "").split("=");
       if (!role || !model || extra.length) die(`--model takes role=model, such as coder=sonnet. Got ${JSON.stringify(value)}.\n${USAGE}`);
-      models[role] = model;
+      models.push([role, model]);
+    } else if (args[i] === "--engine") {
+      const problem = engineProblem(value);
+      if (problem) die(`${problem}\n${USAGE}`);
+      engine = value;
     } else if (args[i] === "--coder-limit") {
       coderLimit = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
     } else if (args[i] === "--advisor-wait") {
@@ -37,18 +49,21 @@ function parseSet(args) {
       die(USAGE);
     }
   }
-  return { models, coderLimit, advisorWait };
+  const chosen = Object.fromEntries(models);
+  return { ...(engine === "codex" ? { codexModels: chosen } : { models: chosen }), coderLimit, advisorWait };
 }
 
 const [command, ...args] = process.argv.slice(2);
 
 if (command === "show") {
   console.log(JSON.stringify(readSettings(), null, 2));
-} else if (command === "model" && args.length === 1) {
-  console.log(modelFor(args[0]));
+} else if (command === "model" && (args.length === 1 || (args.length === 3 && args[1] === "--engine"))) {
+  console.log(modelFor(args[0], args[2]));
 } else if (command === "set") {
   saveSettings(parseSet(args));
   console.log(JSON.stringify(readSettings(), null, 2));
+} else if (command === "suggest" && args.length === 2 && args[0] === "--codex-models") {
+  console.log(JSON.stringify(suggestCodexModels(args[1].split(",").map((name) => name.trim())), null, 2));
 } else {
   die(USAGE);
 }

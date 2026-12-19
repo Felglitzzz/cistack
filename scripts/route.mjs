@@ -175,9 +175,10 @@ function toSessionRole(role, { from, chat, waited }, words) {
   const given = { from, chat, issue: chat ? issueOf(status, chat) : null, channel, words, running, waited };
   const text = role === "advisor" ? advisorText(given) : teacherText(given);
   if (running) return { to: role, deliver: "send", agent: role, text };
+  const model = modelFor(role);
   status.agents = [...(status.agents ?? []), { name: role, role }];
   writeCistack("status.json", status);
-  return { to: role, deliver: "start", agent: role, model: modelFor(role), text };
+  return { to: role, deliver: "start", agent: role, model, text };
 }
 
 // What the coder is sent when the owner writes about a ticket after an advisor decision on it.

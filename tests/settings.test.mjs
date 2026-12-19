@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,11 @@ function project(t) {
     return { code: r.status, stdout: r.stdout, stderr: r.stderr, json: r.status === 0 && r.stdout.startsWith("{") ? JSON.parse(r.stdout) : null };
   };
   const file = join(repo, ".cistack/settings.json");
-  return { repo, run, file, saved: () => JSON.parse(readFileSync(file, "utf8")) };
+  const put = (name, value) => {
+    mkdirSync(join(repo, ".cistack"), { recursive: true });
+    writeFileSync(join(repo, ".cistack", name), JSON.stringify(value));
+  };
+  return { repo, run, file, put, saved: () => JSON.parse(readFileSync(file, "utf8")) };
 }
 
 const DEFAULTS = {
@@ -101,4 +105,105 @@ test("a hand-edited settings file can leave out anything it doesn't change", (t)
   p.run("set", "--coder-limit", "3");
   writeFileSync(p.file, JSON.stringify({ models: { qa: "opus" } }));
   assert.deepEqual(p.run("show").json, { ...DEFAULTS, models: { ...DEFAULTS.models, qa: "opus" } });
+});
+
+test("set --engine codex saves the Codex model for a role and leaves the Claude one alone, and show lists both engines", (t) => {
+  const p = project(t);
+  p.run("set", "--model", "coder=opus");
+  const set = p.run("set", "--engine", "codex", "--model", "coder=gpt-5.6-terra");
+  assert.equal(set.code, 0, set.stderr);
+  assert.deepEqual(set.json, { ...DEFAULTS, models: { ...DEFAULTS.models, coder: "opus" }, codexModels: { coder: "gpt-5.6-terra" } });
+  assert.deepEqual(p.run("show").json, set.json);
+  assert.deepEqual(p.saved(), { models: { coder: "opus" }, codexModels: { coder: "gpt-5.6-terra" } });
+
+  const again = p.run("set", "--engine", "codex", "--model", "qa=gpt-5.6-luna");
+  assert.deepEqual(again.json.codexModels, { coder: "gpt-5.6-terra", qa: "gpt-5.6-luna" });
+  assert.equal(again.json.models.coder, "opus");
+});
+
+test("a Codex model is any name the installed Codex lists, and an unknown role or empty name is refused", (t) => {
+  const p = project(t);
+  assert.equal(p.run("set", "--engine", "codex", "--model", "coder=gpt-anything-new").code, 0);
+  const role = p.run("set", "--engine", "codex", "--model", "boss=gpt-5.6-terra");
+  assert.equal(role.code, 1);
+  assert.match(role.stderr, /role.*coordinator, reviewer, teacher, coder, qa, advisor/);
+  const engine = p.run("set", "--engine", "gemini", "--model", "coder=x");
+  assert.equal(engine.code, 1);
+  assert.match(engine.stderr, /engine.*claude, codex/);
+  assert.deepEqual(p.saved(), { codexModels: { coder: "gpt-anything-new" }, models: {} });
+});
+
+test("model prints the running engine's model for a role, and says when Codex has none", (t) => {
+  const p = project(t);
+  p.run("set", "--model", "coder=opus");
+  p.run("set", "--engine", "codex", "--model", "coder=gpt-5.6-terra");
+  assert.equal(p.run("model", "coder").stdout, "opus\n", "no engine file: Claude");
+  assert.equal(p.run("model", "coder", "--engine", "codex").stdout, "gpt-5.6-terra\n");
+  p.put("engine.json", { engine: "codex" });
+  assert.equal(p.run("model", "coder").stdout, "gpt-5.6-terra\n", "the running engine is Codex");
+  assert.equal(p.run("model", "coder", "--engine", "claude").stdout, "opus\n");
+  const missing = p.run("model", "qa");
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /No Codex model is set for qa/);
+  assert.match(missing.stderr, /settings\.mjs set --engine codex --model qa=<name>/);
+});
+
+test("a settings file with only Claude models works on Claude", (t) => {
+  const p = project(t);
+  p.put("settings.json", { models: { qa: "opus" } });
+  assert.equal(p.run("model", "qa").stdout, "opus\n");
+  assert.equal(p.run("model", "coder").stdout, "sonnet\n");
+  assert.equal(p.run("show").json.codexModels, undefined);
+});
+
+test("a hand-edited settings file with an empty Codex model name stops every command", (t) => {
+  const p = project(t);
+  p.put("settings.json", { codexModels: { coder: "" } });
+  const { code, stderr } = p.run("show");
+  assert.equal(code, 1);
+  assert.match(stderr, /Codex model.*coder/);
+});
+
+test("an engine file naming an engine that doesn't exist stops model lookups", (t) => {
+  const p = project(t);
+  p.put("engine.json", { engine: "gemini" });
+  const { code, stderr } = p.run("model", "coder");
+  assert.equal(code, 1);
+  assert.match(stderr, /engine\.json/);
+});
+
+const INSTALLED = ["gpt-large", "gpt-medium", "gpt-small"];
+
+test("suggest gives roles on opus the largest installed Codex model, roles on sonnet the middle one, and the advisor on fable the largest at high effort", (t) => {
+  const p = project(t);
+  const { code, json, stderr } = p.run("suggest", "--codex-models", INSTALLED.join(","));
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(json, {
+    coordinator: { model: "gpt-large" },
+    reviewer: { model: "gpt-large" },
+    teacher: { model: "gpt-large" },
+    coder: { model: "gpt-medium" },
+    qa: { model: "gpt-medium" },
+    advisor: { model: "gpt-large", effort: "high" },
+  });
+  assert.equal(existsSync(p.file), false, "a suggestion saves nothing");
+});
+
+test("suggest follows the Claude choice the owner made", (t) => {
+  const p = project(t);
+  p.run("set", "--model", "coder=opus", "--model", "reviewer=sonnet", "--model", "qa=haiku");
+  const { json } = p.run("suggest", "--codex-models", INSTALLED.join(","));
+  assert.deepEqual(json.coder, { model: "gpt-large" });
+  assert.deepEqual(json.reviewer, { model: "gpt-medium" });
+  assert.deepEqual(json.qa, { model: "gpt-small" }, "haiku, the smallest, gets the smallest");
+});
+
+test("suggest with one or two installed models still gives every role one, and with none is refused", (t) => {
+  const p = project(t);
+  assert.equal(p.run("suggest", "--codex-models", "only").json.coder.model, "only");
+  assert.equal(p.run("suggest", "--codex-models", "big,small").json.coder.model, "small");
+  assert.equal(p.run("suggest", "--codex-models", "big,small").json.reviewer.model, "big");
+  const none = p.run("suggest", "--codex-models", "");
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /installed Codex models/);
 });

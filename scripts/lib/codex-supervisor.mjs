@@ -1,0 +1,204 @@
+// What the supervisor does with the Codex app-server it holds: starts a session as a thread
+// with its role and sandbox, and hands a helper's final message to the coordinator when the
+// helper's turn ends, as Claude Code's task notification does.
+//
+// A report is a new turn on the coordinator's thread. A thread takes one turn at a time, so a
+// report that comes while the coordinator is mid-turn waits.
+//
+// The socket (scripts/supervisor.mjs) answers to any process that can reach it, and a Codex coder
+// has network access, so it is never trusted to name a role or a place. The supervisor starts the
+// coordinator's session itself, and a coder session starts only in a worktree that dispatch.mjs
+// recorded a coder for in .cistack/status.json, which a coder can't write.
+
+import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { sep } from "node:path";
+import { promisify } from "node:util";
+import { recordSession } from "./codex-sessions.mjs";
+import { sandboxFor } from "./codex-sandbox.mjs";
+import { readCistack } from "./project.mjs";
+
+const run = promisify(execFile);
+
+// What the supervisor's git is given of its own environment: where to find git and the owner's git
+// identity, and nothing else, so no GIT_ variable steers it.
+const GIT_ENV = Object.fromEntries(["PATH", "HOME", "LANG"].flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
+
+// Settings on every git call the supervisor makes. Hooks and fsmonitor are off. Submodules are never
+// recursed into: a coder can `git init` a repository inside its worktree, give it a config that runs a command
+// (core.sshCommand, say) and a .gitmodules entry for it, and a git that fetched or pushed into it would run that
+// command outside the sandbox. Codex protects only the top-level git directory, not a nested one.
+const GIT_GUARD = [
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.fsmonitor=false",
+  "-c", "submodule.recurse=false",
+  "-c", "fetch.recurseSubmodules=false",
+  "-c", "push.recurseSubmodules=no",
+];
+
+const realOrNull =(path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+export class Supervisor {
+  #server;
+  #root;
+  // thread id -> {name, role, worktree, policy, active, last}
+  #threads = new Map();
+  #coordinator = null;
+  #reports = [];
+
+  constructor(server, root) {
+    this.#server = server;
+    this.#root = root;
+    server.onNotification((method, params) => this.#notified(method, params));
+  }
+
+  // The coordinator's session, started by the supervisor itself. `brief`, when given, is its first turn.
+  startCoordinator({ model, brief }) {
+    return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief });
+  }
+
+  // What a script may ask for over the socket: a session for a coder, in its ticket's worktree.
+  async start({ role, model, worktree, brief }) {
+    if (role === "coordinator") throw new Error("A script can't start a coordinator session: the supervisor starts it itself.");
+    if (role !== "coder") throw new Error(`A ${role} session isn't started by this script yet. It starts coder sessions.`);
+    if (!worktree) throw new Error("A coder session needs --worktree: the one place it writes.");
+    if (!model) throw new Error("A coder session needs a model.");
+    const real = realOrNull(worktree);
+    const coder = (readCistack("status.json").agents ?? []).find((a) => a.role === "coder" && a.worktree && realOrNull(a.worktree) === real);
+    if (!real || !coder) {
+      throw new Error(`No coder is recorded for ${worktree} in .cistack/status.json. A coder session starts only in the worktree dispatch.mjs made for its ticket, never in the main checkout.`);
+    }
+    if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === "coder")) {
+      throw new Error(`${real} already has a session (${coder.name}).`);
+    }
+    return this.#open({ role, name: coder.name, branch: coder.branch, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
+  }
+
+  // The coder's commits are made here, outside its sandbox, because Codex keeps a worktree's git directory
+  // read-only inside the sandbox. What runs is fixed (`git add -A`, `git commit -F <file>`), it runs in the
+  // worktree this session was started in and never in a path a caller gives, and git's hooks and fsmonitor are
+  // off: a coder can write a hook, or set core.hooksPath to a folder in its worktree, and that would be a way
+  // out of the sandbox. So the coder runs the project's checks itself before it asks for the commit.
+  add({ session }) {
+    return this.#git(this.#coder(session), ["add", "-A"]);
+  }
+
+  async commit({ session, messageFile }) {
+    const coder = this.#coder(session);
+    return this.#git(coder, ["commit", "-F", this.#messageFile(coder, messageFile)]);
+  }
+
+  // Fetch, push and rebase go through here for the same reason: they write the git directory. Fetch is
+  // from origin only. Push sends the branch checked out in the session's worktree, which must be a ticket's
+  // branch, to the same name on origin, never a name or refspec a caller gives (so never the base branch).
+  // Rebase puts the ticket's commits on origin's copy of a base branch, and resumes or abandons one that
+  // stopped on a conflict, which the coder resolves in its worktree and stages with `add`.
+  fetch({ session }) {
+    return this.#git(this.#coder(session), ["fetch", "--no-recurse-submodules", "origin"]);
+  }
+
+  async push({ session, forceWithLease }) {
+    const coder = this.#coder(session);
+    const branch = (await this.#git(coder, ["branch", "--show-current"])).output;
+    if (!branch.startsWith("ticket/") || (coder.branch && coder.branch !== branch)) {
+      throw new Error(`${coder.name}'s worktree has ${branch ? `${JSON.stringify(branch)} checked out` : "no branch checked out"}, not its ticket branch (${coder.branch ?? "ticket/<n>-..."}), so nothing is pushed.`);
+    }
+    return this.#git(coder, ["push", ...(forceWithLease === true ? ["--force-with-lease"] : []), "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+  }
+
+  async rebase({ session, base, action }) {
+    const coder = this.#coder(session);
+    if (action === "continue") return this.#git(coder, ["-c", "core.editor=true", "rebase", "--continue"]);
+    if (action === "abort") return this.#git(coder, ["rebase", "--abort"]);
+    if (action !== undefined || typeof base !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base) || base.includes("..")) {
+      throw new Error("Rebase takes a base branch of origin's (say `--base main`), or --continue or --abort.");
+    }
+    try {
+      await this.#git(coder, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`]);
+    } catch {
+      throw new Error(`There is no origin/${base} here. Fetch first, and name a branch of origin's.`);
+    }
+    return this.#git(coder, ["-c", "core.editor=true", "rebase", `refs/remotes/origin/${base}`]);
+  }
+
+  #coder(name) {
+    const coder = typeof name === "string" && [...this.#threads.values()].find((thread) => thread.role === "coder" && thread.name === name);
+    if (!coder) throw new Error(`There is no coder session named ${JSON.stringify(name)}. Commits are made for a coder session this supervisor started.`);
+    return coder;
+  }
+
+  // The commit message is read by git outside the sandbox, so it must be a file of the coder's own worktree.
+  #messageFile(coder, given) {
+    const bad = (why) => new Error(`The message file ${JSON.stringify(given)} ${why}. Write it with the Write tool inside your worktree (in .cistack/) and give its absolute path.`);
+    if (typeof given !== "string" || !given.startsWith(sep)) throw bad("isn't an absolute path");
+    const real = realOrNull(given);
+    if (!real || !lstatSync(real).isFile()) throw bad("isn't a file");
+    if (!real.startsWith(coder.worktree + sep)) throw bad("isn't inside your worktree");
+    return real;
+  }
+
+  async #git(coder, args) {
+    try {
+      const { stdout } = await run("git", [...GIT_GUARD, ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 120_000, maxBuffer: 1 << 20 });
+      return { output: stdout.trim() };
+    } catch (error) {
+      throw new Error(`git ${args[0]} failed: ${[error.stderr, error.stdout].filter(Boolean).join("\n").trim() || error.message}`);
+    }
+  }
+
+  async #open({ role, name, branch, model, sandbox, brief }) {
+    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack" });
+    // Recorded before its first turn, so a guard sees the role from its first tool call.
+    recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
+    this.#threads.set(thread.id, { name, role, branch, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });
+    if (role === "coordinator") this.#coordinator = thread.id;
+    if (brief) await this.#turn(thread.id, brief);
+    return { name, role, thread: thread.id, model, worktree: sandbox.cwd };
+  }
+
+  async #turn(threadId, text) {
+    const thread = this.#threads.get(threadId);
+    thread.active = true;
+    try {
+      await this.#server.request("turn/start", { threadId, input: [{ type: "text", text }], approvalPolicy: "never", sandboxPolicy: thread.policy });
+    } catch (error) {
+      thread.active = false;
+      throw error;
+    }
+  }
+
+  #notified(method, params) {
+    const thread = this.#threads.get(params.threadId);
+    if (!thread) return;
+    if (method === "turn/started") {
+      Object.assign(thread, { active: true, last: null });
+    } else if (method === "item/completed" && params.item?.type === "agentMessage") {
+      thread.last = params.item.text;
+    } else if (method === "turn/completed") {
+      thread.active = false;
+      const final = (params.turn?.items ?? []).findLast((item) => item.type === "agentMessage")?.text ?? thread.last;
+      if (thread.role !== "coordinator") this.#reports.push(this.#report(thread, params.turn?.status ?? "completed", final));
+      this.#deliver();
+    }
+  }
+
+  // What the coordinator is told when a helper's turn ends. It names the helper.
+  #report(thread, status, final) {
+    const ended = status === "completed" ? "finished its turn" : `ended its turn without finishing (${status})`;
+    return `${thread.name} (${thread.role}) ${ended}. Its final message:\n\n${final ?? "(it sent no message)"}`;
+  }
+
+  #deliver() {
+    const coordinator = this.#threads.get(this.#coordinator);
+    if (!coordinator || coordinator.active || !this.#reports.length) return;
+    this.#turn(this.#coordinator, this.#reports.shift()).catch((error) => {
+      console.error(`A report couldn't reach the coordinator: ${error.message}`);
+    });
+  }
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.0
+
+- A step run again keeps the state other steps recorded (#103). `cistack:tdd` tells the coder that a step that can run more than once (a retry, a wake-up running it again, a cleanup after a hand merge) checks the state other steps have recorded since its first run before it writes, and has a test that runs it again after each of those steps, not only straight after itself. `cistack:code-review` tells the reviewer, under `correctness`, to check such a step against the state other steps record in between: a realistic re-run that undoes that state fails the item.
+
 ## 0.26.0
 
 - The planning skills write better specs and tickets (#102). `cistack:grill-with-docs` tells the coordinator, while finding the facts, to search the repository's closed pull requests and issues for earlier attempts at the same thing and bring what happened to them into the grilling, and, for a request to loosen a guard that gets in the agents' way, to offer changing the agents' instructions first. `cistack:to-tickets` says acceptance criteria cover only **realistic** behavior, the bar `cistack:code-review` and `cistack:evidence` apply, and that a criterion for a check that matches text lists the spellings and cases it must catch and those it need not. Its report step now commits changed glossary and ADR files, and only those, on a new branch from the base, opens their pull request without asking and gives the owner the link.

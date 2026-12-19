@@ -22,6 +22,10 @@ A **seam** is the public boundary you test at: the interface where you observe b
 
 **Test only at agreed seams.** The spec's Testing Decisions name them, agreed with the owner. Before writing a test, write down which of them this ticket uses. If the behavior can't be observed at any of them, that is a decision for the owner: ask through the coordinator.
 
+## A step that can run more than once
+
+A step that can run more than once (a retry, a wake-up running it again, a cleanup after a hand merge) can undo what other steps did in between: a cleanup adds back a label another step removed, a step recreates a worktree another step cleaned up. Such a step checks the state other steps have recorded since its first run before it writes, and writes only what is still true. Test it the same way: write a test that runs it again after each of those steps, not only straight after itself (run it, let the step that removes the label or cleans up the worktree run, run it again, and check it left that state alone).
+
 ## Anti-patterns
 
 - **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.

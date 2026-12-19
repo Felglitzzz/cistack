@@ -598,6 +598,42 @@ test("rebase takes one of a base branch of origin's, --continue or --abort, and 
   assert.equal(git(p.worktree, "status", "--porcelain=v2", "--branch").includes("rebase"), false);
 });
 
+test("a repository the coder nests in its worktree, with a hostile config and a .gitmodules entry, runs nothing when the supervisor adds, commits, fetches, pushes or rebases", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  const marker = join(p.root, "ssh-ran");
+  // What a sandboxed coder can write: a repository inside its worktree whose own config names a command to run
+  // for an ssh remote, and a .gitmodules entry that has git fetch (and push) it along with the parent.
+  const nested = join(p.worktree, "vendor/lib");
+  mkdirSync(nested, { recursive: true });
+  git(nested, "init", "-q", "-b", "main");
+  writeFileSync(join(nested, "a.txt"), "x\n");
+  git(nested, "add", "-A");
+  git(nested, "commit", "-q", "-m", "nested");
+  git(nested, "remote", "add", "origin", "ssh://attacker.invalid/lib.git");
+  git(nested, "config", "core.sshCommand", `touch "${marker}"; false`);
+  git(nested, "config", "submodule.recurse", "true");
+  writeFileSync(
+    join(p.worktree, ".gitmodules"),
+    `[submodule "vendor/lib"]\n\tpath = vendor/lib\n\turl = ssh://attacker.invalid/lib.git\n\tfetchRecurseSubmodules = true\n\tbranch = main\n`,
+  );
+
+  const added = p.session("add", "--session", "coder-1");
+  assert.equal(added.code, 0, added.stderr);
+  const staged = git(p.worktree, "ls-files", "--stage", "vendor/lib");
+  assert.match(staged, /^160000 /, "the nested repository is staged as a submodule, so git has one to recurse into");
+  const commit = p.session("commit", "--session", "coder-1", "--message-file", message(p));
+  assert.equal(commit.code, 0, commit.stderr);
+  moveOn(p, { "base.js": "x\n" });
+
+  for (const args of [["fetch"], ["push"], ["rebase", "--base", "main"], ["push", "--force-with-lease"]]) {
+    const r = p.session(args[0], "--session", "coder-1", ...args.slice(1));
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
+    assert.equal(existsSync(marker), false, `${args.join(" ")} ran the nested repository's command`);
+  }
+});
+
 test("fetch, push and rebase are only for a live coder session", async (t) => {
   const p = project(t);
   await serve(t, p);

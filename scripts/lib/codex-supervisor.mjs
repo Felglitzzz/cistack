@@ -24,7 +24,19 @@ const run = promisify(execFile);
 // identity, and nothing else, so no GIT_ variable steers it.
 const GIT_ENV = Object.fromEntries(["PATH", "HOME", "LANG"].flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
 
-const realOrNull = (path) => {
+// Settings on every git call the supervisor makes. Hooks and fsmonitor are off. Submodules are never
+// recursed into: a coder can `git init` a repository inside its worktree, give it a config that runs a command
+// (core.sshCommand, say) and a .gitmodules entry for it, and a git that fetched or pushed into it would run that
+// command outside the sandbox. Codex protects only the top-level git directory, not a nested one.
+const GIT_GUARD = [
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.fsmonitor=false",
+  "-c", "submodule.recurse=false",
+  "-c", "fetch.recurseSubmodules=false",
+  "-c", "push.recurseSubmodules=no",
+];
+
+const realOrNull =(path) => {
   try {
     return realpathSync(path);
   } catch {
@@ -88,7 +100,7 @@ export class Supervisor {
   // Rebase puts the ticket's commits on origin's copy of a base branch, and resumes or abandons one that
   // stopped on a conflict, which the coder resolves in its worktree and stages with `add`.
   fetch({ session }) {
-    return this.#git(this.#coder(session), ["fetch", "origin"]);
+    return this.#git(this.#coder(session), ["fetch", "--no-recurse-submodules", "origin"]);
   }
 
   async push({ session, forceWithLease }) {
@@ -133,7 +145,7 @@ export class Supervisor {
 
   async #git(coder, args) {
     try {
-      const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 120_000, maxBuffer: 1 << 20 });
+      const { stdout } = await run("git", [...GIT_GUARD, ...args], { cwd: coder.worktree, env: GIT_ENV, timeout: 120_000, maxBuffer: 1 << 20 });
       return { output: stdout.trim() };
     } catch (error) {
       throw new Error(`git ${args[0]} failed: ${[error.stderr, error.stdout].filter(Boolean).join("\n").trim() || error.message}`);

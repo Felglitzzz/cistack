@@ -819,6 +819,25 @@ test("start prints QA's Codex model when Codex is the running engine, and with n
   assert.equal(p.ok(p.start()).model, "gpt-5.6-luna");
 });
 
+test("on Codex QA leaves its report file for the coordinator to post, since its sandbox can't remove its worktree or update the status file", (t) => {
+  const p = project(t);
+  const claude = p.ok(p.start());
+  assert.equal("reportFile" in claude, false, "Claude's output is as it was");
+  assert.match(claude.brief, /qa\.mjs" post --pr 60 --file /, "Claude's QA posts it itself");
+  p.ok(p.run("done", "--pr", "60"));
+
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { qa: "gpt-5.6-luna" } }));
+  const codex = p.ok(p.start());
+  const file = join(codex.worktree, "cistack-qa-report.json");
+  assert.equal(codex.reportFile, file);
+  assert.match(codex.postCommand, /qa\.mjs" post --pr 60 --file /);
+  assert.ok(codex.postCommand.endsWith(file), codex.postCommand);
+  assert.ok(codex.brief.includes(`write the JSON to \`${file}\``), codex.brief);
+  assert.doesNotMatch(codex.brief, /qa\.mjs" post/, "QA doesn't run post: the coordinator does");
+  assert.match(codex.brief, /coordinator posts/);
+});
+
 test("start names every QA run apart, so the owner's messages reach the one running", (t) => {
   const p = project(t);
   assert.equal(p.ok(p.start()).name, "qa-1");

@@ -932,6 +932,15 @@ test("the Codex hooks run the after-compaction hook on PostCompact, and install-
   assert.ok(p.session("install-hooks").stdout.includes("after-compaction"));
 });
 
+test("session engine says which engine runs the team: Claude with no file, and what .cistack/engine.json says otherwise", (t) => {
+  const p = project(t);
+  assert.equal(p.session("engine").stdout.trim(), "claude");
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  assert.equal(p.session("engine").stdout.trim(), "codex");
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "gemini" }));
+  assert.equal(p.session("engine").code, 1);
+});
+
 test("a coder session whose worktree holds .cistack/status.json is sent nothing", async (t) => {
   const p = project(t);
   await serve(t, p);

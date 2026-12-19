@@ -44,6 +44,7 @@ import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
 import { checkedNotes, die, noteLines, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { runningEngine } from "./lib/engine.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
@@ -252,6 +253,15 @@ function answerMessage(pr, verdict) {
   ].join("\n");
 }
 
+// How the verdict gets posted. On Codex the reviewer's sandbox is read-only apart from `.cistack/review/`, and
+// `post` removes its worktree and updates the status file, so the reviewer only writes the file and the
+// coordinator posts it (docs/engine-steps.md).
+const postCommand = (pr, verdictFile) => `node "${reviewScript}" post --pr ${pr.number} --file "${verdictFile}"`;
+const postStep = (pr, verdictFile) =>
+  runningEngine() === "codex"
+    ? `- Your verdict: write the JSON to \`${verdictFile}\` with the file-editing tool, and stop. Your sandbox lets you write only in \`.cistack/review/\`, so you don't run \`review.mjs post\`: the coordinator posts the file when you finish. End with one line saying the file is written.`
+    : `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`${postCommand(pr, verdictFile)}\`.`;
+
 function reviewerBrief(pr, round, worktree, { disputes, settled }) {
   const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
@@ -263,7 +273,7 @@ function reviewerBrief(pr, round, worktree, { disputes, settled }) {
     `- Ticket: \`gh issue view ${pr.issue} --json number,title,body,comments\`. Read it yourself.`,
     ...(spec ? [`- Spec: \`gh issue view ${spec} --json title,body\`.`] : []),
     `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
-    `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`node "${reviewScript}" post --pr ${pr.number} --file "${verdictFile}"\`.`,
+    postStep(pr, verdictFile),
     ...readerRules,
   ];
   if (disputes.length) {
@@ -344,6 +354,10 @@ function next(opts) {
     const model = modelFor("reviewer");
     const worktree = createReviewWorktree(projectRoot(), pr, round);
     Object.assign(result, { model, brief: reviewerBrief(pr, round, worktree, state) });
+    if (runningEngine() === "codex") {
+      const verdictFile = verdictPath(pr, round);
+      Object.assign(result, { verdictFile, postCommand: postCommand(pr, verdictFile) });
+    }
   }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
   if (action === "review" && round === 3) result.offerAdvisor = true;

@@ -604,6 +604,23 @@ test("the reviewer's model is its Codex one when Codex is the running engine, an
   assert.equal(p.next().model, "gpt-5.6-terra");
 });
 
+test("on Codex the reviewer leaves its verdict file for the coordinator to post, since its sandbox can't run post, and next says which file and command", (t) => {
+  const p = project(t);
+  const claude = p.next();
+  assert.equal("verdictFile" in claude, false, "Claude's output is as it was");
+  assert.ok(claude.brief.includes(`review.mjs" post --pr 60 --file "${join(p.verdictDir, "acme-widgets-pr60-r1.json")}"`), "Claude's reviewer posts it itself");
+
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { reviewer: "gpt-5.6-terra" } }));
+  const file = join(p.verdictDir, "acme-widgets-pr60-r1.json");
+  const codex = p.next();
+  assert.equal(codex.verdictFile, file);
+  assert.match(codex.postCommand, new RegExp(`review\\.mjs" post --pr 60 --file "${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"$`));
+  assert.ok(codex.brief.includes(`write the JSON to \`${file}\``), codex.brief);
+  assert.doesNotMatch(codex.brief, /review\.mjs" post/, "its sandbox can't remove its worktree or update the status file, so it doesn't run post");
+  assert.match(codex.brief, /coordinator posts/);
+});
+
 test("a round that isn't a review carries no model", (t) => {
   const p = project(t);
   p.ok(p.post(verdict([finding("risk")])));

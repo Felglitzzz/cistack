@@ -14,6 +14,18 @@
 //     file's text is the session's first turn. Prints the session as JSON, with its `name`. When the
 //     coder's turn ends, the supervisor gives its final message to the coordinator session as a new
 //     turn that names the coder. The coordinator's own session is started by the supervisor, not here.
+//   node scripts/session.mjs start --role reviewer --name <name> [--model <name>] [--brief-file <path>]
+//   node scripts/session.mjs start --role qa --worktree <path> [--model <name>] [--brief-file <path>]
+//     The same for a reviewer and for QA. A reviewer is the one route.mjs start recorded under that name; its
+//     session starts in .cistack/review/, the one place it may write (read-only elsewhere, with the network).
+//     QA's is the run qa.mjs recorded for that worktree, which is the one place it may write. A session starts
+//     once, and only for an agent the status file records.
+//   node scripts/session.mjs send --session <name> --file <path>
+//     Gives the text of the file to the running helper of that name (a coder's, reviewer's or QA's `name`, the
+//     `agent` route.mjs prints with `deliver: send`): added to its turn if one runs, as a new turn if not. Never
+//     the coordinator. The file is removed once it is delivered.
+//   node scripts/session.mjs engine
+//     Prints the running engine, `claude` or `codex`.
 //   node scripts/session.mjs add --session <name>
 //   node scripts/session.mjs commit --session <name> --message-file <path>
 //     For a coder, in place of `git add -A` and `git commit -F`: Codex's sandbox keeps a worktree's git
@@ -35,7 +47,7 @@
 //   node scripts/session.mjs hooks
 //     Prints cistack's guards as Codex project hooks (.codex/hooks.json).
 //   node scripts/session.mjs install-hooks
-//     Writes them to .codex/hooks.json in the project, and says the two approvals Codex needs from the
+//     (the guards, and the after-compaction hook on PostCompact.) Writes them to .codex/hooks.json in the project, and says the two approvals Codex needs from the
 //     owner before it runs them: trust in the project, then in each hook.
 //
 // Exit codes: 0 ok, 1 usage or setup error, or the supervisor refused.
@@ -45,11 +57,12 @@ import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { die } from "./lib/cli.mjs";
 import { codexHooks } from "./lib/codex-hooks.mjs";
+import { runningEngine } from "./lib/engine.mjs";
 import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | send --session <name> --file <path> | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | send --session <name> --file <path> | engine | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
@@ -147,6 +160,8 @@ if (command === "start") {
   await send(args);
 } else if (["add", "commit", "fetch", "push", "rebase"].includes(command)) {
   await commitWork(command, args);
+} else if (command === "engine" && !args.length) {
+  console.log(runningEngine());
 } else if (command === "hooks" && !args.length) {
   console.log(JSON.stringify(codexHooks(), null, 2));
 } else if (command === "install-hooks" && !args.length) {

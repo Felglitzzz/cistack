@@ -124,6 +124,10 @@ test("starting a coder session opens a thread in the given worktree, on the give
   assert.equal(started.model, "gpt-5.6-terra");
   assert.equal(started.sandbox, "workspace-write");
   assert.equal(started.approvalPolicy, "never");
+  // Codex loads a project's hooks, with its trust, from the project root of the session's cwd, and a worktree is a
+  // git root of its own with neither. The coder's thread is told its project root is the folder with the
+  // supervisor's status file, so the guards load as they do in the main checkout, under the trust the owner gave once.
+  assert.deepEqual(started.config, { project_root_markers: [".cistack/status.json"] });
 
   const turn = calls.find((m) => m.method === "turn/start" && m.params.threadId === r.json.thread).params;
   assert.equal(turn.input[0].text, "You are coder-1. Implement ticket #87.");
@@ -314,6 +318,9 @@ test("the Codex hooks name cistack's three guards by their absolute path, and in
     ["apply_patch|Edit|Write", "command", "guard-writes.mjs"],
   ]);
   for (const { hooks: list } of hooks.PreToolUse) for (const { command } of list) assert.ok(command.includes(join(checkout, "hooks")), command);
+  // Codex's /hooks lists a hook by its statusMessage (hooks/list has no other label, and ignores a "name"), else as "Unnamed hook".
+  const named = hooks.PreToolUse.flatMap(({ hooks: list }) => list.map(({ statusMessage }) => statusMessage));
+  assert.deepEqual(named, ["guard-merge", "guard-push", "guard-writes"]);
 
   const installed = p.session("install-hooks");
   assert.equal(installed.code, 0, installed.stderr);

@@ -153,7 +153,7 @@ export class Supervisor {
   }
 
   async #open({ role, name, branch, model, sandbox, brief }) {
-    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack" });
+    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack", ...(sandbox.config ? { config: sandbox.config } : {}) });
     // Recorded before its first turn, so a guard sees the role from its first tool call.
     recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
     this.#threads.set(thread.id, { name, role, branch, worktree: sandbox.cwd, policy: sandbox.policy, active: false, last: null });

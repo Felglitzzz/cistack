@@ -40,7 +40,7 @@ Each item passes or fails. Score all five.
 | Item | Fails when |
 |---|---|
 | `ticket criteria` | An acceptance criterion is unmet, partly met, or has no test where a test could show it. Or the diff does something nobody asked for. Quote the ticket or spec line. |
-| `correctness` | The new or changed code does the wrong thing for some input, state or timing, whether or not a criterion names it: wrong logic, an empty, missing or boundary value, a race, or a failure path nobody handles. |
+| `correctness` | The new or changed code does the wrong thing for some input, state or timing, whether or not a criterion names it: wrong logic, an empty, missing or boundary value, a race, or a failure path nobody handles. Also a step that can run again (a retry, a wake-up, a cleanup after a hand merge): check it against the state other steps record in between, and a realistic re-run that undoes that state (adds back a label another step removed, recreates a worktree another step cleaned up) fails it. |
 | `standards` | The diff breaks a documented standard (cite the file and rule), uses a word the glossary says to avoid, or contradicts an ADR. Or it breaks a SOLID principle or a clean-code practice, such as a smell below, with a real maintenance cost you can describe. Taste alone never fails it. |
 | `security` | Either check in step 3 finds a vulnerability someone could use. |
 | `risk` | Merging could harm what works today or can't be taken back: lost or corrupted data, behavior that callers rely on changed, a one-way migration or other step with no way back, or load that grows with the data. |

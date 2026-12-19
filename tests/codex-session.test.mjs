@@ -202,6 +202,25 @@ test("a coder session's worktree must be one a coder is recorded for: never the 
   assert.deepEqual(Object.keys(p.registry()), [COORDINATOR]);
 });
 
+test("a coder session doesn't start in a worktree that holds .cistack/status.json: Codex would take the worktree for the project and load no guard", async (t) => {
+  const p = project(t);
+  mkdirSync(join(p.worktree, ".cistack"), { recursive: true });
+  const marker = join(p.worktree, ".cistack/status.json");
+  writeFileSync(marker, "{}\n");
+  await serve(t, p);
+  const r = p.session(...coderArgs(p, ["--brief-file", writeBrief(p, "Go.")]));
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes(marker), r.stderr);
+  assert.match(r.stderr, /guard/);
+  assert.equal(p.received().filter((m) => m.method === "thread/start").length, 1, "only the coordinator's thread started");
+  assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0);
+  assert.deepEqual(Object.keys(p.registry()), [COORDINATOR], "no session is recorded for the coder");
+  assert.equal(existsSync(marker), true, "the file is left for its owner to look at, not deleted");
+
+  rmSync(marker);
+  assert.equal(p.session(...coderArgs(p)).code, 0, "without the file the session starts");
+});
+
 test("a worktree has one session at a time, so a second can't take over a coder's place", async (t) => {
   const p = project(t);
   await serve(t, p);

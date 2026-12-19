@@ -17,13 +17,17 @@
 // is told that the project root is the nearest folder holding the supervisor's status file, which the worktree
 // doesn't have (a bare `.cistack` would match, for a coder writes there too). Codex then loads the project's
 // hooks as in the main checkout, under the trust the owner gave once, and the sandbox is still the policy above.
+// A worktree that does hold that file would be taken for the project again and load no guard, so the supervisor
+// refuses to start or run a coder's thread while the file is there (codex-supervisor.mjs).
+export const PROJECT_ROOT_MARKER = ".cistack/status.json";
+
 export function sandboxFor(role, { worktree, root }) {
   if (role === "coder") {
     return {
       cwd: worktree,
       mode: "workspace-write",
       policy: { type: "workspaceWrite", writableRoots: [worktree], networkAccess: true },
-      config: { project_root_markers: [".cistack/status.json"] },
+      config: { project_root_markers: [PROJECT_ROOT_MARKER] },
     };
   }
   return { cwd: root, mode: "danger-full-access", policy: { type: "dangerFullAccess" } };

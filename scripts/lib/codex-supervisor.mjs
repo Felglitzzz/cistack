@@ -12,10 +12,10 @@
 
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
-import { sep } from "node:path";
+import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import { recordSession } from "./codex-sessions.mjs";
-import { sandboxFor } from "./codex-sandbox.mjs";
+import { PROJECT_ROOT_MARKER, sandboxFor } from "./codex-sandbox.mjs";
 import { readCistack } from "./project.mjs";
 
 const run = promisify(execFile);
@@ -135,7 +135,7 @@ export class Supervisor {
 
   // The commit message is read by git outside the sandbox, so it must be a file of the coder's own worktree.
   #messageFile(coder, given) {
-    const bad = (why) => new Error(`The message file ${JSON.stringify(given)} ${why}. Write it with the Write tool inside your worktree (in .cistack/) and give its absolute path.`);
+    const bad = (why) => new Error(`The message file ${JSON.stringify(given)} ${why}. Create it inside your worktree (in .cistack/), with your file-editing tool, and give its absolute path.`);
     if (typeof given !== "string" || !given.startsWith(sep)) throw bad("isn't an absolute path");
     const real = realOrNull(given);
     if (!real || !lstatSync(real).isFile()) throw bad("isn't a file");
@@ -153,6 +153,7 @@ export class Supervisor {
   }
 
   async #open({ role, name, branch, model, sandbox, brief }) {
+    if (role === "coder") this.#unguarded(sandbox.cwd);
     const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack", ...(sandbox.config ? { config: sandbox.config } : {}) });
     // Recorded before its first turn, so a guard sees the role from its first tool call.
     recordSession(thread.id, { name, role, worktree: sandbox.cwd, model });
@@ -162,8 +163,22 @@ export class Supervisor {
     return { name, role, thread: thread.id, model, worktree: sandbox.cwd };
   }
 
+  // A coder's thread is guarded only while its worktree isn't a project root for Codex: with the marker file in
+  // it, Codex takes the worktree for the project and no guard loads. The file is never deleted for the coder, as
+  // it may be the coder's to explain; the supervisor won't start or run the thread until it is gone.
+  #unguarded(worktree) {
+    const marker = join(worktree, PROJECT_ROOT_MARKER);
+    try {
+      lstatSync(marker);
+    } catch {
+      return;
+    }
+    throw new Error(`${marker} exists. With it Codex takes the worktree for the project, so none of cistack's guards would load in this coder's session, and nothing is started or sent to it. Delete the file (it is gitignored, so a coder may have left it) and try again.`);
+  }
+
   async #turn(threadId, text) {
     const thread = this.#threads.get(threadId);
+    if (thread.role === "coder") this.#unguarded(thread.worktree);
     thread.active = true;
     try {
       await this.#server.request("turn/start", { threadId, input: [{ type: "text", text }], approvalPolicy: "never", sandboxPolicy: thread.policy });

@@ -5,9 +5,12 @@
 // Usage:
 //   node scripts/session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>]
 //     Opens a thread of the supervisor's Codex app-server on the coder's Codex model (settings.mjs;
-//     --model overrides it), carrying its role and its sandbox: its worktree, the repository's git
-//     directory and the network. The worktree must be the one dispatch.mjs made for the coder, which
-//     .cistack/status.json records; the coder's name is the one dispatch gave it. With --brief-file, the
+//     --model overrides it), carrying its role and its sandbox: it writes only in its worktree,
+//     and has the network. The repository's git directory is not writable from the sandbox, so its commits
+//     are made through add, commit, fetch, push and rebase below. The worktree must be the one dispatch.mjs
+//     made for the coder, which the project's .cistack/status.json records, and it must hold no
+//     .cistack/status.json of its own: with one, Codex takes the worktree for the project and no guard
+//     loads, so nothing starts. The coder's name is the one dispatch gave it. With --brief-file, the
 //     file's text is the session's first turn. Prints the session as JSON, with its `name`. When the
 //     coder's turn ends, the supervisor gives its final message to the coordinator session as a new
 //     turn that names the coder. The coordinator's own session is started by the supervisor, not here.

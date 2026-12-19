@@ -25,6 +25,11 @@ The owner may answer in the thread or in the terminal. Either way, the thread ho
 
 Before the first round, read the docs `docs/agents/domain.md` names (glossary and ADRs), and enough of the code to know what exists. Finding facts is your job: never ask the owner for something you can look up, yourself or with a subagent. Decisions are the owner's: put each one to them and wait.
 
+Two things to look for before a design is settled:
+
+- **Earlier attempts.** Search the target repository's closed pull requests and issues (`gh pr list --state closed --search "<words>"`, `gh issue list --state closed --search "<words>"`, with the request's key words and its synonyms) for ones that tried the same thing. Read what happened to each: what was built, why it was closed or reverted, what the review or QA found. Bring what you find into the grilling, by naming the pull request or issue in the question it bears on, so the owner doesn't repeat a design that already failed. If you find none, say so in one line.
+- **A guard that gets in the way.** When the request is to loosen a guard (a hook, a check or a refusal) because it blocks the agents, the simplest fix comes first: change the agents' instructions (a skill, a brief or the coordinator's instructions) so they stop doing what the guard refuses. Offer that as the first question, with your recommendation, and open a question about changing the guard only if the owner turns it down or the instructions can't avoid the refusal.
+
 ## 3. Work in rounds
 
 Treat the request as a tree: each decision opens the decisions that hang off it. A round asks every question whose prerequisites are already settled, and no question that depends on another one still open in the same round.

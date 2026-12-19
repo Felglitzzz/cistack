@@ -46,6 +46,10 @@ A mechanical change that touches the whole codebase at once, such as renaming a 
 
 Every acceptance criterion is a behavior QA can observe by running the project: "exporting an empty report downloads a file with only the header row", not "export handles edge cases".
 
+Criteria cover only behavior likely in the owner's real use of the target project: **realistic**, by the glossary's word, the same bar `cistack:code-review` and `cistack:evidence` apply. A reviewer judges the pull request against each criterion and QA runs each one, so a criterion for a rare or theoretical case (a platform the project doesn't run on, a crash inside a narrow timing window, a sequence of actions nobody would take) makes a coder build, and a reviewer and QA check, what the owner will never meet. Keep those cases out of the tickets.
+
+A criterion for a check that matches text (shell commands, file contents, names) lists the spellings and cases it must catch and those it need not, so a review judges it against that list and not against every spelling someone could invent. For example: "refuses `git push --force` and `git push -f`; need not catch a command built from a variable or an alias".
+
 Write `.cistack/plans/<topic-slug>/plan.json`:
 
 ```json
@@ -87,7 +91,7 @@ If it fails, fix the cause and run the same command again: it keeps what it alre
 
 Post the spec issue's link and the tickets, with their blockers, in the spec thread, and one line with the link in the project channel. This links the thread and the issue both ways. Without Discord, say it in the terminal.
 
-If grilling changed the glossary or ADRs, list those files and offer to commit them, and only them, on a new branch and open a pull request. Coders work from committed files, so they won't see these until then.
+If grilling changed the glossary or ADRs, don't ask the owner: commit those files, and only those, on a new branch from the base branch (stage them by name, not with `git add -A`), push it and open a pull request for it, then give the owner its link with the spec's, in the spec thread and the project channel. Coders work from committed files, so they won't see these until it merges. Leave the checkout on the branch it was on, with nothing else of the owner's staged or committed.
 
 Then check whether another first spec from onboarding's conflict scan is waiting: `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" first-specs`. Publishing removed this spec's `grilling` entry, so if it prints a `next`, that item is the owner's next request: tell them, and use the `cistack:grill-with-docs` skill on its `request`, marking it taken as `cistack:wake-up` step 6 says. With `next` null, there is nothing to start.
 

@@ -262,6 +262,7 @@ if (group === "pr" && command === "view") {
   out({
     number: pr.number,
     state: pr.state,
+    isDraft: pr.isDraft ?? false,
     url: pr.url,
     headRefName: pr.headRefName,
     headRefOid: pr.head,

@@ -207,6 +207,8 @@ function brief({ name, issue, worktree, branch, base, resumed, files, withheld, 
 const hasCoderWebhook = () => Boolean(readCistack("discord.json").webhooks?.coder);
 
 function start(opts) {
+  // Before anything is made: a missing model for the running engine stops the dispatch whole.
+  const model = modelFor("coder");
   const { issue, base, resources } = dispatchable(opts.issue, opts.pr);
   const status = opts.pr ? "In review" : "In progress";
   const move = boardStatus({ owner: opts.owner, number: opts.project, status, hint: RESUME });
@@ -242,7 +244,7 @@ function start(opts) {
 
   const thread = hasCoderWebhook() ? opts.thread : undefined;
   const task = brief({ name, issue, worktree, branch, base, resumed, files, withheld, thread, pr: opts.pr });
-  return { name, model: modelFor("coder"), issue: issue.number, title: issue.title, branch, base, worktree, brief: [task, owners].filter(Boolean).join("\n\n") };
+  return { name, model, issue: issue.number, title: issue.title, branch, base, worktree, brief: [task, owners].filter(Boolean).join("\n\n") };
 }
 
 function opened(opts) {

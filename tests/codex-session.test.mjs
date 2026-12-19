@@ -706,7 +706,8 @@ test("a reviewer session starts in .cistack/review/ and is read-only apart from 
   assert.equal(started.config, undefined, "Codex finds the project, and its hooks, from .git, as for the coordinator");
   const turn = p.turnsOn(r.json.thread)[0].params;
   assert.equal(turn.input[0].text, "You are the reviewer.");
-  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [folder], networkAccess: true });
+  // Codex adds $TMPDIR and /tmp as writable unless told not to, and a QA run's worktree and report are in the temp folder.
+  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [folder], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true });
   assert.deepEqual(p.registry()[r.json.thread], { name: "reviewer-3", role: "reviewer", worktree: folder, model: "gpt-5.6-terra" });
 });
 

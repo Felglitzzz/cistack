@@ -48,7 +48,9 @@ export function sandboxFor(role, { worktree, root, name }) {
   if (role === "reviewer") {
     // Not a git root of its own: Codex finds the project, its hooks and the owner's trust from the main checkout's .git.
     const folder = realpathSync(cistackFolder("review"));
-    return { cwd: folder, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [folder], networkAccess: true } };
+    // Codex also makes $TMPDIR and /tmp writable unless told not to, and a QA run's worktree and report are in the
+    // temp folder: a reviewer has no need of it, so it is excluded.
+    return { cwd: folder, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [folder], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true } };
   }
   return { cwd: root, mode: "danger-full-access", policy: { type: "dangerFullAccess" } };
 }

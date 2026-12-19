@@ -40,7 +40,7 @@
 //
 // Exit codes: 0 ok, 1 usage or setup error, or the supervisor refused.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { die } from "./lib/cli.mjs";
@@ -49,7 +49,7 @@ import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | send --session <name> --file <path> | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
@@ -96,6 +96,28 @@ async function start(args) {
   console.log(JSON.stringify(answer.result, null, 2));
 }
 
+// send: the text of a message file, to a helper session by its name.
+async function send(args) {
+  const opts = {};
+  for (let i = 0; i < args.length; i += 2) {
+    if (!["--session", "--file"].includes(args[i]) || !args[i + 1]) die(USAGE);
+    opts[args[i].slice(2)] = args[i + 1];
+  }
+  if (!opts.session || !opts.file) die(USAGE);
+  let text;
+  try {
+    text = readFileSync(opts.file, "utf8").trim();
+  } catch (error) {
+    die(`Can't read ${opts.file}: ${error.message}`);
+  }
+  if (!text) die(`${opts.file} is empty: there is no message to send.`);
+  const answer = await ask("send", { session: opts.session, text });
+  if (!answer.ok) die(answer.error);
+  // Like route.mjs, it removes the file once the message is delivered.
+  unlinkSync(opts.file);
+  console.log(JSON.stringify(answer.result, null, 2));
+}
+
 // add and commit: a flag and its value, each.
 async function commitWork(command, args) {
   const opts = {};
@@ -121,6 +143,8 @@ async function commitWork(command, args) {
 const [command, ...args] = process.argv.slice(2);
 if (command === "start") {
   await start(args);
+} else if (command === "send") {
+  await send(args);
 } else if (["add", "commit", "fetch", "push", "rebase"].includes(command)) {
   await commitWork(command, args);
 } else if (command === "hooks" && !args.length) {
@@ -135,7 +159,7 @@ if (command === "start") {
       "",
       "Codex runs a project's hooks only once you approve them, twice over:",
       `1. Trust the project: in ~/.codex/config.toml, add [projects."${projectRoot()}"] with trust_level = "trusted". Until then Codex loads no project hook, and no guard runs.`,
-      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push and guard-writes. A change to them (a cistack update) needs it again.",
+      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push, guard-writes and after-compaction. A change to them (a cistack update) needs it again.",
       "That is all: a coder's session runs in its own worktree, but it is told the project's root is this folder, so it loads these hooks under the same trust. There is no trust to give per worktree.",
     ].join("\n"),
   );

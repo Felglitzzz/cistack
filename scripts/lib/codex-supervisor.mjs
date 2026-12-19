@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { recordSession } from "./codex-sessions.mjs";
 import { PROJECT_ROOT_MARKER, sandboxFor } from "./codex-sandbox.mjs";
 import { readCistack } from "./project.mjs";
+import { RECONCILE_INSTRUCTIONS } from "./reconcile.mjs";
 
 const run = promisify(execFile);
 
@@ -142,6 +143,39 @@ export class Supervisor {
     return this.#git(coder, ["-c", "core.editor=true", "rebase", `refs/remotes/origin/${base}`]);
   }
 
+  // A message for a running helper, by the name its script gave it (the `agent` route.mjs prints with
+  // `deliver: send`). It joins the helper's turn when one is running, and starts a new one when it
+  // has ended: a helper keeps its context, as it does when the Agent tool's SendMessage reaches it.
+  // The coordinator is not one: a helper has the socket, and nothing it sends may steer the coordinator.
+  async send({ session, text }) {
+    const entry = typeof session === "string" ? [...this.#threads].find(([, thread]) => thread.role !== "coordinator" && thread.name === session) : undefined;
+    if (!entry) throw new Error(`There is no running session named ${JSON.stringify(session)}. A message reaches a helper session this supervisor started, by the name its script gave it.`);
+    if (typeof text !== "string" || !text.trim()) throw new Error("There is no message to send: the text is empty.");
+    const [id, thread] = entry;
+    if (thread.role === "coder") this.#unguarded(thread.worktree);
+    if (thread.active && thread.turnId) {
+      try {
+        await this.#server.request("turn/steer", { threadId: id, expectedTurnId: thread.turnId, input: [{ type: "text", text }] });
+        return { name: thread.name, role: thread.role, delivered: "steered" };
+      } catch {
+        // The turn ended as the message came: it starts a new one.
+      }
+    }
+    await this.#turn(id, text);
+    return { name: thread.name, role: thread.role, delivered: "turn" };
+  }
+
+  // The PostCompact hook (hooks/after-compaction.mjs) says the coordinator's context was compacted: it is
+  // given the same reconcile instructions as Claude Code's after-compaction hook adds, as a turn, queued behind
+  // the one it is in. Only the coordinator's own session id counts, and one instruction waits at a time.
+  reconcile({ session }) {
+    if (!this.#coordinator || session !== this.#coordinator) return { queued: false, why: "not the coordinator's session" };
+    if (this.#reports.includes(RECONCILE_INSTRUCTIONS)) return { queued: false, why: "already waiting" };
+    this.#reports.push(RECONCILE_INSTRUCTIONS);
+    this.#deliver();
+    return { queued: true };
+  }
+
   // The session of a helper that has this name, whatever its role but the coordinator's.
   #named(name) {
     return typeof name === "string" ? [...this.#threads.values()].find((thread) => thread.role !== "coordinator" && thread.name === name) : undefined;
@@ -201,7 +235,8 @@ export class Supervisor {
     if (thread.role === "coder") this.#unguarded(thread.worktree);
     thread.active = true;
     try {
-      await this.#server.request("turn/start", { threadId, input: [{ type: "text", text }], approvalPolicy: "never", sandboxPolicy: thread.policy });
+      const started = await this.#server.request("turn/start", { threadId, input: [{ type: "text", text }], approvalPolicy: "never", sandboxPolicy: thread.policy });
+      thread.turnId ??= started?.turn?.id;
     } catch (error) {
       thread.active = false;
       throw error;
@@ -212,11 +247,12 @@ export class Supervisor {
     const thread = this.#threads.get(params.threadId);
     if (!thread) return;
     if (method === "turn/started") {
-      Object.assign(thread, { active: true, last: null });
+      Object.assign(thread, { active: true, last: null, turnId: params.turn?.id ?? thread.turnId });
     } else if (method === "item/completed" && params.item?.type === "agentMessage") {
       thread.last = params.item.text;
     } else if (method === "turn/completed") {
       thread.active = false;
+      thread.turnId = undefined;
       const final = (params.turn?.items ?? []).findLast((item) => item.type === "agentMessage")?.text ?? thread.last;
       if (thread.role !== "coordinator") this.#reports.push(this.#report(thread, params.turn?.status ?? "completed", final));
       this.#deliver();

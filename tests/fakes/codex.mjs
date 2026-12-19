@@ -2,7 +2,8 @@
 // A stand-in for `codex app-server`: JSON-RPC, one JSON object per line, over stdio.
 // It answers the calls the supervisor makes (initialize, thread/start, turn/start) the way
 // Codex's app-server does, logs every message it receives to $FAKE_CODEX_LOG so a test can
-// see what was asked, and ends each turn with one agent message and a completion.
+// see what was asked, and ends each turn with one agent message and a completion. A
+// turn/steer joins the thread's running turn, and is refused when none runs or the id differs.
 //
 //   FAKE_CODEX_REPLY    the text of each turn's final message (default "ok")
 //   FAKE_CODEX_STATUS   the status each turn completes with (default "completed")
@@ -24,11 +25,14 @@ const refuse = (id, message) => send({ id, error: { code: -32600, message } });
 let threads = 0;
 let turns = 0;
 let initialized = false;
+const running = new Map();
 
 function runTurn(threadId, turnId) {
   const delay = process.env.FAKE_CODEX_SLOW === threadId ? 400 : 20;
+  running.set(threadId, turnId);
   send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
   setTimeout(() => {
+    running.delete(threadId);
     send({ method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", id: `item_${turnId}`, text: process.env.FAKE_CODEX_REPLY ?? "ok" } } });
     send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: process.env.FAKE_CODEX_STATUS ?? "completed" } } });
   }, delay);
@@ -54,6 +58,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const turnId = `turn_${++turns}`;
     reply(id, { turn: { id: turnId, status: "inProgress" } });
     return runTurn(params.threadId, turnId);
+  }
+  if (method === "turn/steer") {
+    if (running.get(params.threadId) !== params.expectedTurnId) return refuse(id, "expectedTurnId does not match the active turn");
+    return reply(id, { turnId: params.expectedTurnId });
   }
   refuse(id, `fake codex: no such method ${method}`);
 });

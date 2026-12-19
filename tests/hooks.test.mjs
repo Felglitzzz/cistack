@@ -453,6 +453,34 @@ test("a Codex session's role reaches the shell guards too: a coder can't run the
   assert.equal(codexFire(p, "push", { command: "git push -u origin ticket/41-export-button", tool: "Bash" }).code, 0);
 });
 
+test("a Codex shell event from any helper session that runs the merge script is refused, and the coordinator's is not", (t) => {
+  const p = project(t);
+  const roles = ["coder", "reviewer", "qa", "advisor", "teacher"];
+  for (const role of roles) registerSession(p, `thr_${role}`, { name: role, role, worktree: p.repo });
+  registerSession(p, "thr_coord", { name: "coordinator", role: "coordinator", worktree: p.repo });
+  for (const command of [`node "/plugin/scripts/merge.mjs" merge --pr 60`, `cd /plugin && node scripts/merge.mjs override --pr 60 --reason x`]) {
+    for (const role of roles) {
+      const r = codexFire(p, "merge", { command, tool: "Bash", session: `thr_${role}`, cwd: p.repo });
+      assert.equal(r.code, 2, `${role}: ${command}`);
+      assert.match(r.stderr, /only the coordinator/i);
+    }
+    assert.equal(codexFire(p, "merge", { command, tool: "Bash", session: "thr_coord", cwd: p.repo }).code, 0);
+  }
+  assert.equal(refusals(p).filter((entry) => entry.hook === "merge").length, 10);
+});
+
+test("a Codex shell event from any session that pushes to the base branch is refused, and a ticket branch is not", (t) => {
+  const p = project(t);
+  const roles = ["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"];
+  for (const role of roles) registerSession(p, `thr_${role}`, { name: role, role, worktree: p.repo });
+  for (const role of roles) {
+    for (const command of ["git push origin main", "git push origin HEAD:main", "git push --force origin main"]) {
+      assert.equal(codexFire(p, "push", { command, tool: "Bash", session: `thr_${role}`, cwd: p.repo }).code, 2, `${role}: ${command}`);
+    }
+    assert.equal(codexFire(p, "push", { command: "git push -u origin ticket/41-export-button", tool: "Bash", session: `thr_${role}`, cwd: p.repo }).code, 0, role);
+  }
+});
+
 test("a corrupt session registry refuses the call rather than letting it through", (t) => {
   const p = project(t);
   mkdirSync(join(p.repo, ".cistack"), { recursive: true });

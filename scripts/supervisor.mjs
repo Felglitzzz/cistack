@@ -78,6 +78,8 @@ await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorB
 const methods = {
   start: (params) => supervisor.start(params),
   add: (params) => supervisor.add(params),
+  send: (params) => supervisor.send(params),
+  reconcile: (params) => supervisor.reconcile(params),
   commit: (params) => supervisor.commit(params),
   fetch: (params) => supervisor.fetch(params),
   push: (params) => supervisor.push(params),

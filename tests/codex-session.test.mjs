@@ -765,3 +765,181 @@ test("a QA session starts only in a worktree qa.mjs recorded a run for, and a co
   assert.equal(p.session("start", "--role", "qa", "--worktree", worktree, "--model", "m").code, 0);
   assert.match(p.session("start", "--role", "qa", "--worktree", worktree, "--model", "m").stderr, /already has a session/);
 });
+
+// A message for a running helper: route.mjs prints `deliver: send` with the helper's `agent` name and the `text`, and
+// on Codex the coordinator sends it with `session.mjs send`.
+
+const sendFile = (p, text) => {
+  const file = join(p.repo, ".cistack/send.txt");
+  writeFileSync(file, text);
+  return file;
+};
+
+test("a message sent to a running coder session reaches that coder's thread as a turn, and the file is removed", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const first = p.session(...coderArgs(p));
+  const second = p.session("start", "--role", "coder", "--worktree", p.other, "--model", "gpt-5.6-terra");
+  await sleep(100);
+  const file = sendFile(p, "The owner wrote this to you in the ticket thread:\n\n> Use the new name.\n");
+  const r = p.session("send", "--session", "coder-2", "--file", file);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.name, "coder-2");
+  assert.equal(existsSync(file), false, "the message file is removed, as route.mjs removes its own");
+
+  assert.equal(p.turnsOn(first.json.thread).length, 0, "the other coder is not told");
+  const turns = p.turnsOn(second.json.thread);
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].params.input[0].text, "The owner wrote this to you in the ticket thread:\n\n> Use the new name.");
+  assert.deepEqual(turns[0].params.sandboxPolicy, { type: "workspaceWrite", writableRoots: [p.other], networkAccess: true }, "in its own sandbox, as every turn of its thread");
+  assert.equal(turns[0].params.approvalPolicy, "never");
+});
+
+test("a message reaches a Codex reviewer and a Codex QA by the name route.mjs and qa.mjs gave them", async (t) => {
+  const p = project(t);
+  const worktree = qaWorktree(p);
+  record(p, { name: "reviewer-3", role: "reviewer", issue: 87 }, { name: "qa-2", role: "qa", issue: 87, pr: 60, worktree });
+  await serve(t, p);
+  const reviewer = p.session("start", "--role", "reviewer", "--name", "reviewer-3", "--model", "m");
+  const qa = p.session("start", "--role", "qa", "--worktree", worktree, "--model", "m");
+  assert.equal(p.session("send", "--session", "reviewer-3", "--file", sendFile(p, "Look at the retry again.")).code, 0);
+  assert.equal(p.session("send", "--session", "qa-2", "--file", sendFile(p, "Skip the video.")).code, 0);
+  assert.deepEqual(p.turnsOn(reviewer.json.thread).map((m) => m.params.input[0].text), ["Look at the retry again."]);
+  assert.deepEqual(p.turnsOn(qa.json.thread).map((m) => m.params.input[0].text), ["Skip the video."]);
+  assert.deepEqual(p.turnsOn(reviewer.json.thread)[0].params.sandboxPolicy.writableRoots, [join(p.repo, ".cistack/review")]);
+});
+
+test("a message sent to a helper whose turn is still running joins that turn, and a later one starts a new turn", async (t) => {
+  const p = project(t, { slow: "thr_2" });
+  await serve(t, p);
+  const coder = p.session(...coderArgs(p, ["--brief-file", writeBrief(p, "Go.")]));
+  assert.equal(coder.json.thread, "thr_2");
+  assert.equal(p.session("send", "--session", "coder-1", "--file", sendFile(p, "Mid-turn word.")).code, 0);
+  const steered = p.received().filter((m) => m.method === "turn/steer");
+  assert.equal(steered.length, 1, "the running turn is steered, not a second turn started");
+  assert.deepEqual([steered[0].params.threadId, steered[0].params.expectedTurnId, steered[0].params.input[0].text], ["thr_2", "turn_1", "Mid-turn word."]);
+  assert.equal(p.turnsOn("thr_2").length, 1);
+
+  await p.settle(() => p.turnsOn(COORDINATOR).length === 1, "the coder's report");
+  assert.equal(p.session("send", "--session", "coder-1", "--file", sendFile(p, "After it ended.")).code, 0);
+  assert.equal(p.turnsOn("thr_2").length, 2, "an ended turn takes a new one: the coder keeps its context");
+  await p.settle(() => p.turnsOn(COORDINATOR).length === 2, "the report of the turn the message started");
+  assert.match(p.turnsOn(COORDINATOR)[1].params.input[0].text, /coder-1/);
+});
+
+test("a message is for a helper session only: not the coordinator, an unknown name or one from before a restart", async (t) => {
+  const p = project(t);
+  const first = await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  for (const session of ["coordinator", "coder-9", "../coder-1", "thr_1"]) {
+    const r = p.session("send", "--session", session, "--file", sendFile(p, "Hello."));
+    assert.equal(r.code, 1, session);
+    assert.match(r.stderr, /no running session named/i, session);
+  }
+  assert.equal(p.turnsOn(COORDINATOR).length, 0);
+  assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0, "nothing was sent to anyone");
+  first.child.kill();
+  await new Promise((done) => first.child.on("exit", done));
+  await serve(t, p);
+  const after = p.session("send", "--session", "coder-1", "--file", sendFile(p, "Hello."));
+  assert.equal(after.code, 1);
+  assert.match(after.stderr, /no running session named/i);
+});
+
+test("send refuses an empty message or an unreadable file, and sends nothing", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  const empty = p.session("send", "--session", "coder-1", "--file", sendFile(p, "  \n"));
+  assert.equal(empty.code, 1);
+  assert.match(empty.stderr, /empty/);
+  const missing = p.session("send", "--session", "coder-1", "--file", join(p.repo, ".cistack/none.txt"));
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /read/i);
+  assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0);
+});
+
+// After a compaction. Codex's PostCompact hook can add no context to the session, so it has the supervisor give the
+// coordinator the instructions Claude Code's after-compaction hook adds, as a turn.
+
+const afterCompaction = join(checkout, "hooks/after-compaction.mjs");
+const postCompact = (p, session, { cwd = p.repo } = {}) =>
+  spawnSync(process.execPath, [afterCompaction], {
+    cwd,
+    encoding: "utf8",
+    env: p.env,
+    input: JSON.stringify({ session_id: session, cwd, hook_event_name: "PostCompact", model: "gpt-5.6-terra", transcript_path: null, trigger: "auto", turn_id: "turn_9" }),
+  });
+// What Claude Code's hook adds after a compaction, in the same project.
+const claudeInstructions = (p) => {
+  const r = spawnSync(process.execPath, [afterCompaction], { cwd: p.repo, encoding: "utf8", env: p.env, input: JSON.stringify({ session_id: "s", cwd: p.repo, hook_event_name: "SessionStart", source: "compact" }) });
+  return JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+};
+
+test("a PostCompact event of the Codex coordinator gives it the reconcile instructions Claude's hook adds, as a turn", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const r = postCompact(p, COORDINATOR);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "", "nothing on stdout: Codex's PostCompact output carries no context");
+  await p.settle(() => p.turnsOn(COORDINATOR).length === 1, "the instructions to reach the coordinator");
+  const turn = p.turnsOn(COORDINATOR)[0].params;
+  assert.equal(turn.input[0].text, claudeInstructions(p), "word for word the text Claude's hook adds");
+  assert.match(turn.input[0].text, /GitHub/);
+  assert.deepEqual(turn.sandboxPolicy, { type: "dangerFullAccess" });
+});
+
+test("a PostCompact event of any other session, or of none the supervisor recorded, gives nothing to anyone", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  const coder = p.session(...coderArgs(p));
+  for (const session of [coder.json.thread, "thr_unknown", "", undefined]) {
+    const r = postCompact(p, session);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "");
+  }
+  await sleep(200);
+  assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0, "no session was given a turn");
+});
+
+test("a PostCompact event with the supervisor not running, or in a project that isn't onboarded, changes nothing and fails nothing", (t) => {
+  const p = project(t);
+  const first = postCompact(p, COORDINATOR);
+  assert.equal(first.status, 0, first.stderr);
+  rmSync(join(p.repo, "docs/agents/issue-tracker.md"));
+  const second = postCompact(p, COORDINATOR);
+  assert.equal(second.status, 0);
+  assert.equal(second.stdout.trim(), "");
+});
+
+test("a compaction in the middle of the coordinator's turn gives the instructions once that turn has ended, and not twice", async (t) => {
+  const p = project(t, { slow: COORDINATOR });
+  await serve(t, p, { brief: "Go." });
+  assert.equal(postCompact(p, COORDINATOR).status, 0);
+  assert.equal(postCompact(p, COORDINATOR).status, 0);
+  assert.equal(p.turnsOn(COORDINATOR).length, 1, "its own turn is still running");
+  await p.settle(() => p.turnsOn(COORDINATOR).length === 2, "the instructions, once its turn ended");
+  await sleep(500);
+  assert.equal(p.turnsOn(COORDINATOR).length, 2, "one instruction, however many compactions came before it ran");
+});
+
+test("the Codex hooks run the after-compaction hook on PostCompact, and install-hooks names it", (t) => {
+  const p = project(t);
+  const { hooks } = JSON.parse(p.session("hooks").stdout);
+  assert.deepEqual(hooks.PostCompact.map(({ hooks: list }) => list.map(({ type, command, statusMessage }) => [type, command, statusMessage])), [
+    [[ "command", `node "${join(checkout, "hooks/after-compaction.mjs")}"`, "after-compaction" ]],
+  ]);
+  assert.ok(p.session("install-hooks").stdout.includes("after-compaction"));
+});
+
+test("a coder session whose worktree holds .cistack/status.json is sent nothing", async (t) => {
+  const p = project(t);
+  await serve(t, p);
+  assert.equal(p.session(...coderArgs(p)).code, 0);
+  mkdirSync(join(p.worktree, ".cistack"), { recursive: true });
+  writeFileSync(join(p.worktree, ".cistack/status.json"), "{}\n");
+  const r = p.session("send", "--session", "coder-1", "--file", sendFile(p, "Hello."));
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /guard/);
+  assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0);
+});

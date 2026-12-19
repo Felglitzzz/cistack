@@ -63,21 +63,36 @@ export class Supervisor {
     return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief });
   }
 
-  // What a script may ask for over the socket: a session for a coder, in its ticket's worktree.
-  async start({ role, model, worktree, brief }) {
+  // What a script may ask for over the socket: a session for a coder, in its ticket's worktree; for QA, in the
+  // worktree qa.mjs made for its run; and for a reviewer, by the name route.mjs recorded for it.
+  async start({ role, model, worktree, name, brief }) {
     if (role === "coordinator") throw new Error("A script can't start a coordinator session: the supervisor starts it itself.");
-    if (role !== "coder") throw new Error(`A ${role} session isn't started by this script yet. It starts coder sessions.`);
-    if (!worktree) throw new Error("A coder session needs --worktree: the one place it writes.");
-    if (!model) throw new Error("A coder session needs a model.");
-    const real = realOrNull(worktree);
-    const coder = (readCistack("status.json").agents ?? []).find((a) => a.role === "coder" && a.worktree && realOrNull(a.worktree) === real);
-    if (!real || !coder) {
-      throw new Error(`No coder is recorded for ${worktree} in .cistack/status.json. A coder session starts only in the worktree dispatch.mjs made for its ticket, never in the main checkout.`);
+    if (!["coder", "qa", "reviewer"].includes(role)) throw new Error(`A ${role} session isn't started by this script yet. It starts coder, QA and reviewer sessions.`);
+    if (!model) throw new Error(`A ${role} session needs a model.`);
+    const agents = readCistack("status.json").agents ?? [];
+    let recorded;
+    let where;
+    if (role === "reviewer") {
+      if (!name) throw new Error("A reviewer session needs --name: the one route.mjs start gave the reviewer.");
+      recorded = agents.find((a) => a.role === "reviewer" && a.name === name);
+      if (!recorded) throw new Error(`No reviewer is recorded under ${JSON.stringify(name)} in .cistack/status.json. A reviewer session starts only for the name \`route.mjs start\` gave it.`);
+      if (this.#named(name)) throw new Error(`${name} already has a session.`);
+      where = sandboxFor(role, { root: this.#root });
+    } else {
+      if (!worktree) throw new Error(`A ${role === "qa" ? "QA" : "coder"} session needs --worktree: the one place it writes.`);
+      const real = realOrNull(worktree);
+      recorded = agents.find((a) => a.role === role && a.worktree && realOrNull(a.worktree) === real);
+      if (!real || !recorded) {
+        throw role === "qa"
+          ? new Error(`No QA run is recorded for ${worktree} in .cistack/status.json. A QA session starts only in the worktree qa.mjs made for its run.`)
+          : new Error(`No coder is recorded for ${worktree} in .cistack/status.json. A coder session starts only in the worktree dispatch.mjs made for its ticket, never in the main checkout.`);
+      }
+      if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === role)) {
+        throw new Error(`${real} already has a session (${recorded.name}).`);
+      }
+      where = sandboxFor(role, { worktree: real, root: this.#root });
     }
-    if ([...this.#threads.values()].some((thread) => thread.worktree === real && thread.role === "coder")) {
-      throw new Error(`${real} already has a session (${coder.name}).`);
-    }
-    return this.#open({ role, name: coder.name, branch: coder.branch, model, sandbox: sandboxFor(role, { worktree: real, root: this.#root }), brief });
+    return this.#open({ role, name: recorded.name, branch: recorded.branch, model, sandbox: where, brief });
   }
 
   // The coder's commits are made here, outside its sandbox, because Codex keeps a worktree's git directory
@@ -125,6 +140,11 @@ export class Supervisor {
       throw new Error(`There is no origin/${base} here. Fetch first, and name a branch of origin's.`);
     }
     return this.#git(coder, ["-c", "core.editor=true", "rebase", `refs/remotes/origin/${base}`]);
+  }
+
+  // The session of a helper that has this name, whatever its role but the coordinator's.
+  #named(name) {
+    return typeof name === "string" ? [...this.#threads.values()].find((thread) => thread.role !== "coordinator" && thread.name === name) : undefined;
   }
 
   #coder(name) {

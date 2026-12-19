@@ -49,13 +49,13 @@ import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder --worktree <path> [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i];
-    if (!["--role", "--worktree", "--model", "--brief-file"].includes(flag) || !args[i + 1]) die(USAGE);
+    if (!["--role", "--worktree", "--name", "--model", "--brief-file"].includes(flag) || !args[i + 1]) die(USAGE);
     opts[flag.slice(2)] = args[i + 1];
   }
   if (!opts.role) die(USAGE);
@@ -78,8 +78,8 @@ function ask(method, params) {
 
 async function start(args) {
   const opts = parseStart(args);
-  if (opts.role === "coder") {
-    if (!opts.worktree) die("A coder session needs --worktree: the one place it writes.");
+  if (opts.role === "coder" || opts.role === "qa") {
+    if (!opts.worktree) die(`A ${opts.role === "qa" ? "QA" : "coder"} session needs --worktree: the one place it writes.`);
     if (!isAbsolute(opts.worktree) || !existsSync(opts.worktree)) die(`--worktree ${opts.worktree} isn't an existing folder, given by its absolute path.`);
   }
   let brief;
@@ -91,7 +91,7 @@ async function start(args) {
     }
   }
   const model = opts.model ?? modelFor(opts.role, "codex");
-  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, brief });
+  const answer = await ask("start", { role: opts.role, model, worktree: opts.worktree, name: opts.name, brief });
   if (!answer.ok) die(answer.error);
   console.log(JSON.stringify(answer.result, null, 2));
 }

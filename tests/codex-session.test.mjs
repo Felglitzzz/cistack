@@ -671,3 +671,97 @@ test("fetch, push and rebase are only for a live coder session", async (t) => {
     }
   }
 });
+
+// Reviewers and QA (#92). A reviewer is recorded by route.mjs (`reviewer-<n>`), and QA by qa.mjs, with its worktree in
+// the system temp folder; neither is a coder, so neither is found by a coder's record.
+
+const record = (p, ...agents) => {
+  const file = join(p.repo, ".cistack/status.json");
+  const status = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...status, agents: [...status.agents, ...agents] }));
+};
+
+// A QA worktree as qa.mjs makes it: detached, in a folder of the system temp folder made for the run.
+const qaWorktree = (p) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "cistack-qa-")));
+  const worktree = join(folder, "pr-60");
+  git(p.repo, "worktree", "add", "-q", "--detach", worktree);
+  return worktree;
+};
+
+test("a reviewer session starts in .cistack/review/ and is read-only apart from it, with the network", async (t) => {
+  const p = project(t);
+  record(p, { name: "reviewer-3", role: "reviewer", issue: 87 });
+  await serve(t, p);
+  const r = p.session("start", "--role", "reviewer", "--name", "reviewer-3", "--model", "gpt-5.6-terra", "--brief-file", writeBrief(p, "You are the reviewer."));
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual([r.json.name, r.json.role], ["reviewer-3", "reviewer"]);
+  const folder = join(p.repo, ".cistack/review");
+
+  const started = p.received().filter((m) => m.method === "thread/start")[1].params;
+  assert.equal(started.cwd, folder, "the only place the sandbox lets it write");
+  assert.equal(started.sandbox, "workspace-write");
+  assert.equal(started.approvalPolicy, "never");
+  assert.equal(started.model, "gpt-5.6-terra");
+  assert.equal(started.config, undefined, "Codex finds the project, and its hooks, from .git, as for the coordinator");
+  const turn = p.turnsOn(r.json.thread)[0].params;
+  assert.equal(turn.input[0].text, "You are the reviewer.");
+  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [folder], networkAccess: true });
+  assert.deepEqual(p.registry()[r.json.thread], { name: "reviewer-3", role: "reviewer", worktree: folder, model: "gpt-5.6-terra" });
+});
+
+test("a reviewer session starts only for a reviewer route.mjs recorded, and once", async (t) => {
+  const p = project(t);
+  record(p, { name: "reviewer-3", role: "reviewer", issue: 87 });
+  await serve(t, p);
+  const none = p.session("start", "--role", "reviewer", "--model", "m");
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /reviewer.*--name/s);
+  for (const name of ["reviewer-9", "coder-1", "coordinator"]) {
+    const r = p.session("start", "--role", "reviewer", "--name", name, "--model", "m");
+    assert.equal(r.code, 1, name);
+    assert.match(r.stderr, /no reviewer is recorded/i, name);
+  }
+  assert.equal(p.session("start", "--role", "reviewer", "--name", "reviewer-3", "--model", "m").code, 0);
+  const again = p.session("start", "--role", "reviewer", "--name", "reviewer-3", "--model", "m");
+  assert.equal(again.code, 1);
+  assert.match(again.stderr, /already has a session/);
+  assert.equal(p.received().filter((m) => m.method === "thread/start").length, 2, "the coordinator's and the one reviewer's");
+});
+
+test("a QA session starts in its QA worktree and can write only there, with the network", async (t) => {
+  const p = project(t);
+  const worktree = qaWorktree(p);
+  record(p, { name: "qa-2", role: "qa", issue: 87, pr: 60, worktree });
+  await serve(t, p);
+  const r = p.session("start", "--role", "qa", "--worktree", worktree, "--model", "gpt-5.6-luna", "--brief-file", writeBrief(p, "You are QA."));
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual([r.json.name, r.json.role], ["qa-2", "qa"]);
+
+  const started = p.received().filter((m) => m.method === "thread/start")[1].params;
+  assert.equal(started.cwd, worktree);
+  assert.equal(started.sandbox, "workspace-write");
+  assert.equal(started.approvalPolicy, "never");
+  assert.equal(started.config, undefined, "QA's worktree is in the system temp folder: no project root marker would find the project from it");
+  const turn = p.turnsOn(r.json.thread)[0].params;
+  assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [worktree], networkAccess: true });
+  assert.deepEqual(p.registry()[r.json.thread], { name: "qa-2", role: "qa", worktree, model: "gpt-5.6-luna" });
+});
+
+test("a QA session starts only in a worktree qa.mjs recorded a run for, and a coder's worktree is not one", async (t) => {
+  const p = project(t);
+  const worktree = qaWorktree(p);
+  const unrecorded = qaWorktree(p);
+  record(p, { name: "qa-2", role: "qa", issue: 87, pr: 60, worktree });
+  await serve(t, p);
+  for (const where of [p.repo, p.worktree, unrecorded]) {
+    const r = p.session("start", "--role", "qa", "--worktree", where, "--model", "m");
+    assert.equal(r.code, 1, where);
+    assert.match(r.stderr, /no qa run is recorded/i, where);
+  }
+  const asCoder = p.session("start", "--role", "coder", "--worktree", worktree, "--model", "m");
+  assert.equal(asCoder.code, 1, "a QA worktree is not a coder's");
+  assert.match(asCoder.stderr, /no coder is recorded/i);
+  assert.equal(p.session("start", "--role", "qa", "--worktree", worktree, "--model", "m").code, 0);
+  assert.match(p.session("start", "--role", "qa", "--worktree", worktree, "--model", "m").stderr, /already has a session/);
+});

@@ -531,6 +531,14 @@ for (const [name, text] of [
   });
 }
 
+test("the owner's review escalation reply reaches the coordinator even while the coder is tracked", (t) => {
+  const p = project(t, { status: { waiting: [asked(3, { kind: "review-escalation", pr: 60, head: "abc", round: 4 })] } });
+  const reply = p.ticket("Allow another round.");
+  assert.equal(reply.to, "coordinator");
+  assert.equal(reply.waitStopped[0].kind, "review-escalation");
+  assert.deepEqual(p.status().waiting, []);
+});
+
 test("a message in another thread leaves a waiting question waiting", (t) => {
   const p = project(t, { status: { waiting: [asked(3)] } });
   const json = p.send(SPEC_THREAD, "How is the build going?");

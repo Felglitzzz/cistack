@@ -316,6 +316,63 @@ test("a failing security item blocks the advisor even when it names the finding"
   assert.deepEqual(p.labels(), []);
 });
 
+test("revoking an advisor override makes the same head need review even after QA passes", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.ok(advisorOverride(p));
+  p.patchState((s) => (s.commentsDown = true));
+  assert.equal(p.merge("revoke-override", "--pr", "60").code, 2);
+  p.qa();
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  assert.equal(p.ok(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags])).action, "escalate");
+  assert.equal(p.merge("merge", "--pr", "60", ...p.boardFlags).code, 4);
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.labels(), []);
+  p.patchState((s) => (s.commentsDown = false));
+  p.ok(p.merge("revoke-override", "--pr", "60"));
+  assert.match(p.comments().at(-1).body, /advisor override revoked by owner/);
+});
+
+test("a push during advisor label setup leaves a refused override without a pass comment or PR label", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const pushed = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.pushOnAdvisorLabel = pushed));
+  const before = p.comments();
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.comments(), before);
+  assert.deepEqual(p.labels(), []);
+  assert.deepEqual(p.overrides(), {});
+});
+
+test("a failed advisor override publication can be retried without opening the merge gate early", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.qa();
+  p.patchState((s) => (s.commentsDown = true));
+  assert.equal(advisorOverride(p).code, 2);
+  assert.deepEqual(p.labels(), []);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.patchState((s) => {
+    s.commentsDown = false;
+    s.advisorLabelEditDown = true;
+  });
+  assert.equal(advisorOverride(p).code, 2);
+  assert.equal(p.comments().filter((comment) => comment.body.includes("review passed by advisor override")).length, 1);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.patchState((s) => (s.advisorLabelEditDown = false));
+  p.ok(advisorOverride(p));
+  assert.equal(p.comments().filter((comment) => comment.body.includes("review passed by advisor override")).length, 1);
+  assert.deepEqual(p.labels(), ["advisor-override"]);
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
 test("a new push ends an advisor override and its prior escalation cannot authorize the next head", (t) => {
   const p = escalated(t);
   p.ask();

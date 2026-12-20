@@ -236,6 +236,9 @@ function route({ chat, message }, words) {
   // Any reply of the owner's about a ticket, to anyone, ends its wait: nothing is settled for them.
   const stopped = issue ? stopWaiting(issue) : [];
   const stoppedWaits = stopped.length ? { waitStopped: stopped } : {};
+  if (stopped.some((entry) => entry.kind === "review-escalation")) {
+    return { to: "coordinator", issue, react: "👀", why: "The owner replied to a review escalation.", ...stoppedWaits };
+  }
   if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀", ...stoppedWaits };
   return { ...routeInThread({ issue, message }, named, words), ...stoppedWaits };
 }

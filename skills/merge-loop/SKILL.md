@@ -52,7 +52,13 @@ After an unanswered review escalation and a reply from the advisor choosing an o
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" override --pr <n> --source advisor --reason "<advisor's reason>"
 ```
-The script requires a current review score with security passed. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head. A new push or rebase ends the override. If the owner reverses the decision before merge, stop the merge path and take up the owner's instructions. After merge, the owner can ask for a revert.
+The script requires a current review score with security passed. If publishing the comment or label fails, retry the same command for that head. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head. A new push or rebase ends the override.
+
+If the owner reverses the decision before merge, run
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" revoke-override --pr <n>
+```
+This closes the review gate immediately, removes the label and records the revocation on the pull request. Retry if GitHub publication fails. An in-progress QA run can no longer make the pull request ready to merge on its own. Run the review loop again and take up the owner's instructions. After merge, the owner can ask for a revert.
 
 ## The owner's unverified acceptance
 

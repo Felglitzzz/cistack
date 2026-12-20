@@ -59,7 +59,7 @@ function covers(pr, head) {
 // login, so a comment or label alone cannot authorize an override.
 const reviewOverride = (pr) => {
   const given = readCistack("overrides.json")[pr.number];
-  return given?.score !== undefined && given.head === pr.head ? given : null;
+  return given?.score !== undefined && given.head === pr.head && !given.revoked && !given.publicationPending ? given : null;
 };
 
 export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";

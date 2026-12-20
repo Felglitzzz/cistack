@@ -123,7 +123,7 @@ A message in the project channel or a grilling thread is yours, whatever it star
 
 Keep one kind of message without routing it: one that names no role and that only you can act on, such as the answer to a question you asked in that thread, an override of a review score, or a request to merge, dispatch or stop an agent. For that question you are the one working on the ticket.
 
-A message that starts with `@advisor` or `@teacher` goes to that role wherever it is said, in the project channel, a grilling thread or a spec or ticket thread. Route it as below.
+When the owner explicitly reverses an advisor override, handle the revocation yourself as described in `cistack:merge-loop` before forwarding any instructions to another role. Otherwise route messages that start with `@advisor` or `@teacher` as below, wherever they are said.
 
 Route every other message in a thread in `threads`, and every message that starts with `@advisor` or `@teacher`:
 

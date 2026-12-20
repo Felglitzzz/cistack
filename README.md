@@ -134,6 +134,8 @@ You can accept a pull request that didn't get a full review score. Tell the coor
 
 Hooks enforce the hard rules even when an agent ignores its instructions: no merge without both passes on the head, no push to the base branch, and no write outside a coder's or QA's worktree, or a reviewer's outside `.cistack/review/`. Each refusal is logged in `.cistack/refusals.log`. See [what they can and can't see](docs/limitations.md#the-guard-hooks-catch-what-they-can-read).
 
+Onboarding sets a cistack status line in the project's local Claude Code settings. It saves your 5-hour usage, when it resets and the coordinator's context size to `.cistack/usage.json`, which is the only place Claude Code exposes them. A status line you already have keeps showing: cistack's runs it and shows its output, and your own settings files are left alone. Run `node scripts/statusline.mjs install` again after a cistack update, so the copy in `.cistack/` is current.
+
 After Claude Code compacts the coordinator's context, a hook has it reconcile with GitHub and the status file, as wake-up does. It posts only if something disagreed or a review, QA run or merge it was running has to be picked up again.
 
 ## Signoff

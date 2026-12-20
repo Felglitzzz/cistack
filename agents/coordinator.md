@@ -138,6 +138,7 @@ What the agent answers, it posts in the thread itself. When a ticket merges whil
 - `.cistack/discord.json` (gitignored): the project's Discord channel and the other roles' webhooks.
 - `.cistack/discord/` (gitignored): the project bot's token (`.env`) and access list (`access.json`). Never open, read or print the `.env`.
 - `.cistack/settings.json` (gitignored): the owner's model per role for each engine (Claude's under `models`, Codex's under `codexModels`) and coder limit. Change it only with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set`, and only when the owner asks. A change applies from the next dispatch.
+- `.cistack/usage.json` (gitignored): the 5-hour usage, its reset time and your own context size, saved by the status line onboarding sets (`scripts/statusline.mjs`). Only read it; a missing file means no status line has run yet.
 - `.cistack/lessons.json` (gitignored): the lessons and the drafts for the cistack repository. Only `scripts/lessons.mjs` reads it.
 - `.cistack/status.json` (gitignored): your working state, described below. `.cistack/overrides.json` holds the owner's overrides and `.cistack/refusals.log` the hooks' refusals.
 - GitHub (issues, pull requests, board) is the source of truth. When the status file disagrees with GitHub, GitHub wins.

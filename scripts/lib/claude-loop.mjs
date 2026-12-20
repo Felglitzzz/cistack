@@ -1,0 +1,93 @@
+// The supervisor's loop on Claude (ADR 0004): runs the coordinator as `claude <args>` in the
+// terminal, and starts a new session, with the same arguments (wake-up first among them), each time
+// the coordinator leaves a restart request in .cistack/ (scripts/restart.mjs). A coordinator that
+// exits without one ends the loop, with its exit code.
+//
+// The coordinator is a Claude session in this terminal, so it can't end its own process from inside
+// (it has no handle on it that outlives a turn): the request is enough, and this loop sends the session
+// SIGTERM when one appears. One that already exited, as a coordinator that ended its own process would,
+// is started again just the same.
+
+import { spawn } from "node:child_process";
+import { constants } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
+import { cistackFolder, cistackPath } from "./project.mjs";
+import { clearRestartRequest, restartRequested, runningSupervisor, SUPERVISOR_FILE } from "./supervisor-state.mjs";
+import { rmSync, writeFileSync } from "node:fs";
+
+const POLL_MS = 250;
+// How long a session gets to end after SIGTERM before it is killed.
+const GRACE_MS = 10_000;
+
+// One session: resolves with how it ended, and ends it itself when a restart is requested or `stopping()` says so.
+function session(args, { stopping, signalled }) {
+  return new Promise((resolve) => {
+    const child = spawn("claude", args, { stdio: "inherit" });
+    let ended = false;
+    child.on("error", (error) => {
+      ended = true;
+      resolve({ error });
+    });
+    child.on("exit", (code, signal) => {
+      ended = true;
+      resolve({ code, signal });
+    });
+    signalled.forward = (signal) => !ended && child.kill(signal);
+    (async () => {
+      while (!ended) {
+        await sleep(POLL_MS);
+        if (!ended && !stopping() && restartRequested()) {
+          child.kill("SIGTERM");
+          await sleep(GRACE_MS);
+          if (!ended) child.kill("SIGKILL");
+        }
+      }
+    })();
+  });
+}
+
+// Runs the loop and returns the exit code for the supervisor.
+export async function runClaude(args) {
+  const held = runningSupervisor();
+  if (held) {
+    console.error(`A supervisor is already running (pid ${held.pid}). Stop it first, or leave the coordinator it runs alone.`);
+    return 1;
+  }
+  cistackFolder(".");
+  writeFileSync(cistackPath(SUPERVISOR_FILE), JSON.stringify({ pid: process.pid, engine: "claude", startedAt: new Date().toISOString() }, null, 2) + "\n");
+  // A request left by a run that was killed would restart the first session at once.
+  clearRestartRequest();
+
+  let stopping = false;
+  const signalled = { forward: () => {} };
+  // The terminal's Ctrl-C reaches the coordinator on its own, and it doesn't end the session, so it isn't a
+  // request to stop. SIGTERM and SIGHUP (the terminal closing) are.
+  process.on("SIGINT", () => {});
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      stopping = true;
+      signalled.forward(signal);
+    });
+  }
+
+  let code = 0;
+  try {
+    for (;;) {
+      const ended = await session(args, { stopping: () => stopping, signalled });
+      if (ended.error) {
+        console.error(`Can't run \`claude\`: ${ended.error.message}`);
+        code = 1;
+        break;
+      }
+      code = ended.signal ? 128 + (constants.signals[ended.signal] ?? 0) : (ended.code ?? 0);
+      if (stopping || !restartRequested()) break;
+      // The request is what the coordinator left to be restarted; it is spent now.
+      clearRestartRequest();
+      code = 0;
+    }
+  } finally {
+    rmSync(cistackPath(SUPERVISOR_FILE), { force: true });
+  }
+  // A coordinator ended by our own SIGTERM is not an error.
+  return stopping && code === 128 + constants.signals.SIGTERM ? 0 : code;
+}

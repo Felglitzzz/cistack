@@ -151,7 +151,9 @@ A model for each role, and how many coders may run at once. These are personal c
 1. **Models**: recommend coordinator, reviewer and teacher on `opus`; coder and QA on `sonnet`; advisor on `fable`. Ask whether to change any.
 2. **Coder limit**: how many coders may build at once. Recommend 2. A coder keeps its place until its pull request has merged, so the limit also bounds the work waiting on review and QA. The owner can change it later, and it applies from the next dispatch.
 
-Record the answers with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set --model coder=opus --coder-limit 3` (leave out what stays), and show the result.
+3. **Restart size**: the coordinator's context size, in tokens, past which it restarts itself when nothing is running (ADR 0004). It is 300000 unless changed, which suits most owners: mention it, and ask only if they want another. `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" restart-size` prints it.
+
+Record the answers with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set --model coder=opus --coder-limit 3` (add `--restart-size <tokens>` for another restart size; leave out what stays), and show the result.
 
 ### I. Usage status line
 
@@ -185,6 +187,6 @@ sh .cistack/start.sh
 alias cistack='sh "<project>/.cistack/start.sh"'
 ```
 
-The coordinator runs on the model chosen in section H, which `start.sh` passes on. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
+The coordinator runs on the model chosen in section H, which `start.sh` passes on. `start.sh` runs it under the supervisor, which starts a new session with wake-up when the coordinator restarts itself, so the coordinator must be started through `.cistack/start.sh` for automatic restarts, and `node` must be installed. Tell the owner to point their own `cistack` command at the copy in `.cistack/` (the alias above does), which loads the installed plugin, and to copy it again after a cistack update. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
 
 Say what `start.sh` turns on, for when they'll be away from this machine: Remote Control, so they can answer permission prompts in the Claude app (it needs a claude.ai subscription; **Push when actions required** in `/config` notifies them); auto mode, so there are fewer prompts; and on macOS, no idle sleep. It's theirs to edit. Without Remote Control, Discord sends prompts only to people the project bot allows direct messages from, which is the owner alone, as `.cistack/discord/access.json` lists them. The owner edits that file in their own editor, not with `/discord:access`.

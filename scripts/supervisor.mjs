@@ -30,8 +30,12 @@ import { Supervisor } from "./lib/codex-supervisor.mjs";
 import { cistackFolder, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: supervisor.mjs serve [--coordinator-model <name>] [--coordinator-brief-file <path>]";
+const USAGE = "usage: supervisor.mjs serve [--coordinator-model <name>] [--coordinator-brief-file <path>] | claude <claude arguments>...";
 const [command, ...flags] = process.argv.slice(2);
+if (command === "claude") {
+  const { runClaude } = await import("./lib/claude-loop.mjs");
+  process.exit(await runClaude(flags));
+}
 const given = {};
 for (let i = 0; i < flags.length; i += 2) {
   if (!["--coordinator-model", "--coordinator-brief-file"].includes(flags[i]) || !flags[i + 1]) die(USAGE);

@@ -127,3 +127,54 @@ test("without Discord, sets no Discord state and says nothing about it", { skip 
   assert.equal(run.stderr, "");
   assert.match(run.stdout, /^state=unset$/m);
 });
+
+// The supervisor needs node on the PATH, as cistack's scripts do. The stand-in claude answers `plugin list --json`
+// with `installed` (or an empty list), and otherwise logs its run; the first run leaves a restart request.
+function withSupervisor(t, { installed = null, ...options } = {}) {
+  const p = project(t, options);
+  writeFileSync(
+    join(p.root, "bin/claude"),
+    `#!/bin/sh
+if [ "$1" = plugin ]; then echo '${JSON.stringify(installed ? [{ id: "cistack@cistack", enabled: true, installPath: installed }] : [])}'; exit 0; fi
+n=$(cat .cistack/runs 2>/dev/null || echo 0)
+echo $((n+1)) > .cistack/runs
+echo "run $n supervisor=$(test -f .cistack/supervisor.json && echo yes || echo no)"
+printf "%s\\n" "$@"
+if [ "$n" = 0 ]; then echo '{}' > .cistack/restart-request; fi
+`,
+  );
+  return { ...p, env: { ...p.env, PATH: `${join(p.root, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin` } };
+}
+
+test("from a checkout, the coordinator runs under the supervisor: a restart request starts a new session with the same arguments", { skip }, (t) => {
+  const p = withSupervisor(t);
+  const run = spawnSync("sh", [script], { cwd: p.root, env: p.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const args = [...COORDINATOR, "--plugin-dir", checkout, ...DISCORD].join("\n");
+  assert.equal(run.stdout.replace("caffeinate -i\n", ""), `run 0 supervisor=yes\n${args}\nrun 1 supervisor=yes\n${args}\n`);
+});
+
+test("a copy in .cistack/ finds the supervisor in the installed plugin", { skip }, (t) => {
+  const p = withSupervisor(t, { installed: checkout });
+  copyFileSync(script, join(p.root, ".cistack/start.sh"));
+  const run = spawnSync("sh", [".cistack/start.sh"], { cwd: p.root, env: p.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const args = [...COORDINATOR, ...DISCORD].join("\n");
+  assert.equal(run.stdout.replace("caffeinate -i\n", ""), `run 0 supervisor=yes\n${args}\nrun 1 supervisor=yes\n${args}\n`);
+});
+
+test("a copy with the plugin not installed starts the coordinator on its own, says so, and never restarts it", { skip }, (t) => {
+  const p = withSupervisor(t);
+  copyFileSync(script, join(p.root, ".cistack/start.sh"));
+  const run = spawnSync("sh", [".cistack/start.sh"], { cwd: p.root, env: p.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /isn't installed.*without automatic restarts/);
+  assert.equal(run.stdout.replace("caffeinate -i\n", ""), `run 0 supervisor=no\n${[...COORDINATOR, ...DISCORD].join("\n")}\n`);
+});
+
+test("the supervisor leaves the project bot as start.sh set it: its folder, and no token", { skip }, (t) => {
+  const p = withSupervisor(t);
+  writeFileSync(join(p.root, "bin/claude"), '#!/bin/sh\necho "state=${DISCORD_STATE_DIR-unset}"; echo "token=${DISCORD_BOT_TOKEN-unset}"\n');
+  const run = spawnSync("sh", [script], { cwd: p.root, env: { ...p.env, DISCORD_BOT_TOKEN: "machine-token" }, encoding: "utf8" });
+  assert.match(run.stdout, new RegExp(`state=${join(p.root, ".cistack/discord")}\\ntoken=unset`));
+});

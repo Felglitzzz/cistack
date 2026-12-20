@@ -1,6 +1,6 @@
 ---
 name: merge-loop
-description: For the cistack coordinator only. Merge a pull request once the reviewer and QA have both passed its head, then clean up and tell the owner. Use it when the QA loop says passed, when the owner asks for a merge, or to tidy a pull request the owner merged by hand.
+description: For the cistack coordinator only. Merge a pull request once its head passes review, QA and GitHub checks, then clean up and tell the owner. Use it when the QA loop says passed, when the owner asks for a merge, or to tidy a pull request the owner merged by hand.
 ---
 
 # Merge loop
@@ -15,7 +15,7 @@ The board's owner and number are in `docs/agents/issue-tracker.md`. A hook refus
 
 ## The actions
 
-- **`not-ready`**: `missing` says what the current head lacks. `review` goes back to the `cistack:review-loop` skill and `qa` to the `cistack:qa-loop` skill.
+- **`not-ready`**: `missing` says what the current head lacks. `review` goes back to the `cistack:review-loop` skill and `qa` to the `cistack:qa-loop` skill. For `ci`, read the check results in `ci`. Wait for pending or missing checks and run `next` again. Report failures to the coder and the owner. Merge only when `next` says `merge`.
 - **`wait`**: another pull request is being merged. Try again when it is done.
 - **`rebase`**: both passes apply, but the base moved. Run
   ```

@@ -35,6 +35,8 @@ function project(t, { reply = "ok", status, slow } = {}) {
   const repo = join(root, "repo");
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "--local", "user.name", "test");
+  git(repo, "config", "--local", "user.email", "test@example.com");
   writeFileSync(join(repo, ".gitignore"), ".cistack/\n.worktrees/\n");
   mkdirSync(join(repo, "docs/agents"), { recursive: true });
   writeFileSync(join(repo, "docs/agents/issue-tracker.md"), "# Issue tracker\n");

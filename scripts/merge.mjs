@@ -3,11 +3,11 @@
 //
 // A pull request is merged only when the reviewer and QA have both passed its current
 // head (or the owner overrode the review's score for that head, or accepted the
-// unverified items of QA's report for it), one at a time, by squash.
+// unverified items of QA's report for it) and GitHub checks have passed, one at a time, by squash.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
-//     What the pull request needs now: not-ready (with `missing`: review, qa), rebase
+//     What the pull request needs now: not-ready (with `missing`: review, qa, ci), rebase
 //     (the base moved), wait (another pull request is being merged) or merge.
 //   node scripts/merge.mjs merge --pr <n> --owner <owner> --project <number>
 //     Squash-merges the pull request, then does what `cleanup` does. The output's `recheck`
@@ -105,7 +105,9 @@ function next(opts) {
   if (missing.length) return result("not-ready", { missing });
   const busy = merging();
   if (busy && busy.pr !== pr.number) return result("wait", { merging: busy.pr });
-  return result(baseMoved(projectRoot(), pr) ? "rebase" : "merge");
+  if (baseMoved(projectRoot(), pr)) return result("rebase");
+  if (pr.ciBlocker) return result("not-ready", { missing: ["ci"], ci: pr.ciBlocker });
+  return result("merge");
 }
 
 function rebase(opts) {
@@ -243,6 +245,7 @@ function merge(opts) {
   if (busy && busy.pr !== pr.number) refuse(`Pull request #${busy.pr} is being merged. Merge one at a time: try again when it is done.`);
   const root = projectRoot();
   if (baseMoved(root, pr)) refuse(`The base ${pr.base} has moved since this branch was cut. Run \`merge.mjs rebase --pr ${pr.number}\`, and QA the new head before merging.`);
+  if (pr.ciBlocker) refuse(`Cannot merge #${pr.number} at ${pr.head}. CI: ${pr.ciBlocker}`);
   // Look the board up before anything is merged.
   boardStatus({ owner: opts.owner, number: opts.project, status: "Done" });
 

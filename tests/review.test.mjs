@@ -136,6 +136,16 @@ function verdict(findings = [], { head = HEAD, rulings, securityReview = "built-
   return { head, checklist, findings, securityReview, ...(rulings ? { rulings } : {}), ...(notes ? { notes } : {}) };
 }
 
+test("the reviewer sees failed and pending checks on the head", (t) => {
+  const p = project(t, { pr: { checks: [
+    { name: "tests", status: "COMPLETED", conclusion: "FAILURE" },
+    { context: "build", state: "PENDING" },
+  ] } });
+  const { brief } = p.next();
+  assert.match(brief, /tests: FAILURE/);
+  assert.match(brief, /build: PENDING/);
+});
+
 test("a pull request with no review yet gets round 1, with a brief for a fresh reviewer", (t) => {
   const p = project(t);
   const json = p.next();

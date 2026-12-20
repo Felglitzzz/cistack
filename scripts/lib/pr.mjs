@@ -12,7 +12,7 @@ export const failing = ({ checklist }) => CHECKLIST.filter((item) => checklist[i
 
 // A pull request as GitHub has it, open or not. `selector` is a number, URL or branch.
 export function fetchPullRequest(selector) {
-  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments"]);
+  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments,statusCheckRollup"]);
   return {
     number: pr.number,
     state: pr.state,
@@ -23,7 +23,22 @@ export function fetchPullRequest(selector) {
     base: pr.baseRefName,
     branch: pr.headRefName,
     comments: pr.comments,
+    ciBlocker: ciBlocker(pr.statusCheckRollup),
   };
+}
+
+// GitHub reports both check runs and commit statuses. A new head can have no checks yet.
+function ciBlocker(checks) {
+  if (!checks?.length) return "GitHub has reported no checks for this head";
+  const blockers = [];
+  for (const check of checks) {
+    if (check.context !== undefined) {
+      if (check.state !== "SUCCESS") blockers.push(`${check.context}: ${check.state}`);
+    } else if (check.status !== "COMPLETED" || !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.conclusion)) {
+      blockers.push(`${check.name}: ${check.conclusion || check.status}`);
+    }
+  }
+  return blockers.join(", ");
 }
 
 // An open pull request that closes a ticket.

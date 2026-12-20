@@ -28,7 +28,8 @@
 //     failing review item that came back on two or more pull requests: record a lesson for one
 //     that is the same kind of finding. QA's failures are listed for the coordinator to compare.
 //   node scripts/lessons.mjs transcripts
-//     The session transcripts of this project and its worktrees, newest first, for the retro.
+//     The session transcripts of this project and its worktrees, newest first, for the retro: Claude
+//     Code's (under CLAUDE_CONFIG_DIR) and Codex's (under CODEX_HOME), each with its `engine`.
 //   node scripts/lessons.mjs resolve --id <n> --outcome moved --to skill|hook|convention --ref "<what changed, or its link>"
 //   node scripts/lessons.mjs resolve --id <n> --outcome merged --into <n>
 //   node scripts/lessons.mjs resolve --id <n> --outcome dropped --reason "<one line>"
@@ -37,9 +38,9 @@
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 4 refused, 5 not now (the list is full).
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { die, oneLine, refuse, wait } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
@@ -199,24 +200,64 @@ function findings(argv) {
 }
 
 // Claude Code keeps a project's transcripts in a folder named for its path, and each
-// worktree has a folder of its own, named for its path.
+// worktree has a folder of its own, named for its path. Codex keeps every session in
+// $CODEX_HOME/sessions/<year>/<month>/<day>/rollout-*.jsonl, whatever the project, and the first
+// line of each says the folder it started in: the project's, a worktree of it, or a folder of
+// .cistack/ that cistack starts a session in.
 function transcripts(argv) {
   if (argv.length) die(USAGE);
-  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
-  if (!existsSync(projects)) return { transcripts: [] };
-  const encoded = projectRoot().replace(/[^A-Za-z0-9]/g, "-");
-  const ours = (folder) => folder === encoded || folder.startsWith(`${encoded}--worktrees-`) || folder.startsWith(`${encoded}--claude-worktrees-`);
+  const root = projectRoot();
   const found = [];
-  const walk = (dir) => {
+  const walk = (dir, accept, engine) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith(".jsonl")) found.push({ path, mtime: statSync(path).mtimeMs, size: statSync(path).size });
+      if (entry.isDirectory()) walk(path, accept, engine);
+      else if (accept(entry.name, path)) found.push({ path, mtime: statSync(path).mtimeMs, size: statSync(path).size, engine });
     }
   };
-  for (const folder of readdirSync(projects).filter(ours)) walk(join(projects, folder));
+
+  const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
+  if (existsSync(projects)) {
+    const encoded = root.replace(/[^A-Za-z0-9]/g, "-");
+    const ours = (folder) => folder === encoded || folder.startsWith(`${encoded}--worktrees-`) || folder.startsWith(`${encoded}--claude-worktrees-`);
+    for (const folder of readdirSync(projects).filter(ours)) walk(join(projects, folder), (name) => name.endsWith(".jsonl"), "claude");
+  }
+
+  const sessions = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+  if (existsSync(sessions)) {
+    const roots = [root, ...(() => {
+      try {
+        return [realpathSync(root)];
+      } catch {
+        return [];
+      }
+    })()];
+    const inProject = (cwd) => typeof cwd === "string" && roots.some((r) => cwd === r || cwd.startsWith(r + sep));
+    walk(sessions, (name, path) => name.startsWith("rollout-") && name.endsWith(".jsonl") && inProject(startedIn(path)), "codex");
+  }
+
   found.sort((a, b) => b.mtime - a.mtime);
-  return { transcripts: found.map(({ path, mtime, size }) => ({ path, modified: new Date(mtime).toISOString(), size })) };
+  return { transcripts: found.map(({ path, mtime, size, engine }) => ({ path, modified: new Date(mtime).toISOString(), size, engine })) };
+}
+
+// The folder a Codex transcript's session started in: `cwd` in the payload of its first line, which holds the
+// session's instructions and so can be long. Null for a file that doesn't start with one.
+function startedIn(path) {
+  const fd = openSync(path, "r");
+  try {
+    const chunk = Buffer.alloc(1 << 16);
+    let line = "";
+    for (let read = readSync(fd, chunk, 0, chunk.length, null); read > 0 && line.length < 4 << 20; read = readSync(fd, chunk, 0, chunk.length, null)) {
+      line += chunk.toString("utf8", 0, read);
+      if (line.includes("\n")) break;
+    }
+    const first = JSON.parse(line.split("\n")[0]);
+    return first.type === "session_meta" ? first.payload?.cwd : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function file(argv) {

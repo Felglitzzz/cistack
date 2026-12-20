@@ -11,9 +11,8 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cistackFolder, cistackPath } from "./project.mjs";
-import { clearRestartRequest, restartRequested, runningSupervisor, SUPERVISOR_FILE } from "./supervisor-state.mjs";
-import { rmSync, writeFileSync } from "node:fs";
+import { cistackFolder } from "./project.mjs";
+import { clearRestartRequest, forgetSupervisor, recordSupervisor, restartRequested, runningSupervisor } from "./supervisor-state.mjs";
 
 const POLL_MS = 250;
 // How long a session gets to end after SIGTERM before it is killed.
@@ -54,7 +53,7 @@ export async function runClaude(args) {
     return 1;
   }
   cistackFolder(".");
-  writeFileSync(cistackPath(SUPERVISOR_FILE), JSON.stringify({ pid: process.pid, engine: "claude", startedAt: new Date().toISOString() }, null, 2) + "\n");
+  recordSupervisor("claude");
   // A request left by a run that was killed would restart the first session at once.
   clearRestartRequest();
 
@@ -86,7 +85,7 @@ export async function runClaude(args) {
       code = 0;
     }
   } finally {
-    rmSync(cistackPath(SUPERVISOR_FILE), { force: true });
+    forgetSupervisor();
   }
   // A coordinator ended by our own SIGTERM is not an error.
   return stopping && code === 128 + constants.signals.SIGTERM ? 0 : code;

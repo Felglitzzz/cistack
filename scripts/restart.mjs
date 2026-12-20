@@ -31,9 +31,11 @@ function look() {
   const merging = status.merging && alive(status.merging.pid) ? status.merging.pr : null;
   const { contextTokens } = readCistack("usage.json");
   const size = restartSizeNow();
-  const supervisor = runningSupervisor() !== null;
+  const held = runningSupervisor();
+  const supervisor = held?.engine === "claude";
   const why = [];
-  if (!supervisor) why.push("The coordinator wasn't started through the start script, so nothing would start the next session. Restart it by hand with /clear and \"wake up\".");
+  if (held && !supervisor) why.push(`The supervisor runs ${held.engine}, and only its Claude loop starts a new session on a restart request. Restart the coordinator by hand.`);
+  else if (!supervisor) why.push("The coordinator wasn't started through the start script, so nothing would start the next session. Restart it by hand with /clear and \"wake up\".");
   if (typeof contextTokens !== "number") why.push("No context size is saved: the status line onboarding sets hasn't run (.cistack/usage.json).");
   else if (contextTokens <= size) why.push(`The context is ${contextTokens} tokens, not past the restart size of ${size}.`);
   if (agents.length) why.push(`Agents are running: ${agents.join(", ")}. A restart would end them mid-step.`);

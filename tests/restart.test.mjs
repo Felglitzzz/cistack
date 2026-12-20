@@ -87,6 +87,16 @@ test("check ignores a supervisor file whose process is gone", (t) => {
   assert.equal(p.run("check").json.due, false);
 });
 
+test("check says not yet on a Codex supervisor: only the Claude loop starts a new session on a request", (t) => {
+  const p = project(t);
+  p.put("supervisor.json", { pid: process.pid, engine: "codex" });
+  const { json } = p.run("check");
+  assert.equal(json.due, false);
+  assert.match(json.why.join(" "), /Claude/);
+  assert.equal(p.run("request").code, 4);
+  assert.equal(existsSync(p.request), false);
+});
+
 test("request leaves a restart request in .cistack/ when a restart is due", (t) => {
   const p = project(t);
   const { code, json, stderr } = p.run("request");

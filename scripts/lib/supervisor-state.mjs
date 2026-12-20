@@ -5,7 +5,8 @@
 //                       supervisor removes it when it starts the new session.
 
 import { existsSync, rmSync } from "node:fs";
-import { cistackPath, readCistack } from "./project.mjs";
+import { recordEngine } from "./engine.mjs";
+import { cistackPath, readCistack, writeCistack } from "./project.mjs";
 
 export const SUPERVISOR_FILE = "supervisor.json";
 export const RESTART_REQUEST = "restart-request";
@@ -27,7 +28,16 @@ export function runningSupervisor() {
   return alive(held.pid) ? held : null;
 }
 
-export const restartRequested = () => existsSync(cistackPath(RESTART_REQUEST));
+// Records this process as the supervisor, running `engine`, and the engine as the last one used (engine.json,
+// which `start.sh` reads when it is given no --engine).
+export function recordSupervisor(engine) {
+  writeCistack(SUPERVISOR_FILE, { pid: process.pid, engine, startedAt: new Date().toISOString() });
+  recordEngine(engine);
+}
+
+export const forgetSupervisor = () => rmSync(cistackPath(SUPERVISOR_FILE), { force: true });
+
+export const restartRequested =() => existsSync(cistackPath(RESTART_REQUEST));
 
 export function clearRestartRequest() {
   rmSync(cistackPath(RESTART_REQUEST), { force: true });

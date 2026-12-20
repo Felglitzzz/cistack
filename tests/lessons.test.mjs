@@ -418,6 +418,49 @@ test("transcripts lists the session transcripts of the project and its worktrees
   assert.deepEqual(json.transcripts.map((x) => x.modified), [3000, 2000, 1000, 500].map((s) => new Date(s * 1000).toISOString()));
 });
 
+test("transcripts lists Codex session transcripts of the project, its worktrees and the folders its sessions start in, with Claude's, newest first, each with its engine", (t) => {
+  const p = team(t);
+  const config = join(p.root, "claude-config");
+  const codex = join(p.root, "codex-home");
+  const encoded = p.repo.replace(/[^A-Za-z0-9]/g, "-");
+  mkdirSync(join(config, "projects", encoded), { recursive: true });
+  const claude = join(config, "projects", encoded, "a.jsonl");
+  writeFileSync(claude, "{}\n");
+  utimesSync(claude, 2000, 2000);
+  // Codex keeps a session in sessions/<year>/<month>/<day>/rollout-*.jsonl, and its first line says where it started.
+  const rollout = (name, cwd, seconds, first = { type: "session_meta", payload: { id: name, cwd, base_instructions: { text: "x".repeat(200_000) } } }) => {
+    const folder = join(codex, "sessions/2026/12/19");
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, `rollout-${name}.jsonl`);
+    writeFileSync(path, `${JSON.stringify(first)}\n{"type":"event"}\n`);
+    utimesSync(path, seconds, seconds);
+    return path;
+  };
+  const coordinator = rollout("coordinator", p.repo, 3000);
+  const coder = rollout("coder", join(p.repo, ".worktrees/ticket-7"), 1000);
+  const qa = rollout("qa", join(p.repo, ".cistack/qa/qa-1"), 500);
+  rollout("elsewhere", `${p.repo}-other`, 4000);
+  rollout("unrelated", "/somewhere/else", 4000);
+  rollout("broken", p.repo, 4000, { type: "event" });
+  writeFileSync(join(codex, "sessions/2026/12/19/notes.txt"), "not a transcript");
+
+  const r = spawnSync(process.execPath, [lessons, "transcripts"], { cwd: p.repo, encoding: "utf8", env: { ...process.env, CLAUDE_CONFIG_DIR: config, CODEX_HOME: codex } });
+  assert.equal(r.status, 0, r.stderr);
+  const json = JSON.parse(r.stdout);
+  assert.deepEqual(json.transcripts.map((x) => [x.path, x.engine]), [[coordinator, "codex"], [claude, "claude"], [coder, "codex"], [qa, "codex"]]);
+});
+
+test("transcripts has Codex's alone when the project has no Claude transcripts", (t) => {
+  const p = team(t);
+  const codex = join(p.root, "codex-home");
+  mkdirSync(join(codex, "sessions/2026/12/19"), { recursive: true });
+  const path = join(codex, "sessions/2026/12/19/rollout-a.jsonl");
+  writeFileSync(path, `${JSON.stringify({ type: "session_meta", payload: { cwd: p.repo } })}\n`);
+  const r = spawnSync(process.execPath, [lessons, "transcripts"], { cwd: p.repo, encoding: "utf8", env: { ...process.env, CLAUDE_CONFIG_DIR: join(p.root, "empty"), CODEX_HOME: codex } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).transcripts.map((x) => x.path), [path]);
+});
+
 test("transcripts says so when the project has none", (t) => {
   const p = team(t);
   const r = spawnSync(process.execPath, [lessons, "transcripts"], { cwd: p.repo, encoding: "utf8", env: { ...process.env, CLAUDE_CONFIG_DIR: join(p.root, "empty") } });

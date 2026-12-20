@@ -39,6 +39,12 @@ After each verdict with findings, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lesso
 - **`coordinator`** (rounds 3 and 4): you take over. Before the next step, read the findings, the coder's answers and the code in question, and check each claim yourself. Under the coder's message, add what you want done about each finding. You can't change a score or rule on a dispute: only the next reviewer does. When the dispute is really about what the ticket means, ask the owner in the ticket thread and record it as waiting (`wait.mjs ask --kind dispute`, in your instructions' "When the owner doesn't answer"): left unanswered past the advisor wait, the advisor settles it.
 - **`owner`** (after round 4): the escalation and any further round allowed by the owner or the advisor.
 
+If the owner withdraws the advisor's permission before the round's verdict, run
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" revoke-round --pr <n>
+```
+Run it even if the coder is still answering the preceding round. If the reviewer already started, stop that reviewer. The next review check returns to escalation once the pull request is ready, and a late verdict for the withdrawn round is refused. Follow the owner's instructions from there.
+
 Say in the ticket thread when you take over at round 3. Without Discord, say all of this in the terminal.
 
 When `next` prints `offerAdvisor` (the round 3 review is about to start), end that message with "Want the advisor's view?" Do it once for this pull request, not each time `next` runs. Consult the advisor only after the owner says yes, with `route.mjs advisor --from coordinator --chat <the ticket thread>`, giving it the pull request, the findings, where the coder and the reviewer disagree and what you would do. Its answer is advice for the owner and you. A change it suggests for the coder or the reviewer is yours to decide and send, as above: it never goes to them directly.

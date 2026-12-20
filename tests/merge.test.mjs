@@ -373,6 +373,27 @@ test("a failed advisor override publication can be retried without opening the m
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
 });
 
+test("an owner reply prevents an interrupted override from resuming even if a new wait has elapsed", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.qa();
+  p.patchState((s) => (s.advisorLabelEditDown = true));
+  assert.equal(advisorOverride(p).code, 2);
+  p.ok(p.wait("answered", "--issue", "41"));
+  p.patchState((s) => (s.advisorLabelEditDown = false));
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+
+  p.ask();
+  p.patchStatus((s) => (s.waiting[0].askedAt = new Date(Date.now() - 17 * 60_000).toISOString()));
+  p.consult();
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  assert.deepEqual(p.labels(), []);
+});
+
 test("a new push ends an advisor override and its prior escalation cannot authorize the next head", (t) => {
   const p = escalated(t);
   p.ask();

@@ -189,8 +189,10 @@ function applyAdvisorOverride(pr, verdict, result) {
   const { head, reason, score } = result;
   const existing = readCistack("overrides.json")[pr.number];
   let override = existing;
-  if (!existing?.publicationPending || existing.revoked || existing.head !== head || existing.round !== verdict.round) {
-    requireAdvisorEscalation(pr, verdict.round);
+  if (existing?.publicationPending && !existing.revoked && existing.head === head && existing.round === verdict.round) {
+    requireAdvisorEscalation(pr, verdict.round, existing.escalationAskedAt ?? null);
+  } else {
+    const { askedAt } = requireAdvisorEscalation(pr, verdict.round);
     gh(["label", "create", ADVISOR_LABEL, "--force", "--description", "Review score accepted by the advisor for a specific commit", "--color", "FBCA04"]);
     pr = pullRequest(pr.number);
     const currentVerdict = verdictOnHead(pr);
@@ -198,9 +200,9 @@ function applyAdvisorOverride(pr, verdict, result) {
         failing(currentVerdict).join() !== failing(verdict).join()) {
       refuse("The review changed while preparing the advisor override.");
     }
-    requireAdvisorEscalation(pr, verdict.round);
+    requireAdvisorEscalation(pr, verdict.round, askedAt);
     // Accept the pinned decision before publishing. Until publication succeeds the review gate stays closed.
-    override = { head, reason, score, securityAccepted: [], source: "advisor", round: verdict.round, id: randomUUID(), publicationPending: true };
+    override = { head, reason, score, securityAccepted: [], source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
     saveReviewOverride(pr.number, override);
   }
   const { id } = override;

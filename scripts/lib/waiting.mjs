@@ -22,11 +22,13 @@ export const matchesEscalation = (entry, pr, round) =>
   entry.kind === "review-escalation" && entry.issue === pr.issue &&
   entry.pr === pr.number && entry.head === pr.head && entry.round === round;
 
-export function requireAdvisorEscalation(pr, round) {
+export function requireAdvisorEscalation(pr, round, askedAt) {
   const entry = readWaiting().find((w) => matchesEscalation(w, pr, round));
   if (!entry || pr.draft) refuse("There is no unanswered review escalation for this pull request, head and round.");
+  if (askedAt !== undefined && entry.askedAt !== askedAt) refuse("The original review escalation is no longer waiting.");
   if (!timed(entry).due) wait("The owner's advisor wait for this review escalation has not ended.");
   if (!entry.consultedAt) refuse("Consult the advisor on the escalation before applying its decision.");
+  return entry;
 }
 
 const MINUTE = 60_000;

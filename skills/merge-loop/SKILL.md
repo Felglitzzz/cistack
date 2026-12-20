@@ -52,7 +52,7 @@ After an unanswered review escalation and a reply from the advisor choosing an o
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" override --pr <n> --source advisor --reason "<advisor's reason>"
 ```
-The script requires a current review score with security passed. If publishing the comment or label fails, retry the same command for that head. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head. A new push or rebase ends the override.
+The script requires a current review score with security passed. If publishing the comment or label fails, retry the same command while the original escalation remains unanswered. An owner reply stops the retry. If part of the decision was published before that reply, withdraw it with `revoke-override` before following the owner's instructions. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head. A new push or rebase ends the override.
 
 If the owner reverses the decision before merge, run
 ```

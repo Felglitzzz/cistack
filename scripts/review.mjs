@@ -19,6 +19,7 @@
 //     `offerAdvisor` when the coordinator takes over at round 3. A push after a pass moves
 //     the ticket back to In review.
 //     --owner-ok: the owner allowed going on past round 4.
+//     --advisor-ok: the advisor allowed another round after an unanswered escalation.
 //   node scripts/review.mjs post --pr <n> --file <verdict.json>
 //     For the reviewer, with the file its brief names. Posting deletes that file, any other
 //     verdict file left in `.cistack/review/` for this pull request, and that round's review
@@ -51,11 +52,10 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
-import { CHECKLIST, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
+import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
+import { requireAdvisorEscalation } from "./lib/waiting.mjs";
 
-const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | sweep";
-// The last round that needs no word from the owner.
-const LAST_ROUND = 4;
+const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | sweep";
 const here = dirname(fileURLToPath(import.meta.url));
 const reviewScript = join(here, "review.mjs");
 const discordScript = join(here, "discord.mjs");
@@ -68,12 +68,12 @@ function parseArgs(argv) {
   const valid = {
     next: () =>
       ownerFlag === "--owner" && Boolean(owner) && projectFlag === "--project" && /^\d+$/.test(project ?? "") &&
-      (extra.length === 0 || (extra.length === 1 && extra[0] === "--owner-ok")),
+      (extra.length === 0 || (extra.length === 1 && ["--owner-ok", "--advisor-ok"].includes(extra[0]))),
     post: () => rest.length === 2 && rest[0] === "--file",
     answer: () => rest.length === 2 && rest[0] === "--file",
   };
   if (!Object.hasOwn(valid, command) || flag !== "--pr" || !/^\d+$/.test(pr ?? "") || !valid[command]()) die(USAGE);
-  return { command, pr: Number(pr), owner, project, ownerOk: extra[0] === "--owner-ok", file: rest[1] };
+  return { command, pr: Number(pr), owner, project, ownerOk: extra[0] === "--owner-ok", advisorOk: extra[0] === "--advisor-ok", file: rest[1] };
 }
 
 function score(verdict) {
@@ -123,7 +123,7 @@ function checkedVerdict(input, pr, round, disputes) {
 
 const findingLine = (f) => `- **${f.id}** (${f.item}) \`${f.where}\`: ${f.problem}`;
 
-function verdictComment(verdict) {
+function verdictComment(verdict, advisorAllowed) {
   const lines = [
     marker("verdict", verdict),
     `**cistack \`reviewer\`** · review round ${verdict.round} · **${score(verdict)}** · commit \`${verdict.head.slice(0, 7)}\``,
@@ -134,6 +134,7 @@ function verdictComment(verdict) {
     "",
     `Security review: ${verdict.securityReview}`,
   ];
+  if (advisorAllowed) lines.push("", "The advisor allowed this review round after the owner left the escalation unanswered.");
   if (verdict.findings.length) lines.push("", "### Findings", ...verdict.findings.map(findingLine));
   lines.push(...noteLines(verdict.notes ?? []));
   if (verdict.rulings.length) {
@@ -176,7 +177,7 @@ function progress(pr) {
   const answers = latest && records(pr, "answers").findLast((a) => a.round === latest.round);
   let action = "review";
   if (latest && failing(latest).length) action = answers ? "review" : "answer";
-  // The owner's override stands in for a full score on the head it was given for.
+  // An override stands in for a full score on the head it was given for.
   if (reviewPassed(pr)) action = "passed";
 
   const raised = new Map(verdicts.flatMap((v) => v.findings.map((f) => [f.id, f])));
@@ -202,7 +203,8 @@ function post(opts) {
   if (action === "passed") refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
   if (action === "answer") refuse(`Round ${latest.round} of pull request #${pr.number} isn't answered yet.`);
   const verdict = checkedVerdict(input, pr, verdicts.length + 1, disputes);
-  const url = comment(pr, verdictComment(verdict));
+  const advisorAllowed = readCistack("status.json").advisorReviewRounds?.[pr.number] === verdict.round;
+  const url = comment(pr, verdictComment(verdict, advisorAllowed));
   unlinkSync(opts.file);
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr, verdict.round);
@@ -310,9 +312,11 @@ function reviewerBrief(pr, round, worktree, { disputes, settled, latest }) {
 
 const handlerOf = (round) => (round <= 2 ? "coder" : round <= LAST_ROUND ? "coordinator" : "owner");
 
-function recordRound(pr, round) {
+function recordRound(pr, round, advisorRound) {
   const status = readCistack("status.json");
   status.reviewRounds = { ...status.reviewRounds, [pr]: round };
+  if (advisorRound) (status.advisorReviewRounds ??= {})[pr] = advisorRound;
+  else if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr];
   writeCistack("status.json", status);
 }
 
@@ -355,13 +359,21 @@ function waitForCoder(pr, state, opts) {
 function next(opts) {
   const pr = pullRequest(opts.pr);
   const state = progress(pr);
-  if (pr.draft) return waitForCoder(pr, state, opts);
   const { verdicts, latest, answers } = state;
+  const escalated = state.action !== "passed" && verdicts.length >= LAST_ROUND;
+  const nextRound = verdicts.length + 1;
+  if (opts.advisorOk) {
+    if (!escalated) refuse("The advisor can only allow a round after a review escalation.");
+    requireAdvisorEscalation(pr, latest.round);
+  }
+  if (pr.draft) return waitForCoder(pr, state, opts);
+  const advisorAllowed = escalated && !opts.ownerOk &&
+    (opts.advisorOk || readCistack("status.json").advisorReviewRounds?.[pr.number] === nextRound);
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
-  const capped = state.action !== "passed" && verdicts.length >= LAST_ROUND && !opts.ownerOk;
+  const capped = escalated && !opts.ownerOk && !advisorAllowed;
   const action = capped ? "escalate" : state.action;
   const round = action === "review" ? verdicts.length + 1 : latest.round;
-  recordRound(pr.number, round);
+  recordRound(pr.number, round, advisorAllowed ? nextRound : null);
 
   const handler = capped ? "owner" : handlerOf(round);
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };

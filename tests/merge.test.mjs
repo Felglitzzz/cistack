@@ -245,6 +245,90 @@ test("rebase refuses when the base hasn't moved, and reports a conflict for the 
 
 const override = (p, ...more) => p.merge("override", "--pr", "60", "--reason", "Owner accepts the risk: it ships behind a flag.", ...more);
 
+const advisorOverride = (p, ...more) =>
+  p.merge("override", "--pr", "60", "--source", "advisor", "--reason", "The remaining risk is limited to preview exports.", ...more);
+
+function escalated(t, item = "risk") {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  for (let round = 1; round <= 4; round++) p.review(item, round);
+  const file = join(p.repo, ".cistack", "question.txt");
+  const wait = (...args) => p.runScript(join(scripts, "wait.mjs"), args);
+  const ask = () => {
+    writeFileSync(file, "Allow another review round or accept the score?");
+    return p.ok(wait("ask", "--issue", "41", "--kind", "review-escalation", "--pr", "60", "--file", file));
+  };
+  const ageWait = () => p.patchStatus((s) => (s.waiting[0].askedAt = new Date(Date.now() - 16 * 60_000).toISOString()));
+  const consult = () => {
+    writeFileSync(file, "Here is the escalated review and its context.");
+    return p.ok(p.runScript(join(scripts, "route.mjs"), ["advisor", "--from", "wait", "--issue", "41", "--file", file]));
+  };
+  return { ...p, wait, ask, ageWait, consult };
+}
+
+test("the advisor override requires an unanswered escalation past the wait and a consult", (t) => {
+  const p = escalated(t);
+  assert.equal(advisorOverride(p).code, 4);
+  const entry = p.ask().waiting;
+  assert.deepEqual([entry.head, entry.round], [p.head, 4]);
+  assert.equal(advisorOverride(p).code, 5);
+  p.ageWait();
+  const aged = p.status().waiting[0].askedAt;
+  assert.equal(p.ask().waiting.askedAt, aged);
+  assert.equal(advisorOverride(p).code, 4);
+  assert.match(p.consult().text, /Choose another review round or an advisor override/);
+  p.ok(p.wait("answered", "--issue", "41"));
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.overrides(), {});
+});
+
+test("the advisor override records its score, reason and label and merges only after QA passes", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const result = p.ok(advisorOverride(p));
+  assert.equal(result.source, "advisor");
+  assert.equal(p.overrides()[60].head, p.head);
+  const body = p.comments().at(-1).body;
+  assert.ok(body.includes(`review passed by advisor override · commit \`${p.head.slice(0, 7)}\``));
+  assert.match(body, /4\/5: risk/);
+  assert.match(body, /remaining risk is limited to preview exports/);
+  assert.deepEqual(p.labels(), ["advisor-override"]);
+  const decision = p.ok(p.wait("decide", "--issue", "41", "--chose", "Advisor override", "--why", result.reason));
+  assert.match(decision.post, /escalated review/);
+  assert.equal(p.ticketComments().length, 1);
+  p.qaUnverified();
+  assert.equal(p.merge("accept", "--pr", "60", "--items", "C2", "--reason", "Owner acceptance.").code, 4);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  p.qa();
+  assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
+});
+
+test("a failing security item blocks the advisor even when it names the finding", (t) => {
+  const p = escalated(t, "security");
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const result = advisorOverride(p, "--accept-security", "R4-1");
+  assert.equal(result.code, 4);
+  assert.match(result.stderr, /Security must pass/);
+  assert.deepEqual(p.overrides(), {});
+  assert.deepEqual(p.labels(), []);
+});
+
+test("a new push ends an advisor override and its prior escalation cannot authorize the next head", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.ok(advisorOverride(p));
+  const pushed = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.prs[0].head = pushed));
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
+  p.review("risk", 5);
+  assert.equal(advisorOverride(p).code, 4);
+});
+
 test("the owner's override stands in for a review score on that head, which stays as it was", (t) => {
   const p = project(t, { reviewed: false });
   p.review("risk");

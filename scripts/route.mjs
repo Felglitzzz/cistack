@@ -128,6 +128,9 @@ function advisorText({ from, chat, issue, channel, words, waited }) {
       "",
       quote(words),
       "",
+      ...(waited.kind === "review-escalation"
+        ? ["Choose another review round or an advisor override accepting the current score. An advisor override requires a review of the current head and a passing security item. QA must still pass the head.", ""]
+        : []),
       `Answer the coordinator, in your reply, with what you chose and why, in a line or two each. The coordinator applies it, posts it in the ticket thread and on the issue as your decision, and the owner can reverse it. ${never}`,
     ].join("\n");
   }
@@ -331,7 +334,7 @@ function checkWait(issue, again) {
   const { due, remainingMinutes } = timed(entry);
   if (!due) wait(`The owner still has ${remainingMinutes} minutes to answer #${issue}. The advisor is not consulted before then.`);
   if (entry.consultedAt && !again) refuse(`The advisor was already consulted on #${issue} at ${entry.consultedAt}: wait for its answer. If the consult never reached it, run this again with --again yes.`);
-  return { issue, minutes: waitMinutes(), sort: SORT[entry.kind] };
+  return { issue, kind: entry.kind, minutes: waitMinutes(), sort: SORT[entry.kind] };
 }
 
 const opts = parseArgs(process.argv.slice(2));

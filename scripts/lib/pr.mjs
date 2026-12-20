@@ -7,6 +7,7 @@ import { readCistack } from "./project.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
+export const LAST_ROUND = 4;
 
 export const failing = ({ checklist }) => CHECKLIST.filter((item) => checklist[item] === "fail");
 
@@ -54,12 +55,14 @@ function covers(pr, head) {
   return heads.has(pr.head);
 }
 
-// The owner's word on this head, kept on the owner's machine: agents act with the
-// owner's GitHub login, so nothing written on the pull request can prove it.
-export const ownerOverride = (pr) => {
+// The coordinator records review overrides locally. Agents share the owner's GitHub
+// login, so a comment or label alone cannot authorize an override.
+const reviewOverride = (pr) => {
   const given = readCistack("overrides.json")[pr.number];
   return given?.score !== undefined && given.head === pr.head ? given : null;
 };
+
+export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";
 
 // The owner's acceptance of the unverified items of QA's report, for this head only.
 export const unverifiedAcceptance = (pr) => {
@@ -76,7 +79,7 @@ export function verdictOnHead(pr) {
 // A pass counts only for the head it judged.
 export function reviewPassed(pr) {
   const latest = verdictOnHead(pr);
-  return (Boolean(latest) && !failing(latest).length) || Boolean(ownerOverride(pr));
+  return (Boolean(latest) && !failing(latest).length) || Boolean(reviewOverride(pr));
 }
 
 // What QA found on the current head, or nothing yet.
@@ -85,10 +88,11 @@ export const qaReport = (pr) => records(pr, "qa").findLast((report) => report.he
 // The ids of what QA couldn't exercise: a report without them can't be accepted.
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
-// QA passed the head, or found nothing failed and the owner accepted every unverified item.
+// QA passed the head, or the owner accepted every unverified item on a head without an advisor override.
 export function qaPassed(pr) {
   const report = qaReport(pr);
   if (report?.result === "passed") return true;
+  if (advisorOverride(pr)) return false;
   if (report?.result !== "unverified") return false;
   const items = unverifiedItems(report);
   const accepted = unverifiedAcceptance(pr)?.items ?? [];

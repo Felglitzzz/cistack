@@ -595,6 +595,22 @@ test("the owner can allow another round past 4, one at a time", (t) => {
   assert.equal(p.next().action, "escalate");
 });
 
+test("the advisor can allow one more round after the wait and its verdict credits the advisor", (t) => {
+  const pastWait = new Date(Date.now() - 16 * 60_000).toISOString();
+  const p = project(t, { status: { waiting: [{
+    issue: 41, kind: "review-escalation", pr: 60, head: HEAD, round: 4, askedAt: pastWait, consultedAt: new Date().toISOString(),
+  }] } });
+  failRounds(p, 4);
+  assert.equal(p.next("--advisor-ok").action, "answer");
+  p.ok(p.answer([dispute("R4-1")]));
+  const fifth = p.next();
+  assert.deepEqual([fifth.round, fifth.action], [5, "review"]);
+  p.ok(p.post(verdict([finding("risk")], { rulings: [upheld("R4-1")] })));
+  assert.match(p.comments().at(-1).body, /advisor allowed this review round/i);
+  assert.equal(p.next().action, "escalate");
+  assert.equal(p.run(["next", "--pr", "60", ...boardFlags, "--advisor-ok"]).code, 4);
+});
+
 test("a pass at round 4 stops the loop, and a push after it waits for the owner", (t) => {
   const p = project(t);
   failRounds(p, 3);

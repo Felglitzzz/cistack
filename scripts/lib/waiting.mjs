@@ -11,12 +11,23 @@
 
 import { readCistack, writeCistack } from "./project.mjs";
 import { readSettings } from "./settings.mjs";
+import { refuse, wait } from "./cli.mjs";
 
-// A coder's BLOCKED question, and a dispute about what a ticket means at review rounds 3 and 4.
-export const KINDS = ["blocked", "dispute"];
+export const KINDS = ["blocked", "dispute", "review-escalation"];
 
 // What each kind of question is, in words.
-export const SORT = { blocked: "a coder's blocking question", dispute: "a dispute about what the ticket means" };
+export const SORT = { blocked: "a coder's blocking question", dispute: "a dispute about what the ticket means", "review-escalation": "an escalated review" };
+
+export const matchesEscalation = (entry, pr, round) =>
+  entry.kind === "review-escalation" && entry.issue === pr.issue &&
+  entry.pr === pr.number && entry.head === pr.head && entry.round === round;
+
+export function requireAdvisorEscalation(pr, round) {
+  const entry = readWaiting().find((w) => matchesEscalation(w, pr, round));
+  if (!entry || pr.draft) refuse("There is no unanswered review escalation for this pull request, head and round.");
+  if (!timed(entry).due) wait("The owner's advisor wait for this review escalation has not ended.");
+  if (!entry.consultedAt) refuse("Consult the advisor on the escalation before applying its decision.");
+}
 
 const MINUTE = 60_000;
 

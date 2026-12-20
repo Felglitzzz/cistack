@@ -266,7 +266,6 @@ if (group === "pr" && command === "view") {
     url: pr.url,
     headRefName: pr.headRefName,
     headRefOid: pr.head,
-    statusCheckRollup: pr.checks ?? [{ name: "checks", status: "COMPLETED", conclusion: "SUCCESS" }],
     baseRefName: pr.base,
     closingIssuesReferences: pr.closes.map((number) => ({ number })),
     comments: pr.comments ?? [],

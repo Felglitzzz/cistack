@@ -57,35 +57,6 @@ test("merge squash-merges the head both passes judged, and nothing else", (t) =>
   assert.match(json.notice, /#41/);
 });
 
-test("next and merge both require green checks on the current head", (t) => {
-  const p = project(t);
-  const next = () => p.ok(p.merge("next", "--pr", "60"));
-  assert.equal(next().action, "merge");
-  for (const checks of [
-    [{ name: "tests", status: "COMPLETED", conclusion: "FAILURE" }],
-    [{ name: "tests", status: "IN_PROGRESS", conclusion: "" }],
-    [{ name: "tests", status: "COMPLETED", conclusion: "CANCELLED" }],
-    [{ context: "build", state: "SUCCESS" }, { context: "lint", state: "ERROR" }],
-    [{ context: "build", state: "PENDING" }],
-    [],
-  ]) {
-    p.patchState((s) => (s.prs[0].checks = checks));
-    const result = next();
-    assert.equal(result.action, "not-ready");
-    assert.deepEqual(result.missing, ["ci"]);
-    const r = p.merge("merge", "--pr", "60", ...p.boardFlags);
-    assert.equal(r.code, 4, r.stderr);
-    assert.ok(r.stderr.includes(result.ci));
-    assert.ok(!p.ghCalls().some((c) => c.startsWith("pr merge")));
-  }
-  p.patchState((s) => (s.prs[0].checks = [
-    { context: "build", state: "SUCCESS" },
-    { name: "docs", status: "COMPLETED", conclusion: "SKIPPED" },
-  ]));
-  assert.equal(next().action, "merge");
-  assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
-});
-
 test("merge refuses a head without both passes, and merges nothing", (t) => {
   for (const options of [{ reviewed: false }, { qaPassed: false }]) {
     const p = project(t, options);

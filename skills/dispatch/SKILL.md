@@ -35,7 +35,7 @@ Leave out `--thread` when there is none. It creates the worktree and branch, cop
 
 ## 4. Dispatch the coder
 
-Use the Agent tool with `subagent_type` `cistack:coder`, `name` set to the coder's name, `model` set to the `model` the script printed, `run_in_background` true, and the `brief` as the prompt, word for word. Add something under it only when the owner said something about this ticket that the issue doesn't record. Don't set `isolation`: the worktree already exists.
+Starting an agent and messaging one differ by engine: follow `${CLAUDE_PLUGIN_ROOT}/docs/engine-steps.md` for both here and in the steps below. On Claude, use the Agent tool with `subagent_type` `cistack:coder`, `name` set to the coder's name, `model` set to the `model` the script printed, `run_in_background` true, and the `brief` as the prompt, word for word. Add something under it only when the owner said something about this ticket that the issue doesn't record. Don't set `isolation`: the worktree already exists.
 
 Say in one line which coder has which ticket, and stay available to the owner while the coders work. Dispatch the next ticket right away: coders run side by side.
 

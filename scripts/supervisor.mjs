@@ -11,8 +11,10 @@
 //     down, on SIGTERM or SIGINT, and stops when the app-server does. scripts/session.mjs talks to it.
 //
 // The socket takes one JSON request per connection, {"method": "start", "params": {...}}, and
-// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}. It starts coder sessions only,
-// in a worktree dispatch.mjs recorded a coder for: a coder has network access and can reach the socket,
+// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}. It starts coder, QA and reviewer
+// sessions only, for an agent .cistack/status.json records (a coder or QA by its worktree, a reviewer by its name),
+// sends a message to a helper by name, and gives the coordinator the reconcile instructions when its PostCompact
+// hook asks. For a coder, that is a worktree dispatch.mjs recorded it for: a coder has network access and can reach the socket,
 // so it can't be allowed to start a session with another role or place (ADR 0009).
 //
 // Exit codes: 0 stopped when asked, 1 usage or setup error, or the app-server stopped.
@@ -78,6 +80,8 @@ await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorB
 const methods = {
   start: (params) => supervisor.start(params),
   add: (params) => supervisor.add(params),
+  send: (params) => supervisor.send(params),
+  reconcile: (params) => supervisor.reconcile(params),
   commit: (params) => supervisor.commit(params),
   fetch: (params) => supervisor.fetch(params),
   push: (params) => supervisor.push(params),

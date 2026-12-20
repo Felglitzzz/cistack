@@ -48,6 +48,7 @@ import { refuseWithheld } from "./lib/env-files.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
+import { runningEngine } from "./lib/engine.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
@@ -157,6 +158,8 @@ function videoBrief(issue) {
   ];
 }
 
+const postCommand = (pr, worktree) => `node "${qaScript}" post --pr ${pr.number} --file ${join(worktree, REPORT_FILE)}`;
+
 function brief({ pr, ticket, run, docs, list, files }) {
   const { worktree } = run;
   const withheld = docs.environment.withheld;
@@ -172,7 +175,9 @@ function brief({ pr, ticket, run, docs, list, files }) {
     files.length
       ? `- Setup files: ${ticked(files)}. Copy only what a check can't run without, with \`node "${qaScript}" copy --pr ${pr.number} --path <file>\`. Never copy one any other way.`
       : "- Setup files: none are listed. Copy nothing into your worktree from anywhere.",
-    `- Post your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the Write tool, then run \`node "${qaScript}" post --pr ${pr.number} --file ${join(worktree, REPORT_FILE)}\`. It removes your worktree, so stop everything you started first.`,
+    runningEngine() === "codex"
+      ? `- Your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the file-editing tool, and stop everything you started. Your sandbox lets you write only in your worktree, so you don't run \`qa.mjs post\` (it removes your worktree and updates the status file): the coordinator posts the file when you finish. End with one line saying the file is written.`
+      : `- Post your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the Write tool, then run \`${postCommand(pr, worktree)}\`. It removes your worktree, so stop everything you started first.`,
     ...readerRules,
     "",
     "## Acceptance criteria",
@@ -252,7 +257,9 @@ function start(opts) {
   state.agents = [...(state.agents ?? []), run];
   writeCistack("status.json", state);
   const task = [brief({ pr, ticket, run, docs, list, files }), owners].filter(Boolean).join("\n\n");
-  return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model, worktree, brief: task };
+  // On Codex QA only writes its report, and the coordinator posts it (docs/engine-steps.md).
+  const codex = runningEngine() === "codex" ? { reportFile: join(worktree, REPORT_FILE), postCommand: postCommand(pr, worktree) } : {};
+  return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model, worktree, brief: task, ...codex };
 }
 
 function copy(opts) {

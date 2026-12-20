@@ -5,8 +5,15 @@
 // repository's git directory is not writable from the sandbox: Codex keeps a worktree's git
 // directory read-only inside a writable root, and making the rest of it writable would let a
 // coder edit .git/config and .git/hooks. The supervisor makes the coder's commits for it instead
-// (scripts/lib/codex-supervisor.mjs). The coordinator has full access. The other roles'
-// sandboxes come with the tickets that start them.
+// (scripts/lib/codex-supervisor.mjs). QA writes only in its QA worktree, as a coder does in its own. The
+// reviewer writes only in .cistack/review/, where its verdict file goes, and reads anything. The coordinator
+// has full access. The advisor's and the teacher's sandboxes come with the tickets that start them.
+
+import { realpathSync } from "node:fs";
+import { cistackFolder } from "./project.mjs";
+
+// A workspace-write sandbox always lets the session write in its cwd (checked against a real app-server), so
+// a coder's cwd is its worktree and the reviewer's its verdict folder; QA's is a folder of its own in the project, and its worktree is the policy's writable root.
 
 // `mode` is thread/start's `sandbox`; `policy` is turn/start's `sandboxPolicy`, which makes the
 // same limit for every turn of the thread. `cwd` is where the session starts. `config` is thread/start's
@@ -21,7 +28,7 @@
 // refuses to start or run a coder's thread while the file is there (codex-supervisor.mjs).
 export const PROJECT_ROOT_MARKER = ".cistack/status.json";
 
-export function sandboxFor(role, { worktree, root }) {
+export function sandboxFor(role, { worktree, root, name }) {
   if (role === "coder") {
     return {
       cwd: worktree,
@@ -29,6 +36,21 @@ export function sandboxFor(role, { worktree, root }) {
       policy: { type: "workspaceWrite", writableRoots: [worktree], networkAccess: true },
       config: { project_root_markers: [PROJECT_ROOT_MARKER] },
     };
+  }
+  if (role === "qa") {
+    // QA's worktree is in the system temp folder (ADR 0001), outside the project: a session started there finds
+    // no project, so none of cistack's guards would load and the owner's trust wouldn't apply. So its cwd is a
+    // folder of its own in the project (Codex finds the project from the main checkout's .git, as for the
+    // reviewer), and the one place it may write, its worktree, is the policy's only writable root.
+    const folder = realpathSync(cistackFolder(`qa/${name}`));
+    return { cwd: folder, worktree, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [worktree], networkAccess: true } };
+  }
+  if (role === "reviewer") {
+    // Not a git root of its own: Codex finds the project, its hooks and the owner's trust from the main checkout's .git.
+    const folder = realpathSync(cistackFolder("review"));
+    // Codex also makes $TMPDIR and /tmp writable unless told not to, and a QA run's worktree and report are in the
+    // temp folder: a reviewer has no need of it, so it is excluded.
+    return { cwd: folder, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [folder], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true } };
   }
   return { cwd: root, mode: "danger-full-access", policy: { type: "dangerFullAccess" } };
 }

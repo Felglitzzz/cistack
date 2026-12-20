@@ -373,7 +373,7 @@ test("a failed advisor override publication can be retried without opening the m
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
 });
 
-test("an owner reply prevents an interrupted override from resuming even if a new wait has elapsed", (t) => {
+test("an owner reply prevents an interrupted override from resuming", (t) => {
   const p = escalated(t);
   p.ask();
   p.ageWait();
@@ -386,12 +386,50 @@ test("an owner reply prevents an interrupted override from resuming even if a ne
   assert.equal(advisorOverride(p).code, 4);
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
 
-  p.ask();
-  p.patchStatus((s) => (s.waiting[0].askedAt = new Date(Date.now() - 17 * 60_000).toISOString()));
-  p.consult();
-  assert.equal(advisorOverride(p).code, 4);
-  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
   assert.deepEqual(p.labels(), []);
+});
+
+for (const reply of ["terminal hold", "thread question"]) {
+  test(`replaying an answered escalation after restart keeps the wait stopped after a ${reply}`, (t) => {
+    const p = escalated(t);
+    p.ask();
+    p.ageWait();
+    if (reply === "terminal hold") {
+      p.ok(p.wait("answered", "--issue", "41"));
+    } else {
+      const file = join(p.repo, ".cistack", "message.txt");
+      writeFileSync(file, "What happened in round 4?");
+      const routed = p.ok(p.runScript(join(scripts, "route.mjs"), ["message", "--chat", "999", "--message", "1000", "--file", file]));
+      assert.equal(routed.to, "coordinator");
+    }
+
+    // Each script starts in a fresh process with only the saved project state.
+    assert.deepEqual(p.ask(), { waiting: null, wait: 15, answered: true });
+    assert.deepEqual(p.ok(p.wait("next")).waiting, []);
+    assert.deepEqual(p.ok(p.wait("until", "--issue", "41")), { due: false, waiting: null });
+    const question = join(p.repo, ".cistack", "advisor-request.txt");
+    writeFileSync(question, "Can the advisor settle this escalation?");
+    assert.equal(p.runScript(join(scripts, "route.mjs"), ["advisor", "--from", "wait", "--issue", "41", "--file", question]).code, 4);
+    assert.equal(advisorOverride(p).code, 4);
+    assert.equal(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags, "--advisor-ok"]).code, 4);
+  });
+}
+
+test("a new head or a new review round has its own escalation wait", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ok(p.wait("answered", "--issue", "41"));
+  const pushed = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.prs[0].head = pushed));
+  const { waiting: newHead } = p.ask();
+  assert.deepEqual([newHead.head, newHead.round], [pushed, 4]);
+  p.ok(p.wait("answered", "--issue", "41"));
+  p.review("risk", 5);
+  const { waiting: newRound } = p.ask();
+  assert.deepEqual([newRound.head, newRound.round], [pushed, 5]);
+  p.ageWait();
+  p.consult();
+  assert.equal(p.ok(advisorOverride(p)).head, pushed);
 });
 
 test("a new push ends an advisor override and its prior escalation cannot authorize the next head", (t) => {

@@ -429,6 +429,7 @@ function finish(pr, opts, root) {
   status.agents = (status.agents ?? []).filter((a) => a !== coder || !freed);
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
   if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
+  if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
   writeCistack("status.json", status);
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr);

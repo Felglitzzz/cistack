@@ -55,7 +55,7 @@ import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
 import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
-import { requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
+import { rememberEscalationAnswer, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | revoke-round --pr <n> | sweep";
 const here = dirname(fileURLToPath(import.meta.url));
@@ -342,8 +342,11 @@ function revokeRound(opts) {
     if (permission.revoked) return;
     status.advisorReviewRounds[pr.number] = { round, revoked: true };
     (status.reviewRounds ??= {})[pr.number] = latest.round;
-    status.waiting = (status.waiting ?? []).filter((entry) =>
-      entry.kind !== "review-escalation" || entry.pr !== pr.number || entry.round !== latest.round);
+    status.waiting = (status.waiting ?? []).filter((entry) => {
+      if (entry.kind !== "review-escalation" || entry.pr !== pr.number || entry.round !== latest.round) return true;
+      rememberEscalationAnswer(status, entry);
+      return false;
+    });
   });
   return { pr: pr.number, issue: pr.issue, round, revoked: true };
 }

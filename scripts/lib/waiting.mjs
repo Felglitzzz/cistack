@@ -22,6 +22,16 @@ export const matchesEscalation = (entry, pr, round) =>
   entry.kind === "review-escalation" && entry.issue === pr.issue &&
   entry.pr === pr.number && entry.head === pr.head && entry.round === round;
 
+export const reviewEscalationAnswered = (status, { pr, head, round }) =>
+  (status.answeredReviewEscalations?.[pr] ?? []).some((entry) => entry.head === head && entry.round === round);
+
+export function rememberEscalationAnswer(status, entry) {
+  if (entry.kind !== "review-escalation" || reviewEscalationAnswered(status, entry)) return;
+  const { pr, head, round } = entry;
+  const answered = (status.answeredReviewEscalations ??= {});
+  (answered[pr] ??= []).push({ head, round });
+}
+
 export function requireAdvisorEscalation(pr, round, askedAt) {
   const entry = readWaiting().find((w) => matchesEscalation(w, pr, round));
   if (!entry || pr.draft) refuse("There is no unanswered review escalation for this pull request, head and round.");
@@ -35,11 +45,12 @@ const MINUTE = 60_000;
 
 export const readWaiting = () => readCistack("status.json").waiting ?? [];
 
-// Changes the status file's `waiting` and `decisions` and writes it back.
+// Changes the status file and writes it back.
 export function updateStatus(change) {
   const status = readCistack("status.json");
-  change(status);
+  const result = change(status);
   writeCistack("status.json", status);
+  return result;
 }
 
 // The wait in minutes, and an entry with how long it has left. `due` is true once the wait is over.
@@ -68,6 +79,7 @@ export function stopWaiting(issue) {
   updateStatus((status) => {
     const mine = (w) => w.issue === issue;
     stopped.push(...(status.waiting ?? []).filter(mine));
+    for (const entry of stopped) rememberEscalationAnswer(status, entry);
     if (stopped.length) status.waiting = status.waiting.filter((w) => !mine(w));
   });
   if (stopped.length) dropDecision(issue);

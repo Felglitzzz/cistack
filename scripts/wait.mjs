@@ -12,6 +12,7 @@
 // Usage:
 //   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute|review-escalation --file <path> [--thread <id>]
 //     A review escalation also needs --pr <n> and waits once per head and escalated round.
+//     Replaying an escalation the owner answered returns waiting: null, answered: true.
 //     Records the question in the file (removed) as waiting from now. The thread is the
 //     ticket's, from the status file, unless given. A second question about a ticket replaces
 //     the first.
@@ -45,7 +46,7 @@ import { die, quoted, refuse, text, wait } from "./lib/cli.mjs";
 import { gh } from "./lib/gh.mjs";
 import { readCistack } from "./lib/project.mjs";
 import { LAST_ROUND, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
-import { KINDS, SORT, dropDecision, matchesEscalation, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { KINDS, SORT, dropDecision, matchesEscalation, readWaiting, reviewEscalationAnswered, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] [--pr <n>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
 const discordScript = join(dirname(fileURLToPath(import.meta.url)), "discord.mjs");
@@ -71,22 +72,27 @@ function ask(opts) {
   if (!question) die(`${opts.file} is empty.`);
   const issue = Number(opts.issue);
   const entry = { issue, kind: opts.kind, thread: opts.thread ?? readCistack("status.json").threads?.[issue] ?? null, askedAt: new Date().toISOString(), question };
+  let pr;
   if (opts.kind === "review-escalation") {
-    const pr = pullRequest(opts.pr);
+    pr = pullRequest(opts.pr);
     const verdicts = records(pr, "verdict");
     const round = verdicts.at(-1)?.round;
     if (pr.issue !== issue || pr.draft || verdicts.length < LAST_ROUND || reviewPassed(pr)) {
       refuse("The pull request must be escalated and belong to this ticket.");
     }
-    const existing = readWaiting().find((w) => matchesEscalation(w, pr, round));
-    unlinkSync(opts.file);
-    if (existing) return { waiting: existing, wait: waitMinutes() };
     Object.assign(entry, { pr: pr.number, head: pr.head, round });
-  } else {
-    unlinkSync(opts.file);
   }
-  updateStatus((status) => (status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry]));
-  return { waiting: entry, wait: waitMinutes() };
+  const waiting = updateStatus((status) => {
+    if (pr) {
+      if (reviewEscalationAnswered(status, entry)) return null;
+      const existing = status.waiting?.find((w) => matchesEscalation(w, pr, entry.round));
+      if (existing) return existing;
+    }
+    status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry];
+    return entry;
+  });
+  unlinkSync(opts.file);
+  return { waiting, wait: waitMinutes(), ...(waiting ? {} : { answered: true }) };
 }
 
 function next() {

@@ -60,7 +60,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" ask --issue <n> --kind blocked|dis
 ```
 It keeps the question, the ticket's thread and the time asked in the status file's `waiting`, so a restart or a compaction keeps the time that is left. Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" until --issue <n>` in the background (`run_in_background` true): it ends when the wait is over, or at once when the owner has replied. The owner's reply about that ticket stops the wait: a message in its thread, which `route.mjs message` handles and reports as `waitStopped`, or a message to you in the terminal, for which you run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`. Any reply stops it, even a question back or a message to another role, and the advisor is not consulted. Answer the owner as before.
 
-For a review escalation use `--kind review-escalation --pr <n>` as described in `cistack:review-loop`. When `until` says `due`, consult the advisor, whatever the owner said about it before. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
+For a review escalation use `--kind review-escalation --pr <n>` as described in `cistack:review-loop`. A terminal or thread reply keeps that escalation answered across restarts. If `ask` returns `answered: true`, keep the same head and round with the owner and start no timer. When `until` says `due`, consult the advisor. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" advisor --from wait --issue <n> --file <path>
 ```

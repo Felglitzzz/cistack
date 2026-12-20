@@ -51,7 +51,8 @@ export function projectDiscord(onTurn) {
   const api = process.env.DISCORD_API_BASE ?? "https://discord.com/api/v10";
   const controller = new AbortController();
   const { signal } = controller;
-  let bot = null;
+  let botId;
+  let listening = false;
   let firstReady;
   const initialized = new Promise((resolve) => { firstReady = resolve; });
   let liveSince;
@@ -78,8 +79,10 @@ export function projectDiscord(onTurn) {
     token, signal,
     discover: () => request("GET", "/gateway/bot"),
     onReady: (user) => {
-      bot = user;
+      listening = Boolean(user);
       if (!user) return;
+      // Discord replays messages before RESUMED, so keep the bot ID across reconnects.
+      botId = user;
       // Discord message IDs encode creation time. Wake-up history stops at the original connection.
       liveSince ??= ((BigInt(Date.now()) - 1420070400000n) << 22n).toString();
       firstReady();
@@ -90,7 +93,7 @@ export function projectDiscord(onTurn) {
         if (!allowedChat(msg.channel_id)) return;
         const group = access().groups?.[channelId];
         if (!Array.isArray(group?.allowFrom) || !group.allowFrom.includes(msg.author.id)) return;
-        if (group.requireMention && !msg.mentions?.some(({ id }) => id === bot)) return;
+        if (group.requireMention && !msg.mentions?.some(({ id }) => id === botId)) return;
         if (msg.channel_id !== channelId && !msg.guild_id) return;
         onTurn(channelTurn(msg));
       } catch {
@@ -101,12 +104,12 @@ export function projectDiscord(onTurn) {
 
   async function call(name, args) {
     if (name === "discord_status") {
-      if (!bot) {
+      if (!listening) {
         const wait = new AbortController();
         await Promise.race([initialized, sleep(8000, undefined, { signal: wait.signal })]);
         wait.abort();
       }
-      return { listening: Boolean(bot), usingProjectBot: Boolean(bot) };
+      return { listening, usingProjectBot: listening };
     }
     const { chat_id: id, message_id: messageId } = args;
     if (!allowedChat(id)) throw new Error("That chat is outside the project channel and its recorded threads.");

@@ -11,6 +11,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import { recordEngine } from "./engine.mjs";
 import { cistackFolder } from "./project.mjs";
 import { clearRestartRequest, forgetSupervisor, recordSupervisor, restartRequested, runningSupervisor } from "./supervisor-state.mjs";
 
@@ -54,6 +55,7 @@ export async function runClaude(args) {
   }
   cistackFolder(".");
   recordSupervisor("claude");
+  recordEngine("claude");
   // A request left by a run that was killed would restart the first session at once.
   clearRestartRequest();
 

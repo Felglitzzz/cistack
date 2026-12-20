@@ -41,6 +41,7 @@ import { AppServer } from "./lib/codex-rpc.mjs";
 import { Supervisor } from "./lib/codex-supervisor.mjs";
 import { DISCORD_TOOLS, projectDiscord } from "./lib/codex-discord.mjs";
 import { wakeUpBrief } from "./lib/coordinator-brief.mjs";
+import { recordEngine } from "./lib/engine.mjs";
 import { cistackFolder, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { forgetSupervisor, recordSupervisor, runningSupervisor } from "./lib/supervisor-state.mjs";
@@ -127,7 +128,10 @@ if (discord) {
 }
 try {
   await server.initialize(version, { dynamicTools: Boolean(discord) });
-  if (!stopping) await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorBrief, dynamicTools: discord ? DISCORD_TOOLS : undefined });
+  if (!stopping) {
+    if (terminal) recordEngine("codex");
+    await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorBrief, dynamicTools: discord ? DISCORD_TOOLS : undefined });
+  }
 } catch (error) {
   if (!stopping) console.error(`Codex coordinator setup: ${error.message}`);
   await stop(1);

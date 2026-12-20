@@ -15,7 +15,7 @@ const fakeCodex = join(here, "fakes/codex.mjs");
 
 // A target project with Codex models set, and a stand-in `codex` first on the PATH. The folder's name is short:
 // a unix socket's path can't be long.
-function project(t, { reply = "ok", slow, discord, models = { coordinator: "gpt-5.6-terra" } } = {}) {
+function project(t, { reply = "ok", slow, discord, requireMention = false, initError = false, models = { coordinator: "gpt-5.6-terra" } } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cx-")));
   const children = [];
   t.after(async () => {
@@ -32,19 +32,22 @@ function project(t, { reply = "ok", slow, discord, models = { coordinator: "gpt-
   if (discord) {
     mkdirSync(join(root, ".cistack/discord"));
     writeFileSync(join(root, ".cistack/discord/.env"), "DISCORD_BOT_TOKEN=project-token\n");
-    writeFileSync(join(root, ".cistack/discord/access.json"), JSON.stringify({ groups: { "100": { allowFrom: ["7"], requireMention: false } } }));
+    writeFileSync(join(root, ".cistack/discord/access.json"), JSON.stringify({ groups: { "100": { allowFrom: ["7"], requireMention } } }));
     writeFileSync(join(root, ".cistack/discord.json"), JSON.stringify({ channelId: "100" }));
-    writeFileSync(join(root, ".cistack/status.json"), JSON.stringify({ threads: { "95": "200" }, grilling: [{ thread: "300" }] }));
+    writeFileSync(join(root, ".cistack/status.json"), JSON.stringify({
+      threads: { "95": "200" }, grilling: [{ thread: "300" }], agents: [{ role: "qa", name: "qa-1", issue: 95 }],
+    }));
     writeFileSync(join(bin, "claude"), "#!/bin/sh\necho 'Claude started'\n", { mode: 0o755 });
   }
   const log = join(root, "codex.log");
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_CODEX_LOG: log, FAKE_CODEX_REPLY: reply, ...(slow ? { FAKE_CODEX_SLOW: slow } : {}) };
   delete env.DISCORD_STATE_DIR;
-  if (discord) Object.assign(env, { DISCORD_API_BASE: discord.base, DISCORD_BOT_TOKEN: "wrong-token", FAKE_CODEX_DISCORD: "1" });
+  if (discord) Object.assign(env, { DISCORD_API_BASE: discord.base, DISCORD_BOT_TOKEN: "wrong-token", FAKE_CODEX_DISCORD: "1", FAKE_CODEX_ROUTE_CHAT: "200" });
+  if (initError) env.FAKE_CODEX_INIT_ERROR = "1";
   const received = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
   const turns = () => received().filter((m) => m.method === "turn/start");
-  const settle = async (done, what) => {
-    for (let i = 0; i < 100; i++) {
+  const settle = async (done, what, attempts = 100) => {
+    for (let i = 0; i < attempts; i++) {
       if (done()) return;
       await sleep(30);
     }
@@ -64,8 +67,8 @@ function project(t, { reply = "ok", slow, discord, models = { coordinator: "gpt-
   return { root, start, received, turns, settle };
 }
 
-test("Codex delivers only the owner's project messages and sends replies and reactions as the project bot", async (t) => {
-  const discord = await startFakeDiscord({ token: "project-token" });
+test("Codex delivers only the owner's project messages, runs ticket routing and sends as the project bot", async (t) => {
+  const discord = await startFakeDiscord({ token: "project-token", holdGatewayClose: true });
   const p = project(t, { discord });
   t.after(() => discord.close());
   const run = p.start();
@@ -87,18 +90,19 @@ test("Codex delivers only the owner's project messages and sends replies and rea
   send("100", "13", { author: { id: "7", username: "bot", bot: true } });
   send("100", "17", { webhook_id: "444" });
   send("100", "14");
-  send("200", "15");
+  send("200", "15", { content: "@qa can you check this?" });
   send("300", "16");
   await p.settle(() => discord.requests.filter((r) => r.method === "PUT").length === 3, "the accepted messages' reactions");
   const turns = p.turns().slice(1);
   assert.deepEqual(turns.map((turn) => turn.params.threadId), ["thr_1", "thr_1", "thr_1"]);
   assert.deepEqual(turns.map((turn) => turn.params.input[0].text.match(/chat_id="(\d+)" message_id="(\d+)"/).slice(1)), [["100", "14"], ["200", "15"], ["300", "16"]]);
-  assert.match(turns[1].params.input[0].text, /\n@coordinator can you check this\?\n<\/channel>$/);
+  assert.match(turns[1].params.input[0].text, /\n@qa can you check this\?\n<\/channel>$/);
   for (const [chat, id] of [["100", "14"], ["200", "15"], ["300", "16"]]) {
     const reply = discord.requests.find((r) => r.path === `/channels/${chat}/messages` && r.method === "POST");
-    assert.equal(reply.body.content, "Codex reply");
+    assert.equal(reply.body.content, chat === "200" ? "Routed to qa-1 (send)" : "Codex reply");
     assert.equal(reply.auth, "Bot project-token");
-    const reaction = discord.requests.find((r) => decodeURI(r.path) === `/channels/${chat}/messages/${id}/reactions/✅/@me`);
+    const emoji = chat === "200" ? "👀" : "✅";
+    const reaction = discord.requests.find((r) => decodeURI(r.path) === `/channels/${chat}/messages/${id}/reactions/${emoji}/@me`);
     assert.equal(reaction.auth, "Bot project-token");
   }
   await p.settle(() => p.received().filter((m) => m.result?.success).length === 6, "successful tool responses");
@@ -106,12 +110,50 @@ test("Codex delivers only the owner's project messages and sends replies and rea
   const overlap = p.start([], { engine: "claude" });
   assert.equal((await overlap.closed).code, 1, "Claude cannot start while Codex owns the bot");
   run.child.kill("SIGTERM");
+  await p.settle(() => discord.gatewayEvents.at(-1)?.type === "close requested", "Codex to ask Discord to close");
+  const closing = p.start([], { engine: "claude" });
+  const duringClose = await closing.closed;
+  assert.equal(duringClose.code, 1, "Claude remains blocked during the close handshake");
+  assert.match(duringClose.stderr, /A supervisor is already running/);
+  assert.equal(discord.gatewayEvents.at(-1)?.type, "close requested");
+  discord.finishGatewayClose();
   assert.equal((await run.closed).code, 0);
   await p.settle(() => discord.gatewayEvents.at(-1)?.type === "closed", "the bot to disconnect");
   const claude = p.start([], { engine: "claude" });
   assert.match((await claude.closed).stdout, /Claude started/);
-  assert.deepEqual(discord.gatewayEvents.map((e) => e.type), ["identify", "closed"], "the Claude supervisor makes no Gateway connection");
+  assert.deepEqual(discord.gatewayEvents.map((e) => e.type), ["identify", "close requested", "closed"], "the Claude supervisor makes no Gateway connection");
   assert.equal(discord.requests.filter((r) => r.path === "/gateway/bot").length, 1);
+});
+
+test("a mention received in a Gateway replay passes the project's mention filter", async (t) => {
+  const discord = await startFakeDiscord({ token: "project-token" });
+  const p = project(t, { discord, requireMention: true });
+  t.after(() => discord.close());
+  const run = p.start();
+  await p.settle(() => discord.gatewayEvents.length === 1 && p.turns().length === 1, "the bot and the wake-up turn");
+  const msg = { channel_id: "100", guild_id: "555", author: { id: "7", username: "owner" }, timestamp: "2026-01-01T00:00:00.000Z" };
+  discord.reconnectAndReplay([
+    { ...msg, id: "18", content: "No mention" },
+    { ...msg, id: "19", content: "<@9> Is QA running?", mentions: [{ id: "9" }] },
+  ]);
+  await p.settle(() => discord.gatewayEvents.at(-1)?.type === "resume", "the Gateway to resume", 250);
+  discord.message({ ...msg, id: "20", content: "<@9> A new message", mentions: [{ id: "9" }] });
+  await p.settle(() => p.turns().some((turn) => turn.params.input[0].text.includes('message_id="20"')), "the new turn after replay");
+  const messageIds = p.turns().slice(1).map((turn) => turn.params.input[0].text.match(/message_id="(\d+)"/)[1]);
+  assert.deepEqual(messageIds, ["19", "20"]);
+  run.child.kill();
+});
+
+test("failed Codex initialization leaves the last-used engine alone and releases the reservation", async (t) => {
+  const p = project(t, { initError: true });
+  const engineFile = join(p.root, ".cistack/engine.json");
+  const previous = { engine: "claude", since: "2026-01-01T00:00:00.000Z" };
+  writeFileSync(engineFile, JSON.stringify(previous));
+  const result = await p.start().closed;
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /App-server initialization failed/);
+  assert.deepEqual(JSON.parse(readFileSync(engineFile, "utf8")), previous);
+  assert.equal(existsSync(join(p.root, ".cistack/supervisor.json")), false);
 });
 
 test("the Codex coordinator opens on its Codex model with full access in the project, and is sent the wake-up skill", async (t) => {

@@ -23,11 +23,14 @@ async function parse(body, type = "") {
   return { body: JSON.parse(form.get("payload_json") ?? "{}"), files };
 }
 
-export async function startFakeDiscord({ token = "bot-token", existing = [], forbid = false, uploadLimit = Infinity } = {}) {
+export async function startFakeDiscord({ token = "bot-token", existing = [], forbid = false, uploadLimit = Infinity, holdGatewayClose = false } = {}) {
   const requests = [];
   const webhooks = [...existing];
   const gatewayEvents = [];
   const sockets = new Set();
+  const upgrades = new Set();
+  const pendingCloses = new Map();
+  let replay = [];
   let gatewaySeq = 0;
   let seq = 1000;
 
@@ -73,6 +76,7 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
   });
 
   server.on("upgrade", (req, socket) => {
+    upgrades.add(socket);
     const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.write(frame(1, { op: 10, d: { heartbeat_interval: 100 } }));
@@ -88,7 +92,14 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
         const mask = pending.subarray(offset, offset + 4);
         const data = pending.subarray(offset + 4, offset + 4 + size).map((value, i) => value ^ mask[i % 4]);
         pending = pending.subarray(offset + 4 + size);
-        if (opcode === 8) return socket.end(frame(8, data));
+        if (opcode === 8) {
+          if (holdGatewayClose && data.readUInt16BE() === 1000) {
+            gatewayEvents.push({ type: "close requested" });
+            pendingCloses.set(socket, data);
+            return;
+          }
+          return socket.end(frame(8, data));
+        }
         if (opcode !== 1) continue;
         const { op, d } = JSON.parse(data);
         if (op === 1) socket.write(frame(1, { op: 11 }));
@@ -98,10 +109,20 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
           sockets.add(socket);
           socket.write(frame(1, { op: 0, t: "READY", s: ++gatewaySeq, d: { user: { id: "9" }, session_id: "fake-session", resume_gateway_url: base.replace("http:", "ws:") } }));
         }
+        if (op === 6) {
+          gatewayEvents.push({ type: "resume", token: d.token, sessionId: d.session_id, seq: d.seq });
+          if (d.token !== token || d.session_id !== "fake-session") return socket.end(frame(8, Buffer.from([15, 164])));
+          sockets.add(socket);
+          for (const msg of replay) socket.write(frame(1, { op: 0, t: "MESSAGE_CREATE", s: ++gatewaySeq, d: msg }));
+          replay = [];
+          socket.write(frame(1, { op: 0, t: "RESUMED", s: ++gatewaySeq, d: {} }));
+        }
       }
     });
     socket.on("error", () => {});
     socket.on("close", () => {
+      upgrades.delete(socket);
+      pendingCloses.delete(socket);
       if (sockets.delete(socket)) gatewayEvents.push({ type: "closed" });
     });
   });
@@ -113,13 +134,20 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
     requests,
     webhooks,
     gatewayEvents,
+    finishGatewayClose: () => {
+      for (const [socket, data] of pendingCloses) socket.end(frame(8, data));
+    },
+    reconnectAndReplay: (messages) => {
+      replay = messages;
+      for (const socket of sockets) socket.write(frame(1, { op: 7, d: null }));
+    },
     message: (message) => {
       const event = frame(1, { op: 0, t: "MESSAGE_CREATE", s: ++gatewaySeq, d: message });
       for (const socket of sockets) socket.write(event);
     },
     hookUrl: (hook) => `${base}/webhooks/${hook.id}/${hook.token}`,
     close: () => {
-      for (const socket of sockets) socket.destroy();
+      for (const socket of upgrades) socket.destroy();
       return new Promise((resolve) => server.close(resolve));
     },
   };

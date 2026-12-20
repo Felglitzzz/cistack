@@ -9,8 +9,10 @@
 //   FAKE_CODEX_STATUS   the status each turn completes with (default "completed")
 //   FAKE_CODEX_SLOW     a thread id whose turns take 400 ms instead of 20
 
-import { appendFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 if (process.argv[2] !== "app-server") {
   console.error("fake codex: only `app-server` is stood in for");
@@ -31,10 +33,22 @@ function runTurn(threadId, turnId, text) {
   const delay = process.env.FAKE_CODEX_SLOW === threadId ? 400 : 20;
   running.set(threadId, turnId);
   send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
-  const discord = process.env.FAKE_CODEX_DISCORD && text?.match(/^<channel source="discord" chat_id="(\d+)" message_id="(\d+)"/);
+  const discord = process.env.FAKE_CODEX_DISCORD && text?.match(/^<channel source="discord" chat_id="(\d+)" message_id="(\d+)"[^>]*>\n([\s\S]*)\n<\/channel>$/);
   if (discord) {
-    const [, chat_id, message_id] = discord;
-    for (const [tool, args] of [["discord_reply", { chat_id, text: "Codex reply" }], ["discord_react", { chat_id, message_id, emoji: "✅" }]]) {
+    const [, chat_id, message_id, words] = discord;
+    let response = "Codex reply";
+    let reaction = "✅";
+    if (chat_id === process.env.FAKE_CODEX_ROUTE_CHAT) {
+      const file = `.cistack/message-${message_id}.txt`;
+      writeFileSync(file, words);
+      const route = fileURLToPath(new URL("../../scripts/route.mjs", import.meta.url));
+      const result = JSON.parse(execFileSync(process.execPath, [route, "message", "--chat", chat_id, "--message", message_id, "--file", file], { encoding: "utf8" }));
+      response = `Routed to ${result.agent ?? result.to} (${result.deliver ?? result.why})`;
+      reaction = result.react;
+    }
+    const calls = [["discord_reply", { chat_id, text: response }]];
+    if (reaction) calls.push(["discord_react", { chat_id, message_id, emoji: reaction }]);
+    for (const [tool, args] of calls) {
       const callId = `${turnId}-${tool}`;
       send({ id: callId, method: "item/tool/call", params: { threadId, turnId, callId, tool, arguments: args } });
     }
@@ -55,7 +69,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   if (id === undefined || method === undefined) return;
-  if (method === "initialize") return reply(id, { userAgent: "fake-codex/0.0" });
+  if (method === "initialize") {
+    if (process.env.FAKE_CODEX_INIT_ERROR) return refuse(id, "App-server initialization failed");
+    return reply(id, { userAgent: "fake-codex/0.0" });
+  }
   if (!initialized) return refuse(id, "Not initialized");
   if (method === "thread/start") {
     const threadId = `thr_${++threads}`;

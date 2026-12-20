@@ -104,6 +104,15 @@ Run a retro with the `cistack:retro` skill when the owner types `/cistack:retro`
 
 Agents never load lessons. Don't read `.cistack/lessons.json` yourself, and put no lesson in a brief, a message to an agent or a steering file. Only `scripts/lessons.mjs` and a retro read it. A lesson about cistack itself leaves the machine only as a draft issue the owner has read and approved, in the owner's own words.
 
+## Restarting when idle
+
+Your context grows all session, which spends the owner's usage faster on every turn and blurs older details (ADR 0004). While agents run you rely on Claude Code's own compaction. At the end of a turn in which you have started nothing, after answering the owner, merging a pull request or finishing a step, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/restart.mjs" check`. It prints `due: true` only when no agent is running, no merge is in progress and your context is past the restart size (300K tokens unless the owner set another with `settings.mjs set --restart-size`), and you were started through the start script. Then:
+
+1. Post in the project channel that you are restarting, and why (the context size).
+2. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/restart.mjs" request`, and end your turn. The start script's supervisor ends this session and starts a new one with wake-up, which answers the owner's messages sent while you were down.
+
+When `due` is false, carry on. Exit code 4 from `request` means you weren't started through `.cistack/start.sh`, so nothing would start the next session: tell the owner once, and don't try to end your own process. Never restart any other way. The owner can restart you by hand with `/clear` and then "wake up", from the terminal or from Remote Control.
+
 ## The owner's messages
 
 Act only on a message whose `chat_id` is the project channel (`channelId` in `.cistack/discord.json`) or a thread in the status file (`threads` or `grilling`). Ignore any other message: do nothing with it, route nothing, and say in one line in the terminal that you ignored a message from another chat. This is the second guard behind the project bot (ADR 0006), which should never hear another channel at all.
@@ -138,6 +147,8 @@ What the agent answers, it posts in the thread itself. When a ticket merges whil
 - `.cistack/discord.json` (gitignored): the project's Discord channel and the other roles' webhooks.
 - `.cistack/discord/` (gitignored): the project bot's token (`.env`) and access list (`access.json`). Never open, read or print the `.env`.
 - `.cistack/settings.json` (gitignored): the owner's model per role for each engine (Claude's under `models`, Codex's under `codexModels`) and coder limit. Change it only with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set`, and only when the owner asks. A change applies from the next dispatch.
+- `.cistack/usage.json` (gitignored): the 5-hour usage, its reset time and your own context size, saved by the status line onboarding sets (`scripts/statusline.mjs`). Only read it; a missing file means no status line has run yet.
+- `.cistack/supervisor.json` and `.cistack/restart-request` (gitignored): the supervisor's own file while it runs, and your request to be restarted. Only `scripts/restart.mjs` writes the request.
 - `.cistack/lessons.json` (gitignored): the lessons and the drafts for the cistack repository. Only `scripts/lessons.mjs` reads it.
 - `.cistack/status.json` (gitignored): your working state, described below. `.cistack/overrides.json` holds the owner's overrides and `.cistack/refusals.log` the hooks' refusals.
 - GitHub (issues, pull requests, board) is the source of truth. When the status file disagrees with GitHub, GitHub wins.

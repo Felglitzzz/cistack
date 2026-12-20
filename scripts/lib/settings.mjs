@@ -17,6 +17,8 @@ export const ROLES = Object.keys(DEFAULT_MODELS);
 
 const DEFAULT_CODER_LIMIT = 2;
 const DEFAULT_ADVISOR_WAIT = 15;
+// The coordinator's context size, in tokens, past which it restarts itself when idle (ADR 0004).
+export const DEFAULT_RESTART_SIZE = 300_000;
 
 const roleProblem = (role) => (ROLES.includes(role) ? null : `Unknown role "${role}". The roles are ${ROLES.join(", ")}.`);
 
@@ -34,12 +36,16 @@ const limitProblem = (limit) =>
 const waitProblem = (minutes) =>
   Number.isInteger(minutes) && minutes >= 1 ? null : `The advisor wait must be a whole number of minutes, 1 or more. Got ${minutes}.`;
 
-function check({ models, codexModels = {}, coderLimit, advisorWait }, where) {
+const restartSizeProblem = (size) =>
+  Number.isInteger(size) && size >= 1 ? null : `The restart size must be a whole number of tokens, 1 or more. Got ${size}.`;
+
+function check({ models, codexModels = {}, coderLimit, advisorWait, restartSize = DEFAULT_RESTART_SIZE }, where) {
   const problems = [
     ...Object.entries(models).map(([role, model]) => modelProblem(role, model)),
     ...Object.entries(codexModels).map(([role, model]) => codexModelProblem(role, model)),
     limitProblem(coderLimit),
     waitProblem(advisorWait),
+    restartSizeProblem(restartSize),
   ].filter(Boolean);
   if (problems.length) die(`${where}${problems.join(" ")}`);
 }
@@ -54,13 +60,18 @@ export function readSettings() {
     ...(Object.keys(saved.codexModels ?? {}).length ? { codexModels: { ...saved.codexModels } } : {}),
     coderLimit: saved.coderLimit ?? DEFAULT_CODER_LIMIT,
     advisorWait: saved.advisorWait ?? DEFAULT_ADVISOR_WAIT,
+    // Like `codexModels`, only once the owner has set it. `restartSize()` has the default.
+    ...(saved.restartSize === undefined ? {} : { restartSize: saved.restartSize }),
   };
   check(settings, `${cistackPath("settings.json")} has a bad value. `);
   return settings;
 }
 
+// The size, in tokens, of the coordinator's context past which it restarts itself when idle.
+export const restartSizeNow = () => readSettings().restartSize ?? DEFAULT_RESTART_SIZE;
+
 // Writes what changed. The file holds only the owner's own choices.
-export function saveSettings({ models = {}, codexModels = {}, coderLimit, advisorWait }) {
+export function saveSettings({ models = {}, codexModels = {}, coderLimit, advisorWait, restartSize }) {
   const saved = readCistack("settings.json");
   const next = {
     ...saved,
@@ -68,8 +79,9 @@ export function saveSettings({ models = {}, codexModels = {}, coderLimit, adviso
     ...(Object.keys(codexModels).length || saved.codexModels ? { codexModels: { ...saved.codexModels, ...codexModels } } : {}),
     ...(coderLimit === undefined ? {} : { coderLimit }),
     ...(advisorWait === undefined ? {} : { advisorWait }),
+    ...(restartSize === undefined ? {} : { restartSize }),
   };
-  check({ models: next.models, codexModels: next.codexModels, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT }, "");
+  check({ models: next.models, codexModels: next.codexModels, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT, restartSize: next.restartSize }, "");
   writeCistack("settings.json", next);
 }
 

@@ -151,7 +151,15 @@ A model for each role, and how many coders may run at once. These are personal c
 1. **Models**: recommend coordinator, reviewer and teacher on `opus`; coder and QA on `sonnet`; advisor on `fable`. Ask whether to change any.
 2. **Coder limit**: how many coders may build at once. Recommend 2. A coder keeps its place until its pull request has merged, so the limit also bounds the work waiting on review and QA. The owner can change it later, and it applies from the next dispatch.
 
-Record the answers with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set --model coder=opus --coder-limit 3` (leave out what stays), and show the result.
+3. **Restart size**: the coordinator's context size, in tokens, past which it restarts itself when nothing is running (ADR 0004). It is 300000 unless changed, which suits most owners: mention it, and ask only if they want another. `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" restart-size` prints it.
+
+Record the answers with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set --model coder=opus --coder-limit 3` (add `--restart-size <tokens>` for another restart size; leave out what stays), and show the result.
+
+### I. Usage status line
+
+Claude Code shows the owner's 5-hour usage only to a status line, so cistack sets one in the project's local settings (`.claude/settings.local.json`, which Claude Code keeps out of git). It saves the 5-hour usage, when it resets and the coordinator's context size to `.cistack/usage.json`, which the coordinator and the restart check read. Set it without asking, as nothing about it is a choice, and say what it does.
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" install`. It copies the status line script to `.cistack/statusline.mjs` (Claude Code runs that copy, since the installed plugin's folder changes with each version, so run this again after a cistack update), names it in the local settings and keeps the other settings there. It prints `wrapped`: where it found a status line the owner already has (the local, project or user settings), or null. Cistack's runs theirs with the same input and shows its output, so the owner's status line keeps showing, and their own settings file is never changed. Tell the owner which one is kept. **Never open a settings file** (the owner's status line command can hold a token): the script reads them and prints no command. Exit code 1 means `.claude/settings.local.json` isn't JSON: the owner fixes it in their own editor, then run it again.
 
 ## 4. Draft
 
@@ -167,7 +175,7 @@ Fill the templates and show every file before writing. Let the owner edit them.
 
 - Write the four `docs/agents/` files. Coders can be dispatched only once `issue-tracker.md` and `commands.md` are on the base branch, and QA can run only once `environments.md` is too.
 - Put the `## Agent skills` block in exactly one file. If `CLAUDE.md` exists and is more than an import of or symlink to `AGENTS.md`, edit `CLAUDE.md`. Otherwise, if `AGENTS.md` exists, edit `AGENTS.md`. If neither exists, ask which to create. If the block already exists, replace it in place. Leave every other section untouched.
-- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord/` (the project bot's token and access list) and `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json` and section H `.cistack/settings.json`. Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
+- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord/` (the project bot's token and access list) and `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json`, section H `.cistack/settings.json` and section I `.cistack/statusline.mjs`, `.cistack/statusline.json` and, once Claude Code has run it, `.cistack/usage.json` (and `.claude/settings.local.json`). Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
 - Don't commit. List the changed files and offer to commit them on a new branch and open a pull request.
 
 ## 6. Done
@@ -179,6 +187,6 @@ sh .cistack/start.sh
 alias cistack='sh "<project>/.cistack/start.sh"'
 ```
 
-The coordinator runs on the model chosen in section H, which `start.sh` passes on. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
+The coordinator runs on the model chosen in section H, which `start.sh` passes on. `start.sh` runs it under the supervisor, which starts a new session with wake-up when the coordinator restarts itself, so the coordinator must be started through `.cistack/start.sh` for automatic restarts, and `node` must be installed. `sh .cistack/start.sh --engine codex` starts it on Codex instead, and with no flag the engine that ran last starts. Tell the owner to point their own `cistack` command at the copy in `.cistack/` (the alias above does), which loads the installed plugin, and to copy it again after a cistack update. Without Discord, `claude /cistack:wake-up --agent cistack:coordinator` works too, reporting in the terminal only. The owner can edit `docs/agents/*.md` directly later; re-running onboarding shows those answers again.
 
 Say what `start.sh` turns on, for when they'll be away from this machine: Remote Control, so they can answer permission prompts in the Claude app (it needs a claude.ai subscription; **Push when actions required** in `/config` notifies them); auto mode, so there are fewer prompts; and on macOS, no idle sleep. It's theirs to edit. Without Remote Control, Discord sends prompts only to people the project bot allows direct messages from, which is the owner alone, as `.cistack/discord/access.json` lists them. The owner edits that file in their own editor, not with `/discord:access`.

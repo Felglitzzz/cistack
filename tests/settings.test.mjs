@@ -207,3 +207,31 @@ test("suggest with one or two installed models still gives every role one, and w
   assert.equal(none.code, 1);
   assert.match(none.stderr, /installed Codex models/);
 });
+
+test("restart-size prints the context size, in tokens, past which the coordinator restarts when idle: 300000 until the owner sets one", (t) => {
+  const p = project(t);
+  assert.equal(p.run("restart-size").stdout, "300000\n");
+  assert.equal(existsSync(p.file), false);
+  const set = p.run("set", "--restart-size", "150000");
+  assert.equal(set.code, 0, set.stderr);
+  assert.equal(set.json.restartSize, 150000);
+  assert.deepEqual(p.saved(), { models: {}, restartSize: 150000 });
+  assert.equal(p.run("restart-size").stdout, "150000\n");
+  assert.equal(p.run("show").json.restartSize, 150000);
+  assert.equal(p.run("show").json.coderLimit, 2, "what else is set is kept");
+});
+
+test("show lists no restart size until the owner sets one, as before", (t) => {
+  const p = project(t);
+  assert.equal("restartSize" in p.run("show").json, false);
+});
+
+test("a restart size that isn't a whole number of tokens, 1 or more, is refused and nothing is written", (t) => {
+  const p = project(t);
+  for (const bad of ["0", "-5", "1.5", "lots", ""]) {
+    const run = p.run("set", "--restart-size", bad);
+    assert.equal(run.code, 1, bad);
+    assert.match(run.stderr, /restart size/);
+  }
+  assert.equal(existsSync(p.file), false);
+});

@@ -52,6 +52,7 @@ export class Supervisor {
   #threads = new Map();
   #coordinator = null;
   #reports = [];
+  #onCoordinatorMessage = () => {};
 
   constructor(server, root) {
     this.#server = server;
@@ -62,6 +63,20 @@ export class Supervisor {
   // The coordinator's session, started by the supervisor itself. `brief`, when given, is its first turn.
   startCoordinator({ model, brief }) {
     return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief });
+  }
+
+  // Gives `handler` each message the coordinator writes, as it is written: what the terminal prints.
+  onCoordinatorMessage(handler) {
+    this.#onCoordinatorMessage = handler;
+  }
+
+  // What the owner typed in the terminal, as a turn of the coordinator's, queued behind the one it is in and
+  // behind what is already waiting, so lines and helpers' reports keep their order. It is the owner's words
+  // as they are: a helper's report names the helper, so nothing else reads like it.
+  say(text) {
+    if (!this.#coordinator) throw new Error("The coordinator has no session yet.");
+    this.#reports.push(text);
+    this.#deliver();
   }
 
   // What a script may ask for over the socket: a session for a coder, in its ticket's worktree; for QA, in the
@@ -279,6 +294,7 @@ export class Supervisor {
       Object.assign(thread, { active: true, last: null, turnId: params.turn?.id ?? thread.turnId });
     } else if (method === "item/completed" && params.item?.type === "agentMessage") {
       thread.last = params.item.text;
+      if (thread.role === "coordinator") this.#onCoordinatorMessage(params.item.text);
     } else if (method === "turn/completed") {
       thread.active = false;
       thread.turnId = undefined;

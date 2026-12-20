@@ -62,6 +62,8 @@ Leave out anything empty. A quiet project gets a one-line "Nothing in progress. 
 
 Write the reconciled `.cistack/status.json`.
 
+**Messages from the gap.** You may have been restarted (by the start script's supervisor when your context grew large, or by the owner with `/clear`), and the owner's messages sent in between never reached you. When Discord is connected, read the project channel and each ticket thread in the status file's `threads` and `grilling` with the Discord plugin's `fetch_messages` (the latest 20 of each is enough). The owner's messages after the last message anyone else posted there (you, a role's webhook) were never answered. Once the report is posted, handle each one, oldest first, as if it had just arrived: the routing, the grilling and the advisor's wait in your instructions all apply. Then say in one line which you answered. Say nothing when there are none. A message that an agent's thread reply already answered is not one: the last post there is not the owner's.
+
 ## 6. Start with a first spec
 
 `node "${CLAUDE_PLUGIN_ROOT}/scripts/conflict-scan.mjs" first-specs` lists the clashing tooling the owner chose, in onboarding's conflict scan, to remove as the first spec. Read it before you post step 5's report, so the report can say what it found. It prints:

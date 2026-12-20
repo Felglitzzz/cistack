@@ -11,6 +11,9 @@
 //   node scripts/settings.mjs model <role> [--engine claude|codex]
 //     Prints one role's model on an engine: the running engine's (.cistack/engine.json,
 //     Claude when there is none) unless one is named.
+//   node scripts/settings.mjs restart-size
+//     Prints the coordinator's context size, in tokens, past which it restarts itself when idle
+//     (ADR 0004): 300000 until `set --restart-size <tokens>` changes it. `show` lists it once set.
 //   node scripts/settings.mjs suggest --codex-models <name>,<name>,...
 //     Prints a Codex model for each role that follows the Claude choice, from the installed
 //     Codex models, the most capable first. Saves nothing.
@@ -21,9 +24,9 @@
 
 import { die } from "./lib/cli.mjs";
 import { ENGINES, engineProblem } from "./lib/engine.mjs";
-import { MODELS, ROLES, modelFor, readSettings, saveSettings, suggestCodexModels } from "./lib/settings.mjs";
+import { MODELS, ROLES, modelFor, readSettings, restartSizeNow, saveSettings, suggestCodexModels } from "./lib/settings.mjs";
 
-const USAGE = `usage: settings.mjs show | model <role> [--engine <engine>] | set [--engine <engine>] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>] | suggest --codex-models <name>,<name>,...
+const USAGE = `usage: settings.mjs show | model <role> [--engine <engine>] | restart-size | set [--engine <engine>] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>] [--restart-size <tokens>] | suggest --codex-models <name>,<name>,...
 roles: ${ROLES.join(", ")}; Claude models: ${MODELS.join(", ")}; engines: ${ENGINES.join(", ")}`;
 
 function parseSet(args) {
@@ -31,6 +34,7 @@ function parseSet(args) {
   let engine = "claude";
   let coderLimit;
   let advisorWait;
+  let restartSize;
   for (let i = 0; i < args.length; i += 2) {
     const value = args[i + 1];
     if (args[i] === "--model") {
@@ -45,12 +49,14 @@ function parseSet(args) {
       coderLimit = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
     } else if (args[i] === "--advisor-wait") {
       advisorWait = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
+    } else if (args[i] === "--restart-size") {
+      restartSize = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
     } else {
       die(USAGE);
     }
   }
   const chosen = Object.fromEntries(models);
-  return { ...(engine === "codex" ? { codexModels: chosen } : { models: chosen }), coderLimit, advisorWait };
+  return { ...(engine === "codex" ? { codexModels: chosen } : { models: chosen }), coderLimit, advisorWait, restartSize };
 }
 
 const [command, ...args] = process.argv.slice(2);
@@ -59,6 +65,8 @@ if (command === "show") {
   console.log(JSON.stringify(readSettings(), null, 2));
 } else if (command === "model" && (args.length === 1 || (args.length === 3 && args[1] === "--engine"))) {
   console.log(modelFor(args[0], args[2]));
+} else if (command === "restart-size" && args.length === 0) {
+  console.log(restartSizeNow());
 } else if (command === "set") {
   saveSettings(parseSet(args));
   console.log(JSON.stringify(readSettings(), null, 2));

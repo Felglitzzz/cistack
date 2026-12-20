@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.0
+
+- The advisor and the teacher on Codex (ADR 0009, #93). `session.mjs start --role advisor` and `--role teacher` open the session's Codex thread on its role's Codex model, for the record `route.mjs` makes (`{name: <role>, role}`) when it prints `deliver: start`, and once. Each runs in a folder of its own in the project, `.cistack/advisor/` or `.cistack/teacher/` (so Codex loads cistack's guards and the owner's trust applies, as for a reviewer), read-only apart from it, with the network. `deliver: send` reaches the running one through `session.mjs send --session advisor|teacher`, as a turn of the same thread, so the teacher still builds on what it explained. The write guard holds a Codex advisor or teacher session to its folder (before, a session with a role it didn't know was let through); on Claude it judges Write and Edit as before. `docs/engine-steps.md` has both rows.
+- The teacher on Codex posts its walkthrough as a GitHub comment with Mermaid diagrams, on the pull request or ticket the request names, and posts the comment's link in the thread with `discord.mjs say --as teacher`. `scripts/walkthrough.mjs post --file <path> (--pr <n> | --issue <n> | --walkthroughs)` posts it and prints the comment's `url`; a codebase question that names neither goes on the open issue titled `Walkthroughs`, created if there is none. A bare `@name` outside code is refused so nobody is notified. `route.mjs` words the teacher's message for the running engine (the `cistack:teach` skill has a Codex section); on Claude the teacher's message and its Artifact page are unchanged, and the advisor's message is the same on both.
+- Not yet confirmed live: a Codex advisor and teacher session run in their sandboxes, their guards fire, the teacher's `gh` and `discord.mjs` calls work from the sandbox, and GitHub draws the comment's diagrams.
+
 ## 0.28.0
 
 - Coders, reviewers and QA on Codex (ADR 0009, #92). `docs/engine-steps.md` is the one page of steps that differ by engine: starting an agent, what to do when it ends, messaging a running one, and what a compaction does. The dispatch, review-loop, QA-loop and merge-loop skills and the coordinator's instructions point to it; on Claude their steps are unchanged (the Agent tool and SendMessage), on Codex they are `scripts/session.mjs`.

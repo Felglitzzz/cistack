@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // PreToolUse guard for Write, Edit, MultiEdit and NotebookEdit, and on Codex for
 // apply_patch: a coder or QA writes only inside a worktree recorded for its role in
-// .cistack/status.json, and a reviewer only inside .cistack/review/, where its verdict file goes.
+// .cistack/status.json, a reviewer only inside .cistack/review/, where its verdict file goes, and on Codex an advisor
+// or a teacher only inside .cistack/advisor/ or .cistack/teacher/.
 //
 // On Claude Code the hook is told which agent it is by its type (`cistack:coder`,
 // `cistack:qa`, `cistack:reviewer`), not which one of that role, so any worktree recorded for
@@ -51,14 +52,22 @@ function writtenPaths(input) {
 function decide(input, root) {
   const role = Object.keys(ROLES).find((name) => ROLES[name].test(input.agent_type ?? ""));
   const session = input.cistackSession;
+  // A Codex advisor or teacher writes only in a folder of its own. On Claude they are not held to a place: the
+  // advisor has no tool that writes, and the teacher writes its page in its scratchpad folder.
+  const folderRole = ["advisor", "teacher"].find((name) => session?.role === name);
   // A patch from a Codex session nobody recorded a role for: it is held to the main checkout.
   const unrecorded = input.tool_name === "apply_patch" && !session;
-  if (!role && !unrecorded) return null;
+  if (!role && !unrecorded && !folderRole) return null;
   const given = writtenPaths(input);
   if (!given) return "Couldn't tell which files this patch writes, so it is refused.";
   const targets = given.map((path) => realPath(resolve(input.cwd ?? process.cwd(), path)));
   const stray = (folders) => targets.find((target) => !folders.some((folder) => inside(folder, target)));
 
+  if (folderRole) {
+    const folder = realPath(join(root, ".cistack", folderRole));
+    const outside = stray([folder]);
+    return outside ? `${outside} is outside .cistack/${folderRole}/ (${folder}). ${folderRole === "teacher" ? "A teacher writes only its walkthrough there" : "An advisor writes nothing but there"}.` : null;
+  }
   if (!role) {
     const project = realPath(root);
     const outside = stray([project]);

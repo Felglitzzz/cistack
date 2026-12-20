@@ -513,3 +513,30 @@ test("Claude Code's Write and Edit events are judged as before, whatever the ses
   assert.equal(write(p, join(p.repo, "app.js"), { agent: "cistack:coordinator" }).code, 0);
   assert.equal(write(p, "/tmp/elsewhere.txt", { agent: null, cwd: p.repo }).code, 0, "no agent type, as the Claude coordinator, is not held to a place");
 });
+
+test("a Codex advisor or teacher session writes only in its own folder of .cistack/, and the write guard refuses the rest", (t) => {
+  const p = project(t);
+  for (const role of ["advisor", "teacher"]) {
+    registerSession(p, `thr_${role}`, { name: role, role, worktree: join(p.repo, `.cistack/${role}`) });
+    const own = patch(`*** Add File: ${join(p.repo, `.cistack/${role}/walkthrough.md`)}`, "+# Walkthrough");
+    assert.equal(codexFire(p, "writes", { patch: own, session: `thr_${role}`, cwd: p.repo }).code, 0, role);
+    const outside = [
+      patch(`*** Add File: ${join(p.repo, "app.js")}`, "+x"),
+      patch(`*** Update File: ${join(p.repo, ".cistack/status.json")}`, "@@", "-a", "+b"),
+      patch(`*** Add File: ${join(p.repo, `.cistack/${role === "advisor" ? "teacher" : "advisor"}/x.md`)}`, "+x"),
+      patch("*** Add File: /tmp/cistack-escape.txt", "+x"),
+      patch(`*** Add File: ${join(p.repo, `.cistack/${role}/ok.md`)}`, "+fine", `*** Add File: ${join(p.repo, "app.js")}`, "+not fine"),
+    ];
+    for (const text of outside) {
+      const r = codexFire(p, "writes", { patch: text, session: `thr_${role}`, cwd: p.repo });
+      assert.equal(r.code, 2, `${role}: ${text}`);
+      assert.match(r.stderr, new RegExp(`\\.cistack/${role}`));
+    }
+  }
+});
+
+test("on Claude the teacher's Write and Edit are judged as before: not held to a place", (t) => {
+  const p = project(t);
+  assert.equal(write(p, "/tmp/scratch/page.html", { agent: "cistack:teacher", cwd: p.repo }).code, 0);
+  assert.equal(write(p, "/tmp/scratch/page.html", { agent: "cistack:advisor", cwd: p.repo }).code, 0);
+});

@@ -65,17 +65,25 @@ export class Supervisor {
   }
 
   // What a script may ask for over the socket: a session for a coder, in its ticket's worktree; for QA, in the
-  // worktree qa.mjs made for its run; and for a reviewer, by the name route.mjs recorded for it.
+  // worktree qa.mjs made for its run; for a reviewer, by the name route.mjs recorded for it; and for the advisor and the teacher, once
+  // route.mjs recorded them (they have no ticket and their name is their role).
   async start({ role, model, worktree, name, briefFile }) {
     if (role === "coordinator") throw new Error("A script can't start a coordinator session: the supervisor starts it itself.");
-    if (!["coder", "qa", "reviewer"].includes(role)) throw new Error(`A ${role} session isn't started by this script yet. It starts coder, QA and reviewer sessions.`);
+    if (!["coder", "qa", "reviewer", "advisor", "teacher"].includes(role)) throw new Error(`A ${role} session isn't started by this script. It starts coder, QA, reviewer, advisor and teacher sessions.`);
     if (!model) throw new Error(`A ${role} session needs a model.`);
     // Read here, never taken from the socket: see #textFrom.
     const brief = briefFile === undefined ? undefined : this.#textFrom(briefFile, "brief");
     const agents = readCistack("status.json").agents ?? [];
     let recorded;
     let where;
-    if (role === "reviewer") {
+    if (role === "advisor" || role === "teacher") {
+      // They run for the session, not a ticket: route.mjs records each as {name: <role>, role} when it routes the first
+      // message for it, and its name is its role.
+      recorded = agents.find((a) => a.role === role && a.name === role);
+      if (!recorded) throw new Error(`No ${role} is recorded in .cistack/status.json. A ${role} session starts only once \`route.mjs\` routed a message for it, which records it.`);
+      if (this.#named(role)) throw new Error(`${role} already has a session.`);
+      where = sandboxFor(role, { root: this.#root });
+    } else if (role === "reviewer") {
       if (!name) throw new Error("A reviewer session needs --name: the one route.mjs start gave the reviewer.");
       recorded = agents.find((a) => a.role === "reviewer" && a.name === name);
       if (!recorded) throw new Error(`No reviewer is recorded under ${JSON.stringify(name)} in .cistack/status.json. A reviewer session starts only for the name \`route.mjs start\` gave it.`);

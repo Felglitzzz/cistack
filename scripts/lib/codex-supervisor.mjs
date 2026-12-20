@@ -61,8 +61,12 @@ export class Supervisor {
   }
 
   // The coordinator's session, started by the supervisor itself. `brief`, when given, is its first turn.
-  startCoordinator({ model, brief }) {
-    return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief });
+  startCoordinator({ model, brief, dynamicTools }) {
+    return this.#open({ role: "coordinator", name: "coordinator", model, sandbox: sandboxFor("coordinator", { root: this.#root }), brief, dynamicTools });
+  }
+
+  isCoordinator(threadId) {
+    return this.#coordinator !== null && threadId === this.#coordinator;
   }
 
   // Gives `handler` each message the coordinator writes, as it is written: what the terminal prints.
@@ -74,7 +78,6 @@ export class Supervisor {
   // behind what is already waiting, so lines and helpers' reports keep their order. It is the owner's words
   // as they are: a helper's report names the helper, so nothing else reads like it.
   say(text) {
-    if (!this.#coordinator) throw new Error("The coordinator has no session yet.");
     this.#reports.push(text);
     this.#deliver();
   }
@@ -248,9 +251,9 @@ export class Supervisor {
     }
   }
 
-  async #open({ role, name, branch, model, sandbox, brief }) {
+  async #open({ role, name, branch, model, sandbox, brief, dynamicTools }) {
     if (role === "coder") this.#unguarded(sandbox.cwd);
-    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack", ...(sandbox.config ? { config: sandbox.config } : {}) });
+    const { thread } = await this.#server.request("thread/start", { model, cwd: sandbox.cwd, approvalPolicy: "never", sandbox: sandbox.mode, serviceName: "cistack", ...(sandbox.config ? { config: sandbox.config } : {}), ...(dynamicTools ? { dynamicTools } : {}) });
     // Recorded before its first turn, so a guard sees the role from its first tool call.
     // The worktree a guard holds the session to is where it may write, which for QA is not its cwd.
     const worktree = sandbox.worktree ?? sandbox.cwd;
@@ -258,6 +261,7 @@ export class Supervisor {
     this.#threads.set(thread.id, { name, role, branch, worktree, policy: sandbox.policy, active: false, last: null });
     if (role === "coordinator") this.#coordinator = thread.id;
     if (brief) await this.#turn(thread.id, brief);
+    if (role === "coordinator") this.#deliver();
     return { name, role, thread: thread.id, model, worktree };
   }
 

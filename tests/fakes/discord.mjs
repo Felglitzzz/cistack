@@ -3,6 +3,14 @@
 // with or without files. A file over `uploadLimit` bytes is refused as Discord does.
 
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+
+// The fake only sends short, unfragmented Gateway frames.
+function frame(opcode, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload));
+  const header = data.length < 126 ? Buffer.from([0x80 | opcode, data.length]) : Buffer.from([0x80 | opcode, 126, data.length >> 8, data.length & 255]);
+  return Buffer.concat([header, data]);
+}
 
 // A message's JSON body, or a multipart one's payload and files.
 async function parse(body, type = "") {
@@ -18,6 +26,9 @@ async function parse(body, type = "") {
 export async function startFakeDiscord({ token = "bot-token", existing = [], forbid = false, uploadLimit = Infinity } = {}) {
   const requests = [];
   const webhooks = [...existing];
+  const gatewayEvents = [];
+  const sockets = new Set();
+  let gatewaySeq = 0;
   let seq = 1000;
 
   const server = createServer(async (req, res) => {
@@ -30,6 +41,14 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
     };
+
+    if (url.pathname === "/gateway/bot" || /^\/channels\/\d+\/messages(?:\/\d+\/reactions\/[^/]+\/@me)?$/.test(url.pathname)) {
+      if (req.headers.authorization !== `Bot ${token}`) return send(401, { message: "Unauthorized" });
+      if (url.pathname === "/gateway/bot") return send(200, { url: base.replace("http:", "ws:") });
+      if (req.method === "GET") return send(200, []);
+      if (req.method === "PUT") return res.writeHead(204).end();
+      return send(200, { id: String(++seq) });
+    }
 
     const channelHooks = url.pathname.match(/^\/channels\/(\d+)\/webhooks$/);
     if (channelHooks) {
@@ -53,13 +72,55 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
     send(404, { message: "Unknown route" });
   });
 
+  server.on("upgrade", (req, socket) => {
+    const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.write(frame(1, { op: 10, d: { heartbeat_interval: 100 } }));
+    let pending = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 6) {
+        const opcode = pending[0] & 15;
+        const short = pending[1] & 127;
+        const offset = short === 126 ? 4 : 2;
+        const size = short === 126 ? pending.readUInt16BE(2) : short;
+        if (pending.length < offset + 4 + size) return;
+        const mask = pending.subarray(offset, offset + 4);
+        const data = pending.subarray(offset + 4, offset + 4 + size).map((value, i) => value ^ mask[i % 4]);
+        pending = pending.subarray(offset + 4 + size);
+        if (opcode === 8) return socket.end(frame(8, data));
+        if (opcode !== 1) continue;
+        const { op, d } = JSON.parse(data);
+        if (op === 1) socket.write(frame(1, { op: 11 }));
+        if (op === 2) {
+          gatewayEvents.push({ type: "identify", token: d.token, intents: d.intents });
+          if (d.token !== token) return socket.end(frame(8, Buffer.from([15, 164])));
+          sockets.add(socket);
+          socket.write(frame(1, { op: 0, t: "READY", s: ++gatewaySeq, d: { user: { id: "9" }, session_id: "fake-session", resume_gateway_url: base.replace("http:", "ws:") } }));
+        }
+      }
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      if (sockets.delete(socket)) gatewayEvents.push({ type: "closed" });
+    });
+  });
+
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     base,
     requests,
     webhooks,
+    gatewayEvents,
+    message: (message) => {
+      const event = frame(1, { op: 0, t: "MESSAGE_CREATE", s: ++gatewaySeq, d: message });
+      for (const socket of sockets) socket.write(event);
+    },
     hookUrl: (hook) => `${base}/webhooks/${hook.id}/${hook.token}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }

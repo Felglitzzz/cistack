@@ -27,10 +27,18 @@ let turns = 0;
 let initialized = false;
 const running = new Map();
 
-function runTurn(threadId, turnId) {
+function runTurn(threadId, turnId, text) {
   const delay = process.env.FAKE_CODEX_SLOW === threadId ? 400 : 20;
   running.set(threadId, turnId);
   send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
+  const discord = process.env.FAKE_CODEX_DISCORD && text?.match(/^<channel source="discord" chat_id="(\d+)" message_id="(\d+)"/);
+  if (discord) {
+    const [, chat_id, message_id] = discord;
+    for (const [tool, args] of [["discord_reply", { chat_id, text: "Codex reply" }], ["discord_react", { chat_id, message_id, emoji: "✅" }]]) {
+      const callId = `${turnId}-${tool}`;
+      send({ id: callId, method: "item/tool/call", params: { threadId, turnId, callId, tool, arguments: args } });
+    }
+  }
   setTimeout(() => {
     running.delete(threadId);
     send({ method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", id: `item_${turnId}`, text: process.env.FAKE_CODEX_REPLY ?? "ok" } } });
@@ -46,7 +54,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     initialized = true;
     return;
   }
-  if (id === undefined) return;
+  if (id === undefined || method === undefined) return;
   if (method === "initialize") return reply(id, { userAgent: "fake-codex/0.0" });
   if (!initialized) return refuse(id, "Not initialized");
   if (method === "thread/start") {
@@ -57,7 +65,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "turn/start") {
     const turnId = `turn_${++turns}`;
     reply(id, { turn: { id: turnId, status: "inProgress" } });
-    return runTurn(params.threadId, turnId);
+    return runTurn(params.threadId, turnId, params.input?.[0]?.text);
   }
   if (method === "turn/steer") {
     if (running.get(params.threadId) !== params.expectedTurnId) return refuse(id, "expectedTurnId does not match the active turn");

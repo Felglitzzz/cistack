@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.0
+
+- Discord on Codex (#95). The supervisor connects as the project bot and delivers the owner's messages from the project channel and recorded threads to the coordinator. The coordinator uses its Discord tools for replies and reactions. The supervisor closes its Gateway connection before releasing the project for the next engine. Claude continues to connect through the Discord plugin.
+
 ## 0.32.0
 
 - Starting cistack on Codex (ADR 0009, #94). `start.sh --engine codex` (or `--engine=codex`, anywhere among the flags; it is not passed on) starts `supervisor.mjs codex`: the supervisor opens the coordinator's session on its Codex model with full access and sends it, as its first turn, `agents/coordinator.md` and the wake-up skill with the plugin's folder written into their script paths (a Codex thread has neither an agent definition nor `${CLAUDE_PLUGIN_ROOT}`). The terminal prints each message the coordinator writes, and a line typed there reaches it as a turn, as typed, queued behind the turn it is in and behind helpers' reports; blank lines are ignored, and a closed stdin doesn't stop it. The Codex path takes no other flags (they are Claude's) and no `--channels`: Discord on Codex is a later ticket, and the project bot's folder is still passed on for the scripts.

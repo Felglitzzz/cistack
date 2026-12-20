@@ -1,7 +1,6 @@
 // A client for Codex's app-server: JSON-RPC, one JSON object per line, over the stdio of a
 // `codex app-server` process. Requests wait for their response; notifications go to a handler.
-// A request the server makes of us (an approval, say) is answered with an error: cistack runs
-// Codex with no approval prompts, so there is nobody to ask.
+// The coordinator's dynamic tools are handled here. Approval requests are refused.
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -11,6 +10,7 @@ export class AppServer {
   #next = 0;
   #waiting = new Map();
   #onNotification = () => {};
+  #onToolCall;
   exited;
 
   // `command` is the codex program; it is run as `codex app-server` in `cwd`.
@@ -40,10 +40,29 @@ export class AppServer {
       if (message.error) waiting?.reject(new Error(`${message.error.message ?? "Codex refused the request"}`));
       else waiting?.resolve(message.result);
     } else if (message.id !== undefined) {
-      this.#write({ id: message.id, error: { code: -32601, message: `cistack answers no ${message.method} requests: Codex runs here with no approval prompts.` } });
+      if (message.method === "item/tool/call" && this.#onToolCall) {
+        this.#answerTool(message);
+      } else {
+        this.#write({ id: message.id, error: { code: -32601, message: `cistack answers no ${message.method} requests: Codex runs here with no approval prompts.` } });
+      }
     } else {
       this.#onNotification(message.method, message.params ?? {});
     }
+  }
+
+  async #answerTool({ id, params }) {
+    let result;
+    try {
+      const value = await this.#onToolCall(params);
+      result = { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(value) }] };
+    } catch (error) {
+      result = { success: false, contentItems: [{ type: "inputText", text: error.message }] };
+    }
+    if (this.#child.stdin.writable) this.#write({ id, result });
+  }
+
+  onToolCall(handler) {
+    this.#onToolCall = handler;
   }
 
   #write(message) {
@@ -67,8 +86,11 @@ export class AppServer {
   }
 
   // The handshake every connection starts with.
-  async initialize(version) {
-    await this.request("initialize", { clientInfo: { name: "cistack", title: "cistack", version } });
+  async initialize(version, { dynamicTools = false } = {}) {
+    await this.request("initialize", {
+      clientInfo: { name: "cistack", title: "cistack", version },
+      ...(dynamicTools ? { capabilities: { experimentalApi: true } } : {}),
+    });
     this.notify("initialized");
   }
 

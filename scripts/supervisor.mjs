@@ -35,9 +35,11 @@ import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { die } from "./lib/cli.mjs";
 import { AppServer } from "./lib/codex-rpc.mjs";
 import { Supervisor } from "./lib/codex-supervisor.mjs";
+import { DISCORD_TOOLS, projectDiscord } from "./lib/codex-discord.mjs";
 import { wakeUpBrief } from "./lib/coordinator-brief.mjs";
 import { cistackFolder, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
@@ -96,22 +98,48 @@ if (existsSync(socketPath)) {
 }
 
 const server = new AppServer("codex", root);
+const supervisor = new Supervisor(server, root);
+let discord;
+let listener;
+let stopping = false;
+let recorded = false;
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => stop(0));
 server.exited.then((how) => {
+  if (stopping) return;
   console.error(how.error ? `Can't run \`codex app-server\`: ${how.error.message}` : "The Codex app-server stopped.");
   stop(1);
 });
-await server.initialize(version);
-const supervisor = new Supervisor(server, root);
 if (terminal) {
   recordSupervisor("codex");
+  recorded = true;
   supervisor.onCoordinatorMessage((text) => console.log(`${text}\n`));
+  try {
+    discord = projectDiscord((text) => supervisor.say(text));
+  } catch (error) {
+    console.error(`Discord setup: ${error.message}`);
+  }
+}
+if (discord) {
+  server.onToolCall(({ threadId, tool, arguments: args }) => {
+    if (!supervisor.isCoordinator(threadId)) throw new Error("Discord tools belong to the coordinator.");
+    return discord.call(tool, args ?? {});
+  });
+}
+try {
+  await server.initialize(version, { dynamicTools: Boolean(discord) });
+  if (!stopping) await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorBrief, dynamicTools: discord ? DISCORD_TOOLS : undefined });
+} catch (error) {
+  if (!stopping) console.error(`Codex coordinator setup: ${error.message}`);
+  await stop(1);
+}
+if (stopping) await new Promise(() => {});
+if (terminal) {
   // A line typed here is the owner's message. With no terminal (stdin closed) there is nothing to read, and the
   // coordinator carries on.
   createInterface({ input: process.stdin }).on("line", (line) => {
     if (line.trim()) supervisor.say(line.trim());
   });
 }
-await supervisor.startCoordinator({ model: coordinatorModel, brief: coordinatorBrief });
 
 const methods = {
   start: (params) => supervisor.start(params),
@@ -124,7 +152,7 @@ const methods = {
   rebase: (params) => supervisor.rebase(params),
 };
 
-const listener = createServer((connection) => {
+listener = createServer((connection) => {
   const lines = createInterface({ input: connection });
   lines.once("line", async (line) => {
     let answer;
@@ -140,14 +168,22 @@ const listener = createServer((connection) => {
   connection.on("error", () => {});
 });
 
-function stop(code) {
-  if (terminal) forgetSupervisor();
-  listener.close();
-  if (existsSync(socketPath)) unlinkSync(socketPath);
+async function stop(code) {
+  if (stopping) return;
+  stopping = true;
+  if (listener) {
+    listener.close();
+    if (existsSync(socketPath)) unlinkSync(socketPath);
+  }
   server.close();
+  // Hold the supervisor record until the project's bot disconnects. If the peer won't
+  // finish the close handshake, process exit closes the socket and makes the record stale.
+  if (discord) {
+    const deadline = Symbol();
+    if (await Promise.race([discord.close(), sleep(2000, deadline, { ref: false })]) === deadline) process.exit(code);
+  }
+  if (recorded) forgetSupervisor();
   process.exit(code);
 }
-process.on("SIGTERM", () => stop(0));
-process.on("SIGINT", () => stop(0));
 
 listener.listen(socketPath, () => console.log(`ready ${socketPath}`));

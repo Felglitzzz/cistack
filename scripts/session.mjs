@@ -20,8 +20,13 @@
 //     session starts in .cistack/review/, the one place it may write (read-only elsewhere, with the network).
 //     QA's is the run qa.mjs recorded for that worktree, which is the one place it may write. A session starts
 //     once, and only for an agent the status file records.
+//   node scripts/session.mjs start --role advisor|teacher [--model <name>] [--brief-file <path>]
+//     The advisor's and the teacher's sessions, which belong to the session and not a ticket: route.mjs records each as
+//     {name: <role>, role} when it prints `deliver: start`, and the session starts for that record, once. It starts in
+//     .cistack/<role>/, the one place it may write (read-only elsewhere, with the network); the teacher writes its
+//     walkthrough there before scripts/walkthrough.mjs posts it as a GitHub comment.
 //   node scripts/session.mjs send --session <name> --file <path>
-//     Gives the text of the file to the running helper of that name (a coder's, reviewer's or QA's `name`, the
+//     Gives the text of the file to the running helper of that name (a coder's, reviewer's, QA's, advisor's or teacher's `name`, the
 //     `agent` route.mjs prints with `deliver: send`): added to its turn if one runs, as a new turn if not. Never
 //     the coordinator. The file is removed once it is delivered.
 //   node scripts/session.mjs engine
@@ -62,7 +67,7 @@ import { SESSION_ROLES } from "./lib/codex-sessions.mjs";
 import { cistackPath, projectRoot } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs start --role coder|qa|reviewer [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | send --session <name> --file <path> | engine | hooks | install-hooks";
+const USAGE = "usage: session.mjs start --role coder|qa|reviewer|advisor|teacher [--worktree <path>] [--name <name>] [--model <name>] [--brief-file <path>] | add|fetch|push|commit|rebase --session <name> [...] | send --session <name> --file <path> | engine | hooks | install-hooks";
 
 function parseStart(args) {
   const opts = {};

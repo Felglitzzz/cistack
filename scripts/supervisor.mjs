@@ -11,7 +11,7 @@
 //     down, on SIGTERM or SIGINT, and stops when the app-server does. scripts/session.mjs talks to it.
 //
 // The socket takes one JSON request per connection, {"method": "start", "params": {...}}, and
-// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}. It starts coder, QA and reviewer
+// answers {"ok": true, "result": ...} or {"ok": false, "error": "..."}. It starts coder, QA, reviewer, advisor and teacher
 // sessions only, for an agent .cistack/status.json records (a coder or QA by its worktree, a reviewer by its name),
 // sends a message to a helper by name, and gives the coordinator the reconcile instructions when its PostCompact
 // hook asks. For a coder, that is a worktree dispatch.mjs recorded it for: a coder has network access and can reach the socket,

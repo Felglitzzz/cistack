@@ -1,6 +1,6 @@
 ---
 name: teach
-description: For the cistack teacher only. Explain a pull request or a part of the codebase to the owner step by step, with diagrams, on an Artifact page they can open on their phone, and post its link. Use it for every message the teacher gets.
+description: For the cistack teacher only. Explain a pull request or a part of the codebase to the owner step by step, with diagrams, on an Artifact page (on Codex, a GitHub comment) they can open on their phone, and post its link. Use it for every message the teacher gets.
 ---
 
 # Teach
@@ -36,6 +36,17 @@ Plain spoken English, as to a colleague. Be tight, not terse. Cut filler and hed
 Publish the page with the Artifact tool. It is private to the owner until they share it. Then post its link where your message says, under your own name, with the command the message gives, in a line or two: what the page explains and the link. Give the same link as your reply, so whoever asked has it too.
 
 If the page can't be published, say so in the thread and give the explanation in a short plain post instead, with what you tried. Don't stay silent.
+
+## On Codex
+
+On Codex there is no Artifact tool, so steps 3 and 5 change and the rest stays: you read, choose and write exactly as above, and the walkthrough is a GitHub comment, which is as private as the repository and opens on the owner's phone. Your message says you are on Codex when it gives the command below.
+
+- **Build it as markdown**, in a file in `.cistack/teacher/` (the one place you may write), with the same steps. Draw each diagram in Mermaid, as a fenced block marked `mermaid` (`flowchart`, `sequenceDiagram`), which GitHub draws. Keep a diagram short, add one part per diagram as above, and put plain labels in it. Skip the `artifact-design` and `artifact-diagramming` skills.
+- **Choose where it goes** from the request. A pull request it names goes on that pull request (`--pr <n>`); a ticket on that issue (`--issue <n>`); `gh pr view <n>` tells which a bare `#n` is. A question about the codebase that names neither goes on the open Walkthroughs issue (`--walkthroughs`), which the script creates if there is none. Never create it yourself.
+- **Post it** with `node "${CLAUDE_PLUGIN_ROOT}/scripts/walkthrough.mjs" post --file <your file> (--pr <n> | --issue <n> | --walkthroughs)`. It prints the comment's `url`. A name written as `@name` outside code is refused: put role names in backticks.
+- **Post the link** where your message says, under your own name, with its `discord.mjs say --as teacher` command: a line or two of what the comment explains, and the `url`. Give the same link as your reply.
+
+If the comment can't be posted, say so in the thread and give the explanation in a short plain post instead, with what you tried.
 
 ## Limits
 

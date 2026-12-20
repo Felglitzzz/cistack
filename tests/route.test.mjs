@@ -650,3 +650,56 @@ test("a message in another ticket's thread leaves the decision alone", (t) => {
   assert.doesNotMatch(p.ticket("Looks fine.").text, /advisor's decision/);
   assert.equal(p.status().decisions.length, 1);
 });
+
+// The teacher on Codex (#93): no Artifact pages there, so it posts its walkthrough as a GitHub comment.
+const onCodex = (p) => {
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { teacher: "gpt-5.6-terra", advisor: "gpt-5.6-sol" } }));
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+};
+
+test("on Codex the teacher starts on its Codex model, and is told to post a GitHub comment with Mermaid diagrams, not an Artifact page", (t) => {
+  const p = project(t);
+  onCodex(p);
+  const json = p.send(TICKET_THREAD, explain, "8001");
+  assert.deepEqual([json.to, json.deliver, json.agent, json.model], ["teacher", "start", "teacher", "gpt-5.6-terra"]);
+  assert.match(json.text, /GitHub comment/);
+  assert.match(json.text, /Mermaid/);
+  assert.doesNotMatch(json.text, /Artifact/);
+  assert.match(json.text, /walkthrough\.mjs" post --file <your file> \(--pr <n> \| --issue <n> \| --walkthroughs\)/);
+  assert.match(json.text, /`cistack:teach` skill/);
+  assert.ok(json.text.includes(`> ${explain}`), json.text);
+});
+
+test("on Codex the teacher is told where the walkthrough goes: the pull request or ticket named, else the Walkthroughs issue", (t) => {
+  const p = project(t);
+  onCodex(p);
+  const { text } = p.send(TICKET_THREAD, explain, "8001");
+  assert.match(text, /pull request or ticket the message names/);
+  assert.match(text, /names none[^.]*Walkthroughs issue/);
+});
+
+test("on Codex the teacher still posts the comment's link in the thread under its own name, and builds on what it explained", (t) => {
+  const p = project(t, { agents: [coder(), teacherRun] });
+  onCodex(p);
+  const json = p.send(TICKET_THREAD, "@teacher and PR #61 too", "8002");
+  assert.deepEqual([json.deliver, json.agent], ["send", "teacher"]);
+  assert.match(json.text, /discord\.mjs" say --as teacher --name teacher --thread 4100/);
+  assert.match(json.text, /comment's link/);
+  assert.match(json.text, /already explained/);
+});
+
+test("on Codex the terminal's ask has no thread, so the comment's link goes in the project channel", (t) => {
+  const p = project(t);
+  onCodex(p);
+  const json = p.ok(teach(p, ["--from", "owner"], "How does the review loop work?"));
+  assert.match(json.text, /project channel/);
+  assert.doesNotMatch(json.text, /--thread/);
+});
+
+test("on Codex the advisor's message is the same as on Claude", (t) => {
+  const claude = project(t);
+  const codex = project(t);
+  onCodex(codex);
+  const asked = "@advisor should we split this ticket?";
+  assert.equal(codex.send(TICKET_THREAD, asked, "9001").text, claude.send(TICKET_THREAD, asked, "9001").text);
+});

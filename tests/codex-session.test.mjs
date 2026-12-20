@@ -1027,3 +1027,69 @@ test("a coder session whose worktree holds .cistack/status.json is sent nothing"
   assert.match(r.stderr, /guard/);
   assert.equal(p.received().filter((m) => m.method === "turn/start").length, 0);
 });
+
+// The advisor and the teacher (#93). They belong to the session, not a ticket: route.mjs records each as
+// `{name: <role>, role}` when it routes the first message for it, and the session is started for that record.
+
+for (const role of ["advisor", "teacher"]) {
+  test(`a ${role} session starts in .cistack/${role}/ on its Codex model, with the network and no other place to write`, async (t) => {
+    const p = project(t);
+    record(p, { name: role, role });
+    await serve(t, p);
+    const r = p.session("start", "--role", role, "--model", "gpt-5.6-terra", "--brief-file", writeBrief(p, `You are the ${role}.`));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([r.json.name, r.json.role], [role, role]);
+    const folder = join(p.repo, `.cistack/${role}`);
+
+    const started = p.received().filter((m) => m.method === "thread/start")[1].params;
+    assert.equal(started.cwd, folder, "in the project, so Codex finds the project's hooks and the owner's trust");
+    assert.equal(started.sandbox, "workspace-write");
+    assert.equal(started.approvalPolicy, "never");
+    assert.equal(started.model, "gpt-5.6-terra");
+    assert.equal(started.config, undefined);
+    const turn = p.turnsOn(r.json.thread)[0].params;
+    assert.equal(turn.input[0].text, `You are the ${role}.`);
+    assert.deepEqual(turn.sandboxPolicy, { type: "workspaceWrite", writableRoots: [folder], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true });
+    assert.deepEqual(p.registry()[r.json.thread], { name: role, role, worktree: folder, model: "gpt-5.6-terra" });
+  });
+
+  test(`a ${role} session starts only once route.mjs recorded the ${role}, and only once`, async (t) => {
+    const p = project(t);
+    await serve(t, p);
+    const none = p.session("start", "--role", role, "--model", "m");
+    assert.equal(none.code, 1);
+    assert.match(none.stderr, new RegExp(`no ${role} is recorded`, "i"));
+    record(p, { name: role, role });
+    assert.equal(p.session("start", "--role", role, "--model", "m").code, 0);
+    const again = p.session("start", "--role", role, "--model", "m");
+    assert.equal(again.code, 1);
+    assert.match(again.stderr, /already has a session/);
+    assert.equal(p.received().filter((m) => m.method === "thread/start").length, 2, "the coordinator's and the one session");
+  });
+
+  test(`a ${role} session takes its role's Codex model from the settings, and without one set says so and starts nothing`, async (t) => {
+    const p = project(t);
+    record(p, { name: role, role });
+    await serve(t, p);
+    const without = p.session("start", "--role", role);
+    assert.equal(without.code, 1);
+    assert.match(without.stderr, new RegExp(`No Codex model is set for ${role}`));
+    writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { [role]: "gpt-5.6-sol" } }));
+    const r = p.session("start", "--role", role);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(p.registry()[r.json.thread].model, "gpt-5.6-sol");
+  });
+
+  test(`a message reaches the running ${role} by its name, as a turn of the same thread, and its final message reaches the coordinator`, async (t) => {
+    const p = project(t);
+    record(p, { name: role, role });
+    await serve(t, p);
+    const started = p.session("start", "--role", role, "--model", "m", "--brief-file", writeBrief(p, "First."));
+    await p.settle(() => p.turnsOn(COORDINATOR).length === 1, `the ${role}'s first report`);
+    assert.match(p.turnsOn(COORDINATOR)[0].params.input[0].text, new RegExp(`^${role} \\(${role}\\) finished its turn`));
+    const r = p.session("send", "--session", role, "--file", sendFile(p, "The owner wrote this to you in the project channel."));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(p.turnsOn(started.json.thread).map((m) => m.params.input[0].text), ["First.", "The owner wrote this to you in the project channel."]);
+    assert.deepEqual(p.turnsOn(started.json.thread)[1].params.sandboxPolicy.writableRoots, [join(p.repo, `.cistack/${role}`)]);
+  });
+}

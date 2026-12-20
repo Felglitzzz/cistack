@@ -52,6 +52,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { die, refuse, wait } from "./lib/cli.mjs";
 import { ghJson } from "./lib/gh.mjs";
+import { runningEngine } from "./lib/engine.mjs";
 import { handOver, hold, quote, takeBack } from "./lib/inbox.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
@@ -142,22 +143,37 @@ function advisorText({ from, chat, issue, channel, words, waited }) {
 
 // What the teacher is told with each message. It explains to the owner, on an Artifact
 // page whose link goes where the owner asked (the project channel when there is no thread),
-// and builds on what an earlier message of the session made it explain.
+// and builds on what an earlier message of the session made it explain. On Codex there are
+// no Artifact pages (ADR 0009): it posts a GitHub comment, with Mermaid diagrams, and posts
+// the comment's link instead.
 function teacherText({ from, chat, issue, channel, words, running }) {
   const where = whereAsked({ chat, issue, channel });
   const asked =
     from === "coordinator"
       ? `The coordinator asks you, after the owner said yes to the offer of a walkthrough${chat ? ` ${where}` : ""}:`
       : `The owner wrote this to you ${where}:`;
+  const codex = runningEngine() === "codex";
+  const walkthrough = fileURLToPath(new URL("./walkthrough.mjs", import.meta.url));
+  const how = codex
+    ? [
+        "Explain it step by step, with at least one diagram, as a GitHub comment, following the `cistack:teach` skill: markdown with Mermaid diagrams (a fenced block marked `mermaid`), which GitHub draws and the owner opens on their phone. Write it to a file in `.cistack/teacher/`, then post it with:",
+        "",
+        "```",
+        `node "${walkthrough}" post --file <your file> (--pr <n> | --issue <n> | --walkthroughs)`,
+        "```",
+        "",
+        "It goes on the pull request or ticket the message names (`--pr` or `--issue`), and when the message names none, on the open Walkthroughs issue (`--walkthroughs`), which the script creates if there is none. It prints the comment's link.",
+      ]
+    : ["Explain it step by step, with at least one diagram, on an Artifact page the owner can open on their phone, following the `cistack:teach` skill."];
   return [
     asked,
     "",
     quote(words),
     "",
-    "Explain it step by step, with at least one diagram, on an Artifact page the owner can open on their phone, following the `cistack:teach` skill.",
+    ...how,
     ...(running ? ["", "You have already explained other work in this session: build on it, and don't explain again what you already did."] : []),
     "",
-    `Post the page's link ${chat && chat !== channel ? "in the thread it was asked in" : "in the project channel"}, under your own name:`,
+    `Post ${codex ? "the comment's" : "the page's"} link ${chat && chat !== channel ? "in the thread it was asked in" : "in the project channel"}, under your own name:`,
     "",
     ...sayCommand("teacher", chat, channel),
     "",

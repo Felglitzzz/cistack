@@ -7,7 +7,9 @@
 // coder edit .git/config and .git/hooks. The supervisor makes the coder's commits for it instead
 // (scripts/lib/codex-supervisor.mjs). QA writes only in its QA worktree, as a coder does in its own. The
 // reviewer writes only in .cistack/review/, where its verdict file goes, and reads anything. The coordinator
-// has full access. The advisor's and the teacher's sandboxes come with the tickets that start them.
+// has full access. The advisor and the teacher are read-only apart from a folder of their own, .cistack/<role>/, as the
+// reviewer is: neither changes the project, and the teacher writes its walkthrough there before it posts it as a
+// GitHub comment. Both have the network, to read the ticket and post.
 
 import { realpathSync } from "node:fs";
 import { cistackFolder } from "./project.mjs";
@@ -44,6 +46,12 @@ export function sandboxFor(role, { worktree, root, name }) {
     // reviewer), and the one place it may write, its worktree, is the policy's only writable root.
     const folder = realpathSync(cistackFolder(`qa/${name}`));
     return { cwd: folder, worktree, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [worktree], networkAccess: true } };
+  }
+  if (role === "advisor" || role === "teacher") {
+    // In the project, like the reviewer's, so Codex finds the project's hooks and the owner's trust from the main
+    // checkout's .git, and the temp folders are no place to write.
+    const folder = realpathSync(cistackFolder(role));
+    return { cwd: folder, mode: "workspace-write", policy: { type: "workspaceWrite", writableRoots: [folder], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true } };
   }
   if (role === "reviewer") {
     // Not a git root of its own: Codex finds the project, its hooks and the owner's trust from the main checkout's .git.

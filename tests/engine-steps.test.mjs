@@ -36,3 +36,30 @@ test("on Claude the skills still start agents with the Agent tool and message th
   assert.match(read("skills/qa-loop/SKILL.md"), /SendMessage on Claude/);
   assert.match(read("skills/merge-loop/SKILL.md"), /send the coder the conflict with SendMessage/);
 });
+
+test("the page gives the advisor's and the teacher's Codex sessions, and what the teacher posts on each engine", () => {
+  const page = read("docs/engine-steps.md");
+  for (const role of ["advisor", "teacher"]) assert.match(page, new RegExp(`session\\.mjs" start --role ${role} `), role);
+  assert.doesNotMatch(page, /have no Codex session yet/);
+});
+
+test("the teach skill keeps the Artifact page on Claude and posts a GitHub comment on Codex", () => {
+  const skill = read("skills/teach/SKILL.md");
+  assert.match(skill, /Publish the page with the Artifact tool/);
+  assert.match(skill, /## On Codex/);
+  const codex = skill.slice(skill.indexOf("## On Codex"));
+  assert.match(codex, /walkthrough\.mjs" post/);
+  assert.match(codex, /--pr <n>/);
+  assert.match(codex, /--walkthroughs/);
+  assert.match(codex, /discord\.mjs say --as teacher/);
+  assert.match(codex, /Mermaid/);
+});
+
+test("the coordinator's instructions send the advisor and the teacher through the engine steps, and say what the teacher posts on Codex", () => {
+  const coordinator = read("agents/coordinator.md");
+  assert.match(coordinator, /Start and reach it as you do the advisor/);
+  assert.match(coordinator, /\(`subagent_type` `cistack:advisor`/, "on Claude the advisor is still started with the Agent tool");
+  assert.match(coordinator, /\(`subagent_type` `cistack:teacher`/, "and the teacher");
+  assert.ok(coordinator.includes("docs/engine-steps.md"));
+  assert.match(coordinator, /On Codex the teacher posts a GitHub comment/);
+});

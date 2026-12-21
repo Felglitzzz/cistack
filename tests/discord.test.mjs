@@ -162,25 +162,31 @@ test("say finds the main checkout's .cistack from inside a worktree", async (t) 
   assert.equal(discord.requests[0].path, "/webhooks/3/t3");
 });
 
-// Runs `listening` under a stand-in for the claude process, started with the given flags.
-function listeningUnder(flags) {
-  const launch = `require("node:child_process").spawn(process.execPath, [${JSON.stringify(script)}, "listening"], { stdio: "inherit" })`;
-  return new Promise((done) => {
-    const child = spawn(process.execPath, ["-e", launch, "--", ...flags], { argv0: "claude" });
-    let stdout = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.on("close", () => done(JSON.parse(stdout || "{}")));
-  });
+// Exercise the CLI's process walk with a fixed process table. Some agent sandboxes deny ps.
+async function listeningUnder(t, flags) {
+  const bin = mkdtempSync(join(tmpdir(), "cistack-ps-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "ps"), `#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1 $2 $3 $4" = "-ww -o ppid=,command= -p" ] || exit 1
+if [ "$5" = 2147483647 ]; then
+  printf '1 claude %s\\n' "$FAKE_CLAUDE_FLAGS"
+else
+  printf '2147483647 /bin/sh\\n'
+fi
+`, { mode: 0o755 });
+  const result = await run(bin, ["listening"], { PATH: bin, FAKE_CLAUDE_FLAGS: flags.join(" ") });
+  assert.equal(result.code, 0, result.stderr);
+  return JSON.parse(result.stdout);
 }
 
-test("listening is true when the session was started with the Discord channel", async () => {
-  const result = await listeningUnder(["--agent", "cistack:coordinator", "--channels", "plugin:discord@claude-plugins-official"]);
+test("listening is true when the session was started with the Discord channel", async (t) => {
+  const result = await listeningUnder(t, ["--agent", "cistack:coordinator", "--channels", "plugin:discord@claude-plugins-official"]);
   assert.deepEqual(result, { listening: true });
 });
 
-test("listening is false when the session was started without the Discord channel", async () => {
-  assert.deepEqual(await listeningUnder(["--plugin-dir", "."]), { listening: false });
-  assert.deepEqual(await listeningUnder(["--channels", "plugin:telegram@claude-plugins-official"]), { listening: false });
+test("listening is false when the session was started without the Discord channel", async (t) => {
+  assert.deepEqual(await listeningUnder(t, ["--plugin-dir", "."]), { listening: false });
+  assert.deepEqual(await listeningUnder(t, ["--channels", "plugin:telegram@claude-plugins-official"]), { listening: false });
 });
 
 // The project bot's folder, with the .env text the test gives it (none: no .env).

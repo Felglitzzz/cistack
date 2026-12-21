@@ -35,7 +35,10 @@ function project(t, { discord = true, bot = discord ? "DISCORD_BOT_TOKEN=abc.def
   };
   fake("claude", 'pwd; echo "state=${DISCORD_STATE_DIR-unset}"; echo "token=${DISCORD_BOT_TOKEN-unset}"; printf "%s\\n" "$@"');
   fake("caffeinate", 'echo "caffeinate $1"; shift; exec "$@"');
-  return { root, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } };
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin` };
+  delete env.DISCORD_STATE_DIR;
+  delete env.DISCORD_BOT_TOKEN;
+  return { root, env };
 }
 
 function start({ root, env }, { path = script, cwd = root, args = [] } = {}) {

@@ -144,6 +144,38 @@ test("a mention received in a Gateway replay passes the project's mention filter
   run.child.kill();
 });
 
+test("a missed heartbeat stops listening and a stalled close is forced before the Gateway resumes", async (t) => {
+  const discord = await startFakeDiscord({ token: "project-token" });
+  const p = project(t, { discord });
+  t.after(() => discord.close());
+  const run = p.start();
+  const statusResults = () => p.received().filter((entry) => entry.id?.toString().endsWith("-discord_status") && entry.result);
+  const status = (index) => JSON.parse(statusResults()[index].result.contentItems[0].text);
+  await p.settle(() => discord.gatewayEvents.at(-1)?.type === "identify" && p.turns().length === 1, "the bot and the wake-up turn");
+  run.type("Check Discord status");
+  await p.settle(() => statusResults().length === 1, "the initial status");
+  assert.deepEqual(status(0), { listening: true, usingProjectBot: true });
+
+  discord.stallGateway();
+  await p.settle(() => discord.gatewayEvents.at(-1)?.type === "stale close requested", "a close frame after the missed heartbeat");
+  run.type("Check Discord status");
+  await p.settle(() => statusResults().length === 2, "the disconnected status");
+  await p.settle(() => discord.gatewayEvents.at(-1)?.type === "resume", "bounded Gateway recovery", 300);
+  assert.deepEqual(status(1), { listening: false, usingProjectBot: false });
+  assert.deepEqual(discord.gatewayEvents.map((e) => e.type), ["identify", "stale close requested", "closed", "resume"]);
+  assert.equal(discord.gatewayEvents[1].code, 4000);
+
+  discord.message({
+    channel_id: "100", id: "21", guild_id: "555", author: { id: "7", username: "owner" },
+    content: "Can you still hear me?", timestamp: "2026-01-01T00:00:00.000Z",
+  });
+  await p.settle(() => discord.requests.some((r) => r.method === "PUT" && r.path.includes("/messages/21/")), "a reaction after resuming");
+  run.type("Check Discord status");
+  await p.settle(() => statusResults().length === 3, "the resumed status");
+  assert.deepEqual(status(2), { listening: true, usingProjectBot: true });
+  run.child.kill();
+});
+
 test("failed Codex initialization leaves the last-used engine alone and releases the reservation", async (t) => {
   const p = project(t, { initError: true });
   const engineFile = join(p.root, ".cistack/engine.json");

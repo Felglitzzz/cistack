@@ -4,6 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const FATAL_CLOSES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 const RESET_SESSION = new Set([4007, 4009]);
 const INTENTS = (1 << 0) | (1 << 9) | (1 << 15); // Guilds, guild messages, message content.
+const CLOSE_GRACE_MS = 1500;
+const GLOBAL_DISPATCHER = Symbol.for("undici.globalDispatcher.1");
 
 export async function runGateway({ token, discover, signal, onReady, onMessage }) {
   let gateway;
@@ -22,6 +24,7 @@ export async function runGateway({ token, discover, signal, onReady, onMessage }
           onReady(data.user.id);
         },
         resumed: () => onReady(session.bot),
+        disconnected: () => onReady(null),
         onMessage,
       });
       if (FATAL_CLOSES.has(code)) {
@@ -42,9 +45,25 @@ export async function runGateway({ token, discover, signal, onReady, onMessage }
 
 function connect(url, token, signal, handlers) {
   return new Promise((resolve) => {
-    const socket = new WebSocket(url);
+    let transport;
+    // Capture the upgraded TCP socket through Node's Undici dispatcher so a silent
+    // peer cannot prevent close. Node still handles TLS, the upgrade and all frames.
+    const socket = new WebSocket(url, {
+      dispatcher: {
+        dispatch(options, handler) {
+          const onUpgrade = handler.onUpgrade;
+          handler.onUpgrade = function (status, headers, upgraded) {
+            transport = upgraded;
+            return onUpgrade.call(this, status, headers, upgraded);
+          };
+          return globalThis[GLOBAL_DISPATCHER].dispatch(options, handler);
+        },
+      },
+    });
     let heartbeat;
     let firstHeartbeat;
+    let closeDeadline;
+    let closing = false;
     let acknowledged = true;
     let seq = handlers.resume()?.seq ?? null;
     const send = (op, d) => socket.send(JSON.stringify({ op, d }));
@@ -53,20 +72,29 @@ function connect(url, token, signal, handlers) {
       acknowledged = false;
       send(1, seq);
     };
-    const close = () => socket.close(1000);
-    const reconnect = () => socket.close(4000);
+    const beginClose = (code) => {
+      if (closing) return;
+      closing = true;
+      handlers.disconnected();
+      clearTimeout(firstHeartbeat);
+      clearInterval(heartbeat);
+      closeDeadline = setTimeout(() => transport?.destroy(), CLOSE_GRACE_MS);
+      socket.close(code);
+    };
+    const close = () => beginClose(1000);
+    const reconnect = () => beginClose(4000);
     const handshake = setTimeout(reconnect, 15_000);
     signal.addEventListener("abort", close, { once: true });
-    if (signal.aborted) close();
     socket.addEventListener("close", ({ code }) => {
       clearTimeout(handshake);
+      clearTimeout(closeDeadline);
       clearTimeout(firstHeartbeat);
       clearInterval(heartbeat);
       signal.removeEventListener("abort", close);
       resolve(code);
     });
     socket.addEventListener("message", ({ data }) => {
-      if (signal.aborted) return;
+      if (closing || signal.aborted) return;
       const { op, d, s, t } = JSON.parse(data);
       if (Number.isInteger(s)) {
         seq = s;
@@ -98,5 +126,6 @@ function connect(url, token, signal, handlers) {
           break;
       }
     });
+    if (signal.aborted) close();
   });
 }

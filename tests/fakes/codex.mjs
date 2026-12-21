@@ -33,6 +33,11 @@ function runTurn(threadId, turnId, text) {
   const delay = process.env.FAKE_CODEX_SLOW === threadId ? 400 : 20;
   running.set(threadId, turnId);
   send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
+  const callTool = (tool, args) => {
+    const callId = `${turnId}-${tool}`;
+    send({ id: callId, method: "item/tool/call", params: { threadId, turnId, callId, tool, arguments: args } });
+  };
+  if (process.env.FAKE_CODEX_DISCORD && text === "Check Discord status") callTool("discord_status", {});
   const discord = process.env.FAKE_CODEX_DISCORD && text?.match(/^<channel source="discord" chat_id="(\d+)" message_id="(\d+)"[^>]*>\n([\s\S]*)\n<\/channel>$/);
   if (discord) {
     const [, chat_id, message_id, words] = discord;
@@ -48,10 +53,7 @@ function runTurn(threadId, turnId, text) {
     }
     const calls = [["discord_reply", { chat_id, text: response }]];
     if (reaction) calls.push(["discord_react", { chat_id, message_id, emoji: reaction }]);
-    for (const [tool, args] of calls) {
-      const callId = `${turnId}-${tool}`;
-      send({ id: callId, method: "item/tool/call", params: { threadId, turnId, callId, tool, arguments: args } });
-    }
+    for (const [tool, args] of calls) callTool(tool, args);
   }
   setTimeout(() => {
     running.delete(threadId);

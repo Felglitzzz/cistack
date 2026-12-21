@@ -30,6 +30,7 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
   const sockets = new Set();
   const upgrades = new Set();
   const pendingCloses = new Map();
+  const stalled = new Set();
   let replay = [];
   let gatewaySeq = 0;
   let seq = 1000;
@@ -93,6 +94,10 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
         const data = pending.subarray(offset + 4, offset + 4 + size).map((value, i) => value ^ mask[i % 4]);
         pending = pending.subarray(offset + 4 + size);
         if (opcode === 8) {
+          if (stalled.has(socket)) {
+            gatewayEvents.push({ type: "stale close requested", code: data.readUInt16BE() });
+            return;
+          }
           if (holdGatewayClose && data.readUInt16BE() === 1000) {
             gatewayEvents.push({ type: "close requested" });
             pendingCloses.set(socket, data);
@@ -102,7 +107,7 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
         }
         if (opcode !== 1) continue;
         const { op, d } = JSON.parse(data);
-        if (op === 1) socket.write(frame(1, { op: 11 }));
+        if (op === 1 && !stalled.has(socket)) socket.write(frame(1, { op: 11 }));
         if (op === 2) {
           gatewayEvents.push({ type: "identify", token: d.token, intents: d.intents });
           if (d.token !== token) return socket.end(frame(8, Buffer.from([15, 164])));
@@ -120,9 +125,11 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
       }
     });
     socket.on("error", () => {});
+    socket.on("end", () => socket.destroy());
     socket.on("close", () => {
       upgrades.delete(socket);
       pendingCloses.delete(socket);
+      stalled.delete(socket);
       if (sockets.delete(socket)) gatewayEvents.push({ type: "closed" });
     });
   });
@@ -134,6 +141,9 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
     requests,
     webhooks,
     gatewayEvents,
+    stallGateway: () => {
+      for (const socket of sockets) stalled.add(socket);
+    },
     finishGatewayClose: () => {
       for (const [socket, data] of pendingCloses) socket.end(frame(8, data));
     },

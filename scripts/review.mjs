@@ -54,7 +54,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
-import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
+import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | revoke-round --pr <n> | sweep";
@@ -387,6 +387,7 @@ function waitForCoder(pr, state, opts) {
 
 function next(opts) {
   const pr = pullRequest(opts.pr);
+  reconcileAdvisorOverrideLabel(pr);
   const state = progress(pr);
   const { verdicts, latest, answers } = state;
   const escalated = state.action !== "passed" && verdicts.length >= LAST_ROUND;

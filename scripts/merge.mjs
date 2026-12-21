@@ -60,7 +60,7 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
@@ -69,7 +69,6 @@ import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
 const LIVE_LABEL = "live-confirmation-pending";
-const ADVISOR_LABEL = "advisor-override";
 
 const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
@@ -107,6 +106,7 @@ function baseMoved(root, pr) {
 
 function next(opts) {
   const pr = pullRequest(opts.pr);
+  reconcileAdvisorOverrideLabel(pr);
   const result = (action, more) => ({ pr: pr.number, issue: pr.issue, head: pr.head, action, ...more });
   const missing = missingPasses(pr);
   if (missing.length) return result("not-ready", { missing });
@@ -193,7 +193,7 @@ function applyAdvisorOverride(pr, verdict, result) {
     requireAdvisorEscalation(pr, verdict.round, existing.escalationAskedAt ?? null);
   } else {
     const { askedAt } = requireAdvisorEscalation(pr, verdict.round);
-    gh(["label", "create", ADVISOR_LABEL, "--force", "--description", "Review score accepted by the advisor for a specific commit", "--color", "FBCA04"]);
+    gh(["label", "create", ADVISOR_OVERRIDE_LABEL, "--force", "--description", "Review score accepted by the advisor for a specific commit", "--color", "FBCA04"]);
     pr = pullRequest(pr.number);
     const currentVerdict = verdictOnHead(pr);
     if (pr.head !== head || currentVerdict?.round !== verdict.round || currentVerdict.url !== verdict.url ||
@@ -211,7 +211,7 @@ function applyAdvisorOverride(pr, verdict, result) {
     "",
     `The reviewer's score stays ${override.score}. The advisor accepted it for this commit only: ${override.reason}`,
   ]);
-  gh(["pr", "edit", String(pr.number), "--add-label", ADVISOR_LABEL]);
+  gh(["pr", "edit", String(pr.number), "--add-label", ADVISOR_OVERRIDE_LABEL]);
   // A retry or an owner revocation must never restore a replaced record.
   const current = readCistack("overrides.json")[pr.number];
   if (current?.id === id && !current.revoked) saveReviewOverride(pr.number, { ...current, publicationPending: false });
@@ -227,7 +227,7 @@ function revokeOverride(opts) {
   if (!override.revoked) {
     saveReviewOverride(pr.number, { ...override, revoked: true });
   }
-  gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_LABEL]);
+  gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_OVERRIDE_LABEL]);
   postOverrideEvent(pr, "advisor-override-revoked", { id, head }, [
     `**cistack \`coordinator\`** · advisor override revoked by owner · commit \`${head.slice(0, 7)}\``,
   ]);
@@ -315,6 +315,7 @@ function confirm(opts) {
 
 function merge(opts) {
   const pr = pullRequest(opts.pr);
+  reconcileAdvisorOverrideLabel(pr);
   const missing = missingPasses(pr);
   if (missing.length) {
     refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. Both the reviewer and QA must pass the head before it is merged.`);

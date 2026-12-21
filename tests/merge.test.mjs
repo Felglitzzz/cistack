@@ -465,18 +465,34 @@ test("a new head or a new review round has its own escalation wait", (t) => {
   assert.equal(p.ok(advisorOverride(p)).head, pushed);
 });
 
-test("a new push ends an advisor override and its prior escalation cannot authorize the next head", (t) => {
-  const p = escalated(t);
-  p.ask();
-  p.ageWait();
-  p.consult();
-  p.ok(advisorOverride(p));
-  const pushed = p.commit({ "more.js": "export {};\n" });
-  p.patchState((s) => (s.prs[0].head = pushed));
-  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
-  p.review("risk", 5);
-  assert.equal(advisorOverride(p).code, 4);
-});
+for (const reconciliation of ["review", "merge"]) {
+  test(`a new push ends an advisor override and ${reconciliation} reconciliation clears its label`, (t) => {
+    const p = escalated(t);
+    const next = reconciliation === "review"
+      ? () => p.ok(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags]))
+      : () => p.ok(p.merge("next", "--pr", "60"));
+    p.ask();
+    p.ageWait();
+    p.consult();
+    p.ok(advisorOverride(p));
+    const historicalComment = p.comments().at(-1);
+    next();
+    assert.deepEqual(p.labels(), ["advisor-override"]);
+
+    const pushed = p.commit({ "more.js": "export {};\n" });
+    p.patchState((s) => (s.prs[0].head = pushed));
+    next();
+    assert.deepEqual(p.labels(), []);
+    assert.deepEqual(p.comments().at(-1), historicalComment);
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
+    p.review("risk", 5);
+    assert.equal(advisorOverride(p).code, 4);
+    p.review([], 6);
+    p.qa();
+    assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
+    assert.deepEqual(p.labels(), []);
+  });
+}
 
 test("the owner's override stands in for a review score on that head, which stays as it was", (t) => {
   const p = project(t, { reviewed: false });

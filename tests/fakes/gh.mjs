@@ -269,6 +269,7 @@ if (group === "pr" && command === "view") {
     baseRefName: pr.base,
     closingIssuesReferences: pr.closes.map((number) => ({ number })),
     comments: pr.comments ?? [],
+    labels: (pr.labels ?? []).map((name) => ({ name })),
   });
 }
 

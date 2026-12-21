@@ -2,18 +2,19 @@
 // each review and QA run is a labeled comment that also carries its data.
 
 import { refuse } from "./cli.mjs";
-import { ghJson } from "./gh.mjs";
+import { gh, ghJson } from "./gh.mjs";
 import { readCistack } from "./project.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
 export const LAST_ROUND = 4;
+export const ADVISOR_OVERRIDE_LABEL = "advisor-override";
 
 export const failing = ({ checklist }) => CHECKLIST.filter((item) => checklist[item] === "fail");
 
 // A pull request as GitHub has it, open or not. `selector` is a number, URL or branch.
 export function fetchPullRequest(selector) {
-  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments"]);
+  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments,labels"]);
   return {
     number: pr.number,
     state: pr.state,
@@ -24,6 +25,7 @@ export function fetchPullRequest(selector) {
     base: pr.baseRefName,
     branch: pr.headRefName,
     comments: pr.comments,
+    labels: pr.labels ?? [],
   };
 }
 
@@ -63,6 +65,13 @@ const reviewOverride = (pr) => {
 };
 
 export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";
+
+// The label reflects the current head. The override comment stays as its record.
+export function reconcileAdvisorOverrideLabel(pr) {
+  if (pr.labels.some(({ name }) => name === ADVISOR_OVERRIDE_LABEL) && !advisorOverride(pr)) {
+    gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_OVERRIDE_LABEL]);
+  }
+}
 
 // The owner's acceptance of the unverified items of QA's report, for this head only.
 export const unverifiedAcceptance = (pr) => {

@@ -58,7 +58,7 @@ If the owner reverses the decision before merge, run
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" revoke-override --pr <n>
 ```
-This closes the review gate immediately, removes the label and records the revocation on the pull request. Retry if GitHub publication fails. An in-progress QA run can no longer make the pull request ready to merge on its own. Run the review loop again and take up the owner's instructions. After merge, the owner can ask for a revert.
+This closes the review gate immediately, keeps the original escalation answered, removes the label and records the revocation on the pull request. Retry if GitHub publication fails. An in-progress QA run can no longer make the pull request ready to merge on its own. Run the review loop again and take up the owner's instructions. After merge, the owner can ask for a revert.
 
 ## The owner's unverified acceptance
 

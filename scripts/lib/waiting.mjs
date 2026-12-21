@@ -25,11 +25,16 @@ export const matchesEscalation = (entry, pr, round) =>
 export const reviewEscalationAnswered = (status, { pr, head, round }) =>
   (status.answeredReviewEscalations?.[pr] ?? []).some((entry) => entry.head === head && entry.round === round);
 
-export function rememberEscalationAnswer(status, entry) {
-  if (entry.kind !== "review-escalation" || reviewEscalationAnswered(status, entry)) return;
-  const { pr, head, round } = entry;
+function rememberEscalationAnswer(status, { pr, head, round }) {
+  if (reviewEscalationAnswered(status, { pr, head, round })) return;
   const answered = (status.answeredReviewEscalations ??= {});
   (answered[pr] ??= []).push({ head, round });
+}
+
+// Revoking an advisor action answers the escalation that authorized it, even after decide ended the wait.
+export function answerReviewEscalation(status, pr, round) {
+  rememberEscalationAnswer(status, { pr: pr.number, head: pr.head, round });
+  status.waiting = (status.waiting ?? []).filter((entry) => !matchesEscalation(entry, pr, round));
 }
 
 export function requireAdvisorEscalation(pr, round, askedAt) {
@@ -79,7 +84,9 @@ export function stopWaiting(issue) {
   updateStatus((status) => {
     const mine = (w) => w.issue === issue;
     stopped.push(...(status.waiting ?? []).filter(mine));
-    for (const entry of stopped) rememberEscalationAnswer(status, entry);
+    for (const entry of stopped) {
+      if (entry.kind === "review-escalation") rememberEscalationAnswer(status, entry);
+    }
     if (stopped.length) status.waiting = status.waiting.filter((w) => !mine(w));
   });
   if (stopped.length) dropDecision(issue);

@@ -415,6 +415,39 @@ for (const reply of ["terminal hold", "thread question"]) {
   });
 }
 
+for (const action of ["override", "extra round"]) {
+  test(`reversing a decided advisor ${action} keeps its original escalation answered after restart`, (t) => {
+    const p = escalated(t);
+    const review = (...args) => p.runScript(join(scripts, "review.mjs"), args);
+    const next = (...flags) => p.ok(review("next", "--pr", "60", ...p.boardFlags, ...flags));
+    p.ask();
+    p.ageWait();
+    p.consult();
+    if (action === "override") p.ok(advisorOverride(p));
+    else assert.equal(next("--advisor-ok").action, "answer");
+    p.ok(p.wait("decide", "--issue", "41", "--chose", action, "--why", "The remaining risk is limited."));
+    assert.deepEqual(p.ok(p.wait("next")).waiting, []);
+
+    if (action === "override") {
+      p.ok(p.merge("revoke-override", "--pr", "60"));
+    } else {
+      const pushed = p.commit({ "more.js": "export {};\n" });
+      p.patchState((s) => (s.prs[0].head = pushed));
+      assert.equal(next().action, "answer");
+      p.ok(review("revoke-round", "--pr", "60"));
+      assert.equal(p.ask().waiting.head, pushed);
+      p.patchState((s) => (s.prs[0].head = p.head));
+    }
+
+    assert.equal(next().action, "escalate");
+    assert.deepEqual(p.ask(), { waiting: null, wait: 15, answered: true });
+    assert.equal(advisorOverride(p).code, 4);
+    assert.equal(review("next", "--pr", "60", ...p.boardFlags, "--advisor-ok").code, 4);
+    p.review("risk", 5);
+    assert.equal(p.ask().waiting.round, 5);
+  });
+}
+
 test("a new head or a new review round has its own escalation wait", (t) => {
   const p = escalated(t);
   p.ask();

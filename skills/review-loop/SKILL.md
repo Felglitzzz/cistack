@@ -43,7 +43,7 @@ If the owner withdraws the advisor's permission before the round's verdict, run
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" revoke-round --pr <n>
 ```
-Run it even if the coder is still answering the preceding round. If the reviewer already started, stop that reviewer. The next review check returns to escalation once the pull request is ready, and a late verdict for the withdrawn round is refused. Follow the owner's instructions from there.
+Run it even if the coder is still answering the preceding round. If the reviewer already started, stop that reviewer. The next review check returns to escalation once the pull request is ready, and a late verdict for the withdrawn round is refused. The original escalation stays answered, even if the coder pushed in the meantime. Follow the owner's instructions from there.
 
 Say in the ticket thread when you take over at round 3. Without Discord, say all of this in the terminal.
 

@@ -63,7 +63,7 @@ import { boardStatus } from "./lib/board.mjs";
 import { CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
-import { requireAdvisorEscalation, stopWaiting } from "./lib/waiting.mjs";
+import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
@@ -222,10 +222,10 @@ function revokeOverride(opts) {
   const pr = pullRequest(opts.pr);
   const override = readCistack("overrides.json")[pr.number];
   if (override?.source !== "advisor") refuse(`Pull request #${pr.number} has no advisor override to revoke.`);
-  const { head, id } = override;
+  const { head, id, round } = override;
+  if (round !== undefined) updateStatus((status) => answerReviewEscalation(status, { ...pr, head }, round));
   if (!override.revoked) {
     saveReviewOverride(pr.number, { ...override, revoked: true });
-    stopWaiting(pr.issue);
   }
   gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_LABEL]);
   postOverrideEvent(pr, "advisor-override-revoked", { id, head }, [

@@ -55,7 +55,7 @@ import { modelFor } from "./lib/settings.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
 import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
-import { rememberEscalationAnswer, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
+import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | revoke-round --pr <n> | sweep";
 const here = dirname(fileURLToPath(import.meta.url));
@@ -340,13 +340,11 @@ function revokeRound(opts) {
     const permission = advisorPermission(status, pr.number, round);
     if (!permission) refuse("There is no outstanding advisor permission for the next review round.");
     if (permission.revoked) return;
-    status.advisorReviewRounds[pr.number] = { round, revoked: true };
+    status.advisorReviewRounds[pr.number] = { ...permission, revoked: true };
     (status.reviewRounds ??= {})[pr.number] = latest.round;
-    status.waiting = (status.waiting ?? []).filter((entry) => {
-      if (entry.kind !== "review-escalation" || entry.pr !== pr.number || entry.round !== latest.round) return true;
-      rememberEscalationAnswer(status, entry);
-      return false;
-    });
+    const escalation = permission.escalation ?? status.waiting?.find((entry) =>
+      entry.kind === "review-escalation" && entry.pr === pr.number && entry.round === latest.round);
+    if (escalation) answerReviewEscalation(status, { ...pr, head: escalation.head }, escalation.round);
   });
   return { pr: pr.number, issue: pr.issue, round, revoked: true };
 }
@@ -393,19 +391,19 @@ function next(opts) {
   const { verdicts, latest, answers } = state;
   const escalated = state.action !== "passed" && verdicts.length >= LAST_ROUND;
   const nextRound = verdicts.length + 1;
+  let permission = advisorPermission(readCistack("status.json"), pr.number, nextRound);
   if (opts.advisorOk) {
     if (!escalated) refuse("The advisor can only allow a round after a review escalation.");
-    requireAdvisorEscalation(pr, latest.round);
+    const { head, round } = requireAdvisorEscalation(pr, latest.round);
+    permission = { round: nextRound, escalation: { head, round } };
   }
   if (pr.draft) return waitForCoder(pr, state, opts);
-  const permission = advisorPermission(readCistack("status.json"), pr.number, nextRound);
-  const advisorAllowed = escalated && !opts.ownerOk &&
-    (opts.advisorOk || Boolean(permission && !permission.revoked));
+  const advisorAllowed = escalated && !opts.ownerOk && permission && !permission.revoked;
   if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
   const capped = escalated && !opts.ownerOk && !advisorAllowed;
   const action = capped ? "escalate" : state.action;
   const round = action === "review" ? verdicts.length + 1 : latest.round;
-  recordRound(pr.number, round, advisorAllowed ? { round: nextRound } : capped ? permission : null);
+  recordRound(pr.number, round, advisorAllowed || capped ? permission : null);
 
   const handler = capped ? "owner" : handlerOf(round);
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };

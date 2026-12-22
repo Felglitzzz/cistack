@@ -4,6 +4,7 @@
 
 - Review and QA block only on findings that are realistic and matter. Later review briefs name the previous commit and findings, compare the pull request's own changes, and request a full review after that commit leaves history. Live checks go to the owner as unverified QA items. Ticket writing marks criteria only the owner can check as live checks (#114).
 - Not yet confirmed live: the next real pull request reviewed past round 1 uses the narrowed brief and raises no new findings in untouched code outside the allowed exceptions.
+- Startup clears inherited Discord state and credentials before selecting the project's own bot. Listening tests fake process inspection so the suite also runs where the OS denies `ps`.
 
 ## 0.32.0
 

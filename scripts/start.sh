@@ -70,6 +70,7 @@ fi
 # machine-wide bot would log in with another project's token and hear its channels.
 # --channels takes a list, so it goes last. /cistack:wake-up has to come first.
 # Only Claude takes --channels: on Codex the coordinator's replies and what the owner types go through the terminal.
+unset DISCORD_STATE_DIR DISCORD_BOT_TOKEN
 if [ -f .cistack/discord/.env ]; then
   # The first line wins, as in the plugin. A quote would be read as part of the token, and
   # a line ending in a carriage return (CRLF) is not read at all: the plugin's pattern stops

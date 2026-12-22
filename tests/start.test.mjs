@@ -123,10 +123,11 @@ test("with Discord set up but no project bot, starts without the Discord channel
 
 test("without Discord, sets no Discord state and says nothing about it", { skip }, (t) => {
   const p = project(t, { discord: false });
-  const run = spawnSync("sh", [script], { cwd: p.root, env: p.env, encoding: "utf8" });
+  const run = spawnSync("sh", [script], { cwd: p.root, env: { ...p.env, DISCORD_STATE_DIR: "/another-project", DISCORD_BOT_TOKEN: "inherited-token" }, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stderr, "");
   assert.match(run.stdout, /^state=unset$/m);
+  assert.match(run.stdout, /^token=unset$/m);
 });
 
 // The supervisor needs node on the PATH, as cistack's scripts do. The stand-in claude answers `plugin list --json`

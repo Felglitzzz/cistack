@@ -6,7 +6,7 @@ user-invocable: false
 
 # Code review
 
-Judge the diff, not the description: the description says what the author meant, and the diff says what happened.
+Judge the diff, not the description: the description says what the author meant, and the diff says what happened. From round 2, follow the brief's scope: check the earlier findings are fixed and judge only the pull request's own changes since the last reviewed commit, excluding changes brought in from the base. Use the brief's range-diff to compare the patch series; still check conflict resolutions. A problem in code untouched since then is a note unless it is an unmet acceptance criterion, a security problem, data loss or a broken guard. If the brief says the earlier commit is no longer in history, do a full review. An empty incremental change can pass after checking the earlier findings; the empty full diff rule below still applies.
 
 ## 1. Find the head
 
@@ -33,13 +33,15 @@ When the call fails, or the files differ (an empty list included), it did not re
 
 ## 4. Score the checklist
 
-Each item passes or fails. Score all five.
+Each item passes or fails. Score all five. An item fails only on a finding: realistic, and it matters, as the glossary defines it. It matters when something the owner uses stops working or does the wrong thing, data is lost or wrong, a merge, push or write guard does the wrong thing, or one of the ticket's own acceptance criteria isn't met. Everything else is a note. Security and standards keep their rules below. A problem needing two or more unusual events back to back is a note unless it is a vulnerability or loses data.
+
+A criterion written "Live check: …" or "Live check, recorded on the pull request: …" is a live check for the owner. Pass it when the code for it is in place; never fail the item on the live check. QA records it as unverified for the owner's unverified acceptance (ADR 0005).
 
 **Only a realistic problem fails an item.** Realistic means likely to happen in the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. A platform the project doesn't run on (Windows line endings for an owner on macOS), a crash or restart within a narrow timing window, and a sequence of actions nobody would take are not realistic. The owner doesn't want picky reviews: a round spent on a case they will never meet costs time and delays the merge. Every finding states the realistic way the problem happens: who does what, on which setup. If you can't say it, it is not a finding. A rare or theoretical case goes in `notes` (step 6): it fails nothing and the coder is never sent it. The exception is `security`: any exploitable vulnerability fails it, however unlikely the attack.
 
 | Item | Fails when |
 |---|---|
-| `ticket criteria` | An acceptance criterion is unmet, partly met, or has no test where a test could show it. Or the diff does something nobody asked for. Quote the ticket or spec line. |
+| `ticket criteria` | One of the ticket's own acceptance criteria is unmet. Quote that criterion. A partly met criterion blocks only when the behavior it describes doesn't work; a small gap with the behavior working is a note. A general spec line beyond the ticket's criteria is judged like any other problem. |
 | `correctness` | The new or changed code does the wrong thing for some input, state or timing, whether or not a criterion names it: wrong logic, an empty, missing or boundary value, a race, or a failure path nobody handles. Also a step that can run again (a retry, a wake-up, a cleanup after a hand merge): check it against the state other steps record in between, and a realistic re-run that undoes that state (adds back a label another step removed, recreates a worktree another step cleaned up) fails it. |
 | `standards` | The diff breaks a documented standard (cite the file and rule), uses a word the glossary says to avoid, or contradicts an ADR. Or it breaks a SOLID principle or a clean-code practice, such as a smell below, with a real maintenance cost you can describe. Taste alone never fails it. |
 | `security` | Either check in step 3 finds a vulnerability someone could use. |
@@ -75,7 +77,7 @@ Write this JSON with the Write tool to the file your brief names (an absolute pa
 }
 ```
 
-`notes` is optional. Each note is a case you saw that is not realistic: it is posted under its own heading, the score counts only the five items, and the coder is not sent it. A verdict whose five items pass, with notes, is a pass. Never use a note to hold back a problem that is realistic: that is a finding.
+`notes` is optional. Each note is a problem below the finding bar above: it is posted under its own heading, the score counts only the five items, and the coder is not sent it. A verdict whose five items pass, with notes, is a pass. A realistic problem that matters is a finding, subject to the later-round scope above.
 
 It posts the labeled comment on the pull request, removes the file (and any other verdict file left for this pull request) and your round's worktree, and prints the score. If it refuses, it says why: fix the file and run it again. If the head has moved, report `BLOCKED` and say so: the coordinator starts a new review of the new head.
 

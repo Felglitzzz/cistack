@@ -46,6 +46,8 @@ A mechanical change that touches the whole codebase at once, such as renaming a 
 
 Every acceptance criterion is a behavior QA can observe by running the project: "exporting an empty report downloads a file with only the header row", not "export handles edge cases".
 
+Write a criterion only the owner can check as "Live check: …". Review passes it when the code is in place; QA marks it unverified as a live check for the owner.
+
 Criteria cover only behavior likely in the owner's real use of the target project: **realistic**, by the glossary's word, the same bar `cistack:code-review` and `cistack:evidence` apply. A reviewer judges the pull request against each criterion and QA runs each one, so a criterion for a rare or theoretical case (a platform the project doesn't run on, a crash inside a narrow timing window, a sequence of actions nobody would take) makes a coder build, and a reviewer and QA check, what the owner will never meet. Keep those cases out of the tickets.
 
 A criterion for a check that matches text (shell commands, file contents, names) lists the spellings and cases it must catch and those it need not, so a review judges it against that list and not against every spelling someone could invent. For example: "refuses `git push --force` and `git push -f`; need not catch a command built from a variable or an alias".

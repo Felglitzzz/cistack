@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.37.0
+
+- Start Codex as the native interactive CLI with the coordinator's model and wake-up prompt, generated helper roles, project caches and a workspace-write fence. The supervisor checks current hook approvals before launching the coordinator and restarts it on request (#118).
+- The engine steps describe native Codex subagents, follow-up and queued reports. Native PostCompact queues reconciliation to the recorded coordinator session.
+- Unverified live: a real coder installs dependencies, commits, pushes and opens its pull request while the guard refuses writes outside its worktree; helpers ending on errors or usage limits wake the coordinator; long sessions keep starting new helpers.
+
 ## 0.36.0
 
 - The owner can opt a ticket out of QA (ADR 0007, glossary term **QA waiver**). `merge.mjs waive-qa --issue <ticket> --reason "<one line>"`, only on the owner's own message to the coordinator, keeps the waiver in `.cistack/qa-waivers.json`, comments on the ticket and labels it `qa-waived`. It can be given before the pull request exists, and it holds for every head of the ticket's pull request, a push and a rebase included. The pull request still needs the reviewer's pass. With no QA report on the head, `qa.mjs next` says `passed` with `waived` and the reason, and `merge.mjs next` and the merge guard count QA as passed; a QA run the owner asks for after all decides with its report, as for any pull request. A second waiver for the same ticket is refused, and a `qa-waived` label alone counts for nothing.

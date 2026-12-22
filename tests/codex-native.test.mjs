@@ -11,6 +11,21 @@ const run = (p, file, args = [], input, env = {}) => spawnSync(process.execPath,
   cwd: p.repo, encoding: "utf8", input: JSON.stringify(input), env: { ...process.env, ...p.ghEnv, ...env },
 });
 
+test("native coordinator compaction queues reconciliation to its recorded session", t => {
+  const p = project(t);
+  const bin = join(p.root, "bin");
+  mkdirSync(bin);
+  const log = join(p.root, "compact-queue.json");
+  writeFileSync(join(bin, "codex"), `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; writeFileSync(process.env.QUEUE_LOG, JSON.stringify(process.argv.slice(2)));\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  writeFileSync(join(p.repo, ".cistack/codex-coordinator.json"), JSON.stringify({ session_id: "native-coordinator" }));
+  const result = run(p, join(hooks, "after-compaction.mjs"), [], { cwd: p.repo, hook_event_name: "PostCompact", session_id: "native-coordinator" }, { PATH: `${bin}:${process.env.PATH}`, QUEUE_LOG: log });
+  assert.equal(result.status, 0, result.stderr);
+  const args = JSON.parse(readFileSync(log));
+  assert.deepEqual(args.slice(0, 4), ["queue", "--thread", "native-coordinator", "--message"]);
+  assert.match(args[4], /Reconcile/);
+});
+
 test("R1-1 app-server QA patches its recorded temp worktree; native agent_type takes precedence", (t) => {
   const p = project(t);
   const qa = join(p.root, "system-temp-qa");

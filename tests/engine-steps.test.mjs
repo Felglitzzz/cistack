@@ -15,8 +15,9 @@ test("the page of engine steps exists, and gives Claude's steps and Codex's for 
   assert.match(page, /## Message a running agent/);
   assert.match(page, /\*\*Claude\*\*: the Agent tool/);
   assert.match(page, /\*\*Claude\*\*: SendMessage/);
-  for (const role of ["coder", "reviewer", "qa"]) assert.match(page, new RegExp(`session\\.mjs" start --role ${role} `), role);
-  assert.match(page, /session\.mjs" send --session <agent> --file <path>/);
+  for (const role of ["coder", "reviewer", "qa"]) assert.ok(page.includes(`\`${role}\``), role);
+  assert.match(page, /Codex's follow-up/);
+  assert.match(page, /queued message/);
   assert.match(page, /session\.mjs" engine/);
 });
 
@@ -39,7 +40,7 @@ test("on Claude the skills still start agents with the Agent tool and message th
 
 test("the page gives the advisor's and the teacher's Codex sessions, and what the teacher posts on each engine", () => {
   const page = read("docs/engine-steps.md");
-  for (const role of ["advisor", "teacher"]) assert.match(page, new RegExp(`session\\.mjs" start --role ${role} `), role);
+  for (const role of ["advisor", "teacher"]) assert.ok(page.includes(`\`${role}\``), role);
   assert.doesNotMatch(page, /have no Codex session yet/);
 });
 

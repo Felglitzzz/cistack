@@ -1,167 +1,62 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const here = dirname(fileURLToPath(import.meta.url));
-const checkout = resolve(here, "..");
-const supervisor = join(checkout, "scripts/supervisor.mjs");
-const fakeCodex = join(here, "fakes/codex.mjs");
-
-// A target project with Codex models set, and a stand-in `codex` first on the PATH. The folder's name is short:
-// a unix socket's path can't be long.
-function project(t, { reply = "ok", slow, models = { coordinator: "gpt-5.6-terra" } } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cx-")));
-  const children = [];
-  t.after(async () => {
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-  });
-  execFileSync("git", ["init", "-q", "-b", "main", root]);
+function project(t, extra = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cx-native-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
   mkdirSync(join(root, ".cistack"));
-  if (models) writeFileSync(join(root, ".cistack/settings.json"), JSON.stringify({ codexModels: models }));
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "${fakeCodex}" "$@"\n`);
-  chmodSync(join(bin, "codex"), 0o755);
-  const log = join(root, "codex.log");
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_CODEX_LOG: log, FAKE_CODEX_REPLY: reply, ...(slow ? { FAKE_CODEX_SLOW: slow } : {}) };
-  delete env.DISCORD_STATE_DIR;
-  const received = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-  const turns = () => received().filter((m) => m.method === "turn/start");
-  const settle = async (done, what) => {
-    for (let i = 0; i < 100; i++) {
-      if (done()) return;
-      await sleep(30);
-    }
-    assert.fail(`Waited for ${what}. The app-server was sent: ${JSON.stringify(received().map((m) => [m.method, m.params?.input?.[0]?.text?.slice(0, 40)]))}`);
-  };
-  // `stdin` is what the test types; "ignore" gives the supervisor a closed stdin, as a start with no terminal has.
-  const start = (extra = [], { stdin = "pipe" } = {}) => {
-    const child = spawn(process.execPath, [supervisor, "codex", ...extra], { cwd: root, env, stdio: [stdin, "pipe", "pipe"] });
-    children.push(child);
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    const closed = new Promise((done) => child.on("close", (code) => done({ code, stdout, stderr })));
-    return { child, closed, stdout: () => stdout, stderr: () => stderr, type: (line) => child.stdin.write(`${line}\n`) };
-  };
-  return { root, start, received, turns, settle };
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, ".cistack/settings.json"), JSON.stringify({ codexModels: Object.fromEntries(["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"].map(r => [r, "test-model"])) }));
+  writeFileSync(join(root, "bin/codex"), `#!${process.execPath}
+import { appendFileSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { codexHooks } from ${JSON.stringify(join(checkout, "scripts/lib/codex-hooks.mjs"))};
+if (process.argv[2] === 'app-server') {
+ createInterface({input:process.stdin}).on('line', line => {
+  const m=JSON.parse(line); if(m.id===undefined)return;
+  const hooks=Object.entries(codexHooks().hooks).flatMap(([event,groups])=>groups.flatMap(g=>g.hooks.map(h=>({...h,eventName:event[0].toLowerCase()+event.slice(1),sourcePath:process.cwd()+'/.codex/hooks.json',matcher:g.matcher,enabled:true,trustStatus:h.statusMessage===process.env.BAD_HOOK?'modified':'trusted'}))));
+  console.log(JSON.stringify({id:m.id,result:m.method==='hooks/list'?{data:[{cwd:process.cwd(),hooks,errors:[]}]}:{}}));
+ });
+} else {
+ appendFileSync('native.log',JSON.stringify({args:process.argv.slice(2),env:process.env,role:readFileSync('.codex/agents/coder.toml','utf8')})+'\\n');
+ if(process.env.RESTART && !existsSync('restarted')) {writeFileSync('restarted','');writeFileSync('.cistack/restart-request','{}');}
+}
+`);
+  chmodSync(join(root, "bin/codex"), 0o755);
+  const run = () => spawnSync("sh", [join(checkout, "scripts/start.sh"), "--engine", "codex"], { cwd: root, env: { ...process.env, PATH: join(root, "bin") + ":" + process.env.PATH, ...extra }, encoding: "utf8", timeout: 20000 });
+  return { root, run, runs: () => readFileSync(join(root, "native.log"), "utf8").trim().split("\n").map(JSON.parse) };
 }
 
-test("the Codex coordinator opens on its Codex model with full access in the project, and is sent the wake-up skill", async (t) => {
-  const p = project(t);
-  const run = p.start();
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  const started = p.received().find((m) => m.method === "thread/start").params;
-  assert.equal(started.model, "gpt-5.6-terra");
-  assert.equal(started.cwd, p.root);
-  assert.equal(started.sandbox, "danger-full-access");
-  assert.equal(started.approvalPolicy, "never");
-
-  const text = p.turns()[0].params.input[0].text;
-  assert.match(text, /# Wake up/, "the wake-up skill");
-  assert.match(text, /Reconcile with GitHub/);
-  assert.match(text, /You are the coordinator of a cistack team/, "and the coordinator's instructions, which a Codex session has no agent definition for");
-  assert.equal(text.includes("${CLAUDE_PLUGIN_ROOT}"), false, "a Codex session has no plugin root: the scripts are named by path");
-  assert.match(text, new RegExp(`node "${checkout}/scripts/discord\\.mjs" listening`));
-  assert.equal(text.includes("name: wake-up"), false, "no frontmatter");
-  run.child.kill();
+test("each unapproved current hook prevents an interactive Codex launch", async t => {
+  for (const hook of ["guard-merge", "guard-push", "guard-writes", "after-compaction", "codex-session-start", "codex-subagent-stop"]) {
+    const p = project(t, { BAD_HOOK: hook });
+    const result = p.run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /\/hooks/);
+    assert.ok(result.stderr.includes(hook));
+    assert.equal(existsSync(join(p.root, "native.log")), false);
+  }
 });
 
-test("the coordinator's own models in the settings are used when none is given, and without one the supervisor says how to set one", async (t) => {
-  const p = project(t, { models: null });
-  const run = p.start();
-  const { code, stderr } = await run.closed;
-  assert.equal(code, 1);
-  assert.match(stderr, /No Codex model is set for coordinator/);
-  assert.equal(p.turns().length, 0);
-});
-
-test("the coordinator's reply is printed in the terminal", async (t) => {
-  const p = project(t, { reply: "Nothing in progress. Ready for work." });
-  const run = p.start();
-  await p.settle(() => run.stdout().includes("Nothing in progress. Ready for work."), "the reply on stdout");
-  run.child.kill();
-});
-
-test("a line typed in the terminal reaches the coordinator as a turn, as the owner wrote it", async (t) => {
-  const p = project(t);
-  const run = p.start();
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  await p.settle(() => run.stdout().includes("ok"), "the wake-up reply");
-  run.type("build #12 please");
-  await p.settle(() => p.turns().length === 2, "the typed line's turn");
-  const turn = p.turns()[1].params;
-  assert.equal(turn.threadId, "thr_1", "the coordinator's thread");
-  assert.equal(turn.input[0].text, "build #12 please");
-  assert.equal(turn.approvalPolicy, "never");
-  assert.deepEqual(turn.sandboxPolicy, { type: "dangerFullAccess" });
-  run.child.kill();
-});
-
-test("a line typed while the coordinator is mid-turn waits for that turn to end, and lines keep their order", async (t) => {
-  const p = project(t, { slow: "thr_1" });
-  const run = p.start();
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  run.type("first");
-  run.type("second");
-  await sleep(150);
-  assert.equal(p.turns().length, 1, "the wake-up turn is still running (400 ms)");
-  await p.settle(() => p.turns().length === 2, "the first line's turn");
-  assert.equal(p.turns()[1].params.input[0].text, "first");
-  await p.settle(() => p.turns().length === 3, "the second line's turn");
-  assert.equal(p.turns()[2].params.input[0].text, "second");
-  run.child.kill();
-});
-
-test("an empty line is no message", async (t) => {
-  const p = project(t);
-  const run = p.start();
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  run.type("");
-  run.type("   ");
-  await sleep(200);
-  assert.equal(p.turns().length, 1);
-  run.child.kill();
-});
-
-test("with no terminal to type in (stdin closed) the supervisor still runs the coordinator", async (t) => {
-  const p = project(t);
-  const run = p.start([], { stdin: "ignore" });
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  await sleep(300);
-  assert.equal(run.child.exitCode, null, "still running");
-  assert.match(run.stdout(), /ok/);
-  run.child.kill();
-});
-
-test("it records Codex as the engine that ran, and itself while it runs", async (t) => {
-  const p = project(t);
-  const run = p.start();
-  await p.settle(() => p.turns().length === 1, "the wake-up turn");
-  assert.equal(JSON.parse(readFileSync(join(p.root, ".cistack/engine.json"), "utf8")).engine, "codex");
-  const held = JSON.parse(readFileSync(join(p.root, ".cistack/supervisor.json"), "utf8"));
-  assert.equal(held.pid, run.child.pid);
-  assert.equal(held.engine, "codex");
-  run.child.kill("SIGTERM");
-  await run.closed;
+test("native coordinator inherits terminal, fence, models, brief and caches and restarts", t => {
+  const p = project(t, { RESTART: "1" });
+  const result = p.run();
+  assert.equal(result.status, 0, result.stderr);
+  const runs = p.runs();
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs[0].args, runs[1].args);
+  const args = runs[0].args;
+  for (const value of ["workspace-write", "never", "test-model", p.root, join(p.root, ".git"), realpathSync(tmpdir()), "sandbox_workspace_write.network_access=true"]) assert.ok(args.includes(value), value);
+  assert.match(args.at(-1), /# Wake up/);
+  assert.match(args.at(-1), /You are the coordinator/);
+  assert.match(runs[0].role, /model = "test-model"/);
+  for (const key of ["npm_config_cache", "npm_config_store_dir", "YARN_CACHE_FOLDER", "PIP_CACHE_DIR"]) assert.ok(runs[0].env[key].startsWith(join(p.root, ".cistack/cache/")));
   assert.equal(existsSync(join(p.root, ".cistack/supervisor.json")), false);
-  assert.equal(JSON.parse(readFileSync(join(p.root, ".cistack/engine.json"), "utf8")).engine, "codex", "the last engine used stays");
-});
-
-test("the coordinator's model can be given, and a brief file replaces the wake-up text", async (t) => {
-  const p = project(t);
-  const brief = join(p.root, ".cistack/own-brief.txt");
-  writeFileSync(brief, "Say hello.");
-  const run = p.start(["--coordinator-model", "gpt-other", "--coordinator-brief-file", brief]);
-  await p.settle(() => p.turns().length === 1, "the first turn");
-  assert.equal(p.received().find((m) => m.method === "thread/start").params.model, "gpt-other");
-  assert.equal(p.turns()[0].params.input[0].text, "Say hello.");
-  run.child.kill();
 });

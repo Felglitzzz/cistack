@@ -11,10 +11,11 @@
 
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { codexHooks } from "../../scripts/lib/codex-hooks.mjs";
 
 if (process.argv[2] !== "app-server") {
-  console.error("fake codex: only `app-server` is stood in for");
-  process.exit(2);
+  appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ method: "native", args: process.argv.slice(2) }) + "\n");
+  process.exit(0);
 }
 
 const log = (message) => process.env.FAKE_CODEX_LOG && appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(message) + "\n");
@@ -49,6 +50,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (id === undefined) return;
   if (method === "initialize") return reply(id, { userAgent: "fake-codex/0.0" });
   if (!initialized) return refuse(id, "Not initialized");
+  if (method === "hooks/list") return reply(id, { data: [{ cwd: process.cwd(), errors: [], hooks: Object.entries(codexHooks().hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.map(hook => ({ ...hook, eventName: event[0].toLowerCase() + event.slice(1), sourcePath: process.cwd() + "/.codex/hooks.json", matcher: group.matcher, enabled: true, trustStatus: "trusted" })))) }] });
   if (method === "thread/start") {
     const threadId = `thr_${++threads}`;
     reply(id, { thread: { id: threadId, sessionId: threadId, ephemeral: false }, model: params.model, cwd: params.cwd });

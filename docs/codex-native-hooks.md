@@ -1,6 +1,6 @@
 # Codex role files and wake-up hooks
 
-Run `node scripts/codex-agents.mjs` in the target project before starting or restarting native Codex. It generates `.codex/agents/<role>.toml` for coder, reviewer, QA, advisor and teacher, using the instructions in cistack's agent definitions and the models in the target project's settings. Set all five Codex models first with `node scripts/settings.mjs set --engine codex --model role=model`. A changed model applies from the next restart. Wiring generation into native CLI startup belongs to the native startup ticket; the existing app-server path remains in place meanwhile.
+`sh scripts/start.sh --engine codex` regenerates `.codex/agents/<role>.toml` before every start and restart, using cistack's agent definitions and the project's Codex models. Set all five helper models and the coordinator model first with `node scripts/settings.mjs set --engine codex --model role=model`. A changed model applies from the next restart. You can also generate the files explicitly with `node scripts/codex-agents.mjs`. The legacy app-server path remains available through `supervisor.mjs serve`.
 
 `node scripts/session.mjs install-hooks` installs the guards, PostCompact hook, SessionStart hook and SubagentStop hook. Approve the project and these hooks in Codex's `/hooks` screen.
 

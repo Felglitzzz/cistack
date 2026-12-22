@@ -7,7 +7,7 @@
 #   --permission-mode auto  ask far less often (extra flags can override it)
 #   caffeinate -i           on macOS, no idle sleep (a closed lid still sleeps)
 #   supervisor.mjs          runs the coordinator, so it can restart itself when idle (ADR 0004), and on Codex
-#                           holds the app-server
+#                           starts its native interactive CLI
 set -eu
 
 # Run from a cistack checkout, load that checkout rather than an installed copy.
@@ -111,7 +111,7 @@ fi
 
 # The supervisor (scripts/supervisor.mjs). On Claude it runs the coordinator in a loop: when the coordinator leaves a
 # restart request in .cistack/ and ends, it starts a new session with wake-up (ADR 0004). On Codex it holds the
-# app-server and the coordinator's session. From a cistack checkout it is beside this script. A copy in .cistack/
+# native interactive CLI. From a cistack checkout it is beside this script. A copy in .cistack/
 # has no checkout beside it, so it is the installed plugin's. Without node (cistack's scripts need it anyway) or
 # without the plugin installed, a Claude coordinator runs on its own, as before, and never restarts itself;
 # Codex can't run without it.

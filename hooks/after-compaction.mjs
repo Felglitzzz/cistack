@@ -13,6 +13,7 @@
 // not the coordinator's. Anything it can't read adds nothing too.
 
 import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { sessionOf } from "../scripts/lib/codex-sessions.mjs";
@@ -45,6 +46,13 @@ const root = rootOf(input.cwd) ?? rootOf(process.env.CLAUDE_PROJECT_DIR);
 if (!root || !existsSync(join(root, "docs/agents/issue-tracker.md"))) process.exit(0);
 
 if (codex) {
+  if (!input.agent_type && existsSync(join(root, ".cistack/codex-coordinator.json"))) {
+    try {
+      const coordinator = JSON.parse(readFileSync(join(root, ".cistack/codex-coordinator.json"), "utf8"));
+      if (coordinator.session_id === input.session_id) execFileSync("codex", ["queue", "--thread", input.session_id, "--message", RECONCILE_INSTRUCTIONS], { timeout: 5000, stdio: "ignore" });
+    } catch { /* A hook must never block compaction. */ }
+    process.exit(0);
+  }
   // A Codex event has no agent type: the supervisor recorded the session's role under its id. A session
   // nobody recorded, or one that can't be read, is not the coordinator's.
   process.chdir(root);

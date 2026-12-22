@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The supervisor: a long-running process, with no model, that holds a Codex app-server and lets
+// Native `codex` and `claude` commands run their interactive CLI in the shared restart loop.
+// The legacy `serve` command below holds a Codex app-server and lets
 // scripts start Codex sessions through a local socket in .cistack/ (glossary: Supervisor).
 // Run it inside the target project.
 //
@@ -18,10 +19,9 @@
 // so it can't be allowed to start a session with another role or place (ADR 0009).
 //
 //   node scripts/supervisor.mjs codex [--coordinator-model <name>] [--coordinator-brief-file <path>]
-//     What `start.sh --engine codex` runs: `serve`, and the coordinator's first turn is its instructions
-//     (agents/coordinator.md) and the wake-up skill, with the plugin's folder written into their script paths,
-//     unless a brief file is given. The terminal shows each message the coordinator writes, and a line typed in it
-//     reaches the coordinator as a turn, queued behind the one it is in. It records itself in
+//     What `start.sh --engine codex` runs: the native CLI (lib/codex-loop.mjs). Hooks must be trusted.
+//     The coordinator's prompt contains its instructions and the wake-up skill, with absolute script paths.
+//     Codex owns the terminal and its slash commands. The supervisor records itself in
 //     .cistack/supervisor.json while it runs, and Codex as the last engine used in .cistack/engine.json.
 //   node scripts/supervisor.mjs claude <claude arguments>...
 //     Runs the coordinator as `claude <arguments>` in this terminal, in a loop (scripts/lib/claude-loop.mjs):
@@ -48,6 +48,11 @@ const [command, ...flags] = process.argv.slice(2);
 if (command === "claude") {
   const { runClaude } = await import("./lib/claude-loop.mjs");
   process.exit(await runClaude(flags));
+}
+if (command === "codex") {
+  const { runCodex } = await import("./lib/codex-loop.mjs");
+  try { process.exit(await runCodex(flags)); }
+  catch (error) { die(error.message); }
 }
 const given = {};
 for (let i = 0; i < flags.length; i += 2) {

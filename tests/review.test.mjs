@@ -947,7 +947,13 @@ test("a rebase that kept the change sends the head back to the reviewer, whose b
   p.ok(p.post(verdict()));
   assert.equal(p.next().action, "passed");
   rebase(p);
+  writeFileSync(join(p.repo, ".cistack/engine.json"), JSON.stringify({ engine: "codex" }));
+  writeFileSync(join(p.repo, ".cistack/settings.json"), JSON.stringify({ codexModels: { reviewer: "gpt-5.6-terra" } }));
   const json = p.next();
+  assert.equal(json.model, "gpt-5.6-terra");
+  assert.ok(json.verdictFile);
+  assert.match(json.postCommand, /post --pr 60/);
+  assert.match(json.brief, /coordinator posts/);
   assert.deepEqual([json.round, json.action], [2, "review"]);
   assert.ok(json.brief.includes(`This head is a rebase of \`${HEAD}\``), json.brief);
   assert.ok(json.brief.includes(`log -p ${HEAD}..origin/main`), json.brief);

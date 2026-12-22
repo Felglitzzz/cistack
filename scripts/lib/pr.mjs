@@ -87,7 +87,7 @@ export const unverifiedAcceptance = (pr) => {
   const report = qaReport(pr);
   const sameReport = given?.report !== undefined
     ? given.report === qaReportNumber(pr)
-    : report?.head === given?.head;
+    : report?.head === given?.head && records(pr, "qa").filter((r) => r.head === given.head).length === 1;
   return given && covers(pr, given.head) && sameReport ? given : null;
 };
 

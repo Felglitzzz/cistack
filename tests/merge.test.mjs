@@ -485,6 +485,10 @@ for (const reconciliation of ["review", "merge"]) {
     assert.deepEqual(p.labels(), []);
     assert.deepEqual(p.comments().at(-1), historicalComment);
     assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
+    p.patchState((s) => (s.prs[0].head = p.head));
+    p.qa();
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+    p.patchState((s) => (s.prs[0].head = pushed));
     p.review("risk", 5);
     assert.equal(advisorOverride(p).code, 4);
     p.review([], 6);

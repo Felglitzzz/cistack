@@ -3,7 +3,7 @@
 
 import { refuse } from "./cli.mjs";
 import { gh, ghJson } from "./gh.mjs";
-import { readCistack } from "./project.mjs";
+import { readCistack, writeCistack } from "./project.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
@@ -68,6 +68,12 @@ export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";
 
 // The label reflects the current head. The override comment stays as its record.
 export function reconcileAdvisorOverrideLabel(pr) {
+  const overrides = readCistack("overrides.json");
+  const given = overrides[pr.number];
+  if (given?.score !== undefined && given.head !== pr.head && !given.revoked) {
+    given.revoked = true;
+    writeCistack("overrides.json", overrides);
+  }
   if (pr.labels.some(({ name }) => name === ADVISOR_OVERRIDE_LABEL) && !advisorOverride(pr)) {
     gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_OVERRIDE_LABEL]);
   }

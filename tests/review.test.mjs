@@ -11,6 +11,14 @@ const script = resolve(here, "../scripts/review.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
+test("wake-up retries a consultation whose advisor session was lost, preserving the original wait", () => {
+  for (const file of ["../skills/wake-up/SKILL.md", "../agents/coordinator.md"]) {
+    const instructions = readFileSync(resolve(here, file), "utf8");
+    assert.match(instructions, /lost advisor session[\s\S]*?--again yes/);
+    assert.match(instructions, /original `askedAt`/);
+  }
+});
+
 // The pull request's head and a later push are real commits, so a reviewer's worktree can be detached at them.
 // Their dates are fixed, so every project's repository has the same ids.
 const DATED = { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };

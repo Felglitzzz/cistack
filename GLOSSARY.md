@@ -25,7 +25,7 @@ The whole team moving from the engine that is running out to the other one, by i
 _Avoid_: failover, fallback
 
 **Supervisor**:
-The process, with no model of its own, that runs the coordinator on the current engine and carries out each engine switch.
+The process, with no model of its own, that starts the engine's own interactive CLI with the coordinator, restarts it, carries out each engine switch, and on Codex holds the project bot and queues the owner's messages to the coordinator. It never starts or messages helpers: the coordinator does, through the engine's own subagents.
 _Avoid_: watchdog, launcher
 
 ## Work

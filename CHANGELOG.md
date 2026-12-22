@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.0
+
+- The owner can opt a ticket out of QA (ADR 0007, glossary term **QA waiver**). `merge.mjs waive-qa --issue <ticket> --reason "<one line>"`, only on the owner's own message to the coordinator, keeps the waiver in `.cistack/qa-waivers.json`, comments on the ticket and labels it `qa-waived`. It can be given before the pull request exists, and it holds for every head of the ticket's pull request, a push and a rebase included. The pull request still needs the reviewer's pass. With no QA report on the head, `qa.mjs next` says `passed` with `waived` and the reason, and `merge.mjs next` and the merge guard count QA as passed; a QA run the owner asks for after all decides with its report, as for any pull request. A second waiver for the same ticket is refused, and a `qa-waived` label alone counts for nothing.
+- A rebase goes back to the reviewer, and QA's result carries over (ADR 0008). After `merge.mjs rebase`, the reviewer's pass no longer counts for the new head: `review.mjs next` starts a round whose brief says the head is a rebase of the passed one, and to judge correctness against what the base gained (`git log -p <old head>..origin/<base>`). That round counts toward neither the round limit nor the advisor's offer. When the change itself is the same (`qaCarriesOver`, formerly `reviewCarriesOver`), QA's report and any unverified acceptance of it carry over to the new head; otherwise QA runs again, as before.
+- The merge-loop and QA-loop skills say how. A waived ticket's criteria get no QA evidence, so at sign-off they need the coordinator's evidence or are listed as missing.
+
+
 ## 0.35.0
 
 - After an unanswered review escalation (#45), the advisor can allow one more review round or accept the score for the current commit if security passed. The review comment credits the advisor for an extra round. An override records the score and reason, adds the `advisor-override` label, expires on a push or rebase, and still requires QA to pass the head before merge.

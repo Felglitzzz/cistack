@@ -715,7 +715,9 @@ test("an unverified run says how the owner accepts its unverified items, naming 
   assert.match(json.accept, /only on the owner's own message/i);
   assert.match(json.accept, /merge\.mjs" accept --pr 60 --items "C1,C2,End-to-end" --reason "<the owner's reason, in one line>"/);
   assert.match(json.accept, /--live "<how to confirm it live after the merge>"/);
-  assert.match(json.accept, /this head commit only/i);
+  assert.match(json.accept, /new push ends the acceptance/i);
+  assert.match(json.accept, /rebase that kept the change carries it over with the accepted report/i);
+  assert.match(json.accept, /replacement QA report needs a fresh acceptance/i);
 });
 
 test("once the owner has accepted every unverified item, next leads on to the merge, for that head only", (t) => {

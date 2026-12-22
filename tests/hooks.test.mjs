@@ -333,8 +333,8 @@ test("hooks.json wires the three guards to the tools they guard", () => {
   for (const [, file] of wired) assert.ok(existsSync(join(hooks, file)), file);
 });
 
-// Codex's events: no agent type, and the session's id is the thread id, which the supervisor
-// recorded with the session's role in .cistack/codex-sessions.json when a script started it.
+// Native Codex events carry agent_type. The fixture helper assigns those types;
+// obsolete session records remain as decoys to catch accidental registry lookups.
 const patch = (...lines) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
 
 function codexFire(p, hook, { patch: text, path, command, tool = "apply_patch", session = "thr_coder1", cwd = p.worktree } = {}) {
@@ -343,11 +343,19 @@ function codexFire(p, hook, { patch: text, path, command, tool = "apply_patch", 
   event.tool_input = { command: command ?? text ?? event.tool_input.command };
   if (session === null) delete event.session_id;
   else event.session_id = session;
+  event.agent_type = p.nativeRoles?.[session];
   const r = spawnSync(process.execPath, [join(hooks, `guard-${hook}.mjs`)], { cwd, encoding: "utf8", input: JSON.stringify(event), env: { ...process.env, ...p.ghEnv } });
   return { code: r.status, stderr: r.stderr, stdout: r.stdout };
 }
 
 const registerSession = (p, id, record) => {
+  p.nativeRoles ??= {};
+  p.nativeRoles[id] = record.role === "coordinator" ? undefined : record.role;
+  const statusFile = join(p.repo, ".cistack/status.json");
+  const status = JSON.parse(readFileSync(statusFile, "utf8"));
+  status.agents ??= [];
+  status.agents.push(record);
+  writeFileSync(statusFile, JSON.stringify(status));
   const file = join(p.repo, ".cistack/codex-sessions.json");
   const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   mkdirSync(join(p.repo, ".cistack"), { recursive: true });
@@ -392,7 +400,7 @@ test("the write guard refuses a Codex coder's apply_patch that touches a file ou
   }
   const logged = refusals(p);
   assert.equal(logged.length, outside.length);
-  assert.deepEqual([logged[0].hook, logged[0].tool, logged[0].agent, logged[0].detail], ["writes", "apply_patch", "cistack:coder", join(p.repo, "app.js")]);
+  assert.deepEqual([logged[0].hook, logged[0].tool, logged[0].agent, logged[0].detail], ["writes", "apply_patch", "coder", join(p.repo, "app.js")]);
   assert.equal(existsSync(join(p.repo, ".cistack/refusals.log")), true);
 });
 
@@ -419,12 +427,12 @@ test("an apply_patch event with no cistack role is refused outside the main chec
   assert.equal(refusals(p).length, 7);
 });
 
-test("a Codex coordinator session writes anywhere, and a Codex reviewer session only in .cistack/review/", (t) => {
+test("a native coordinator patch stays in the project, and a reviewer patch only in .cistack/review/", (t) => {
   const p = project(t);
   registerSession(p, "thr_coord", { name: "coordinator", role: "coordinator", worktree: p.repo });
   registerSession(p, "thr_rev", { name: "reviewer-1", role: "reviewer", worktree: p.repo });
   const elsewhere = patch("*** Add File: /tmp/cistack-coordinator.txt", "+x");
-  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 0);
+  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 2);
   const verdict = patch(`*** Add File: ${join(p.repo, ".cistack/review/acme-widgets-pr60-r1.json")}`, "+{}");
   assert.equal(codexFire(p, "writes", { patch: verdict, session: "thr_rev", cwd: p.repo }).code, 0);
   const other = codexFire(p, "writes", { patch: patch(`*** Add File: ${join(p.repo, "app.js")}`, "+x"), session: "thr_rev", cwd: p.repo });
@@ -432,7 +440,7 @@ test("a Codex coordinator session writes anywhere, and a Codex reviewer session 
   assert.match(other.stderr, /\.cistack\/review/);
 });
 
-test("the write guard takes a Codex QA session's worktree from its session, not the status file", (t) => {
+test("the write guard takes a native QA worktree from the status file", (t) => {
   const p = project(t);
   const qaTree = join(p.root, "cistack-qa-x", "pr-60");
   mkdirSync(qaTree, { recursive: true });
@@ -497,13 +505,12 @@ test("a Codex shell event from any session that pushes to the base branch is ref
   }
 });
 
-test("a corrupt session registry refuses the call rather than letting it through", (t) => {
+test("native coordinator events ignore the obsolete session registry", (t) => {
   const p = project(t);
   mkdirSync(join(p.repo, ".cistack"), { recursive: true });
   writeFileSync(join(p.repo, ".cistack/codex-sessions.json"), "{ not json");
-  const r = codexFire(p, "writes", { patch: patch("*** Add File: export.js", "+x") });
-  assert.equal(r.code, 2);
-  assert.match(r.stderr, /Couldn't verify/);
+  const r = codexFire(p, "writes", { patch: patch("*** Add File: export.js", "+x"), cwd: p.repo });
+  assert.equal(r.code, 0);
 });
 
 test("Claude Code's Write and Edit events are judged as before, whatever the session registry holds", (t) => {

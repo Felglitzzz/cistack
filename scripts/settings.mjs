@@ -68,8 +68,10 @@ if (command === "show") {
 } else if (command === "restart-size" && args.length === 0) {
   console.log(restartSizeNow());
 } else if (command === "set") {
-  saveSettings(parseSet(args));
+  const changes = parseSet(args);
+  saveSettings(changes);
   console.log(JSON.stringify(readSettings(), null, 2));
+  if (Object.keys(changes.codexModels ?? {}).length) console.error("Codex model changes apply from the next restart.");
 } else if (command === "suggest" && args.length === 2 && args[0] === "--codex-models") {
   console.log(JSON.stringify(suggestCodexModels(args[1].split(",").map((name) => name.trim())), null, 2));
 } else {

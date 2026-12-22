@@ -172,7 +172,7 @@ if (command === "start") {
       "",
       "Codex runs a project's hooks only once you approve them, twice over:",
       `1. Trust the project: in ~/.codex/config.toml, add [projects."${projectRoot()}"] with trust_level = "trusted". Until then Codex loads no project hook, and no guard runs.`,
-      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push, guard-writes and after-compaction. A change to them (a cistack update) needs it again.",
+      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push, guard-writes, after-compaction, codex-session-start and codex-subagent-stop. A change to them (a cistack update) needs it again.",
       "That is all: a coder's session runs in its own worktree, but it is told the project's root is this folder, so it loads these hooks under the same trust. There is no trust to give per worktree.",
     ].join("\n"),
   );

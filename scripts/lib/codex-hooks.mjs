@@ -1,7 +1,6 @@
 // cistack's guards, and the after-compaction hook, as Codex project hooks (.codex/hooks.json). Codex runs a project hook only
 // once the owner has approved it. The guards are the ones Claude Code runs (hooks/); a Codex
-// event carries no agent type, so scripts/lib/hook.mjs gives it the role the supervisor
-// recorded for its session. A hook's command names the plugin by its absolute path: Codex
+// event carries its role in agent_type. A hook's command names the plugin by its absolute path: Codex
 // gives a project hook no ${CLAUDE_PLUGIN_ROOT}.
 
 import { dirname, join, resolve } from "node:path";
@@ -23,6 +22,8 @@ export function codexHooks() {
       ],
       // After a compaction the coordinator is told to reconcile with GitHub, as Claude's SessionStart hook does.
       PostCompact: [{ hooks: guard("after-compaction") }],
+      SessionStart: [{ hooks: guard("codex-session-start") }],
+      SubagentStop: [{ hooks: guard("codex-subagent-stop") }],
     },
   };
 }

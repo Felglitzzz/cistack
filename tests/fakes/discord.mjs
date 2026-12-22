@@ -23,7 +23,7 @@ async function parse(body, type = "") {
   return { body: JSON.parse(form.get("payload_json") ?? "{}"), files };
 }
 
-export async function startFakeDiscord({ token = "bot-token", existing = [], forbid = false, uploadLimit = Infinity, holdGatewayClose = false } = {}) {
+export async function startFakeDiscord({ token = "bot-token", existing = [], forbid = false, uploadLimit = Infinity, holdGatewayClose = false, history = [], messages = {}, attachments = {} } = {}) {
   const requests = [];
   const webhooks = [...existing];
   const gatewayEvents = [];
@@ -46,17 +46,30 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
       res.end(JSON.stringify(value));
     };
 
+    if (url.pathname === "/test/coordinator") {
+      gatewayEvents.push({ type: "coordinator", ...body });
+      return send(200, {});
+    }
+    if (Object.hasOwn(attachments, url.pathname)) {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end(attachments[url.pathname]);
+    }
+
     if (url.pathname === "/gateway/bot" || /^\/channels\/\d+\/messages(?:\/\d+\/reactions\/[^/]+\/@me)?$/.test(url.pathname)) {
       if (req.headers.authorization !== `Bot ${token}`) return send(401, { message: "Unauthorized" });
       if (url.pathname === "/gateway/bot") return send(200, { url: base.replace("http:", "ws:") });
-      if (req.method === "GET") return send(200, []);
+      if (req.method === "GET") {
+        const before = url.searchParams.get("before");
+        const recent = history.filter(msg => msg.channel_id === url.pathname.split("/")[2] && (!before || BigInt(msg.id) < BigInt(before)));
+        return send(200, recent.slice(0, Number(url.searchParams.get("limit") ?? 20)));
+      }
       if (req.method === "PUT") return res.writeHead(204).end();
       return send(200, { id: String(++seq) });
     }
 
     if (/^\/channels\/\d+\/messages\/\d+$/.test(url.pathname)) {
       if (req.headers.authorization !== `Bot ${token}`) return send(401, {});
-      return send(200, { attachments: [] });
+      return send(200, messages[url.pathname.split("/").at(-1)] ?? { attachments: [] });
     }
 
     const channelHooks = url.pathname.match(/^\/channels\/(\d+)\/webhooks$/);

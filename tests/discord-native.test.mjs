@@ -17,8 +17,16 @@ async function until(check) {
 
 test("native Discord queues only owner project messages and serves bot actions until closed", async t => {
   const p = project(t);
-  const fake = await startFakeDiscord();
+  const attachment = { id: "81", filename: "report.txt", content_type: "text/plain", size: 12, url: "https://cdn.discordapp.com/attachments/456/81/report.txt" };
+  const history = [
+    { id: "22", channel_id: "123", author: { id: "9", username: "bot", bot: true }, content: "Reply", timestamp: "later", attachments: [] },
+    { id: "21", channel_id: "123", author: { id: "7", username: "owner" }, content: "Read this", timestamp: "earlier", attachments: [attachment] },
+  ];
+  const fake = await startFakeDiscord({ history, messages: { "13": { attachments: [attachment] } }, attachments: { "/attachments/456/81/report.txt": Buffer.from("actual data\n") } });
   t.after(() => fake.close());
+  // Map the approved CDN URL to the local fake; retain production URL validation.
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) => fetch(String(url) === attachment.url ? fake.base + new URL(url).pathname : url, options));
   const cwd = process.cwd();
   const oldPath = process.env.PATH;
   const oldApi = process.env.DISCORD_API_BASE;
@@ -60,10 +68,20 @@ test("native Discord queues only owner project messages and serves bot actions u
   });
   assert.ok((await call("reply", { chat_id: "456", text: "done" })).result.message_id);
   assert.deepEqual((await call("react", { chat_id: "456", message_id: "13", emoji: "✅" })).result, { reacted: true });
-  assert.deepEqual((await call("fetch_messages", { chat_id: "123" })).result, []);
-  assert.deepEqual((await call("download_attachment", { chat_id: "456", message_id: "13" })).result, []);
+  const recent = (await call("fetch_messages", { chat_id: "123", limit: 2 })).result;
+  assert.deepEqual(recent, [
+    { chat_id: "123", message_id: "21", user: "owner", user_id: "7", owner: true, ts: "earlier", text: "Read this", attachments: ["report.txt (text/plain, 0KB)"] },
+    { chat_id: "123", message_id: "22", user: "bot", user_id: "9", owner: false, ts: "later", text: "Reply", attachments: [] },
+  ]);
+  assert.deepEqual((await call("fetch_messages", { chat_id: "123", during_wake_up: true })).result, recent);
+  const downloaded = await call("download_attachment", { chat_id: "456", message_id: "13" });
+  assert.equal(downloaded.error, undefined);
+  const files = downloaded.result;
+  assert.deepEqual(files, [join(state, "discord/inbox/81.txt")]);
+  assert.equal(readFileSync(files[0], "utf8"), "actual data\n");
   assert.match((await call("reply", { chat_id: "999", text: "no" })).error, /outside/);
-  assert.ok(fake.requests.every(r => r.auth === "Bot bot-token"));
+  assert.ok(fake.requests.filter(r => !r.path.startsWith("/attachments/")).every(r => r.auth === "Bot bot-token"));
+  assert.equal(fake.requests.find(r => r.path.startsWith("/attachments/")).auth, undefined);
   await bot.close();
   await until(() => fake.gatewayEvents.some(e => e.type === "closed"));
   const next = await nativeDiscord();

@@ -47,20 +47,18 @@ One pass in which the reviewer or QA judges a pull request, plus the coder's fix
 _Avoid_: iteration, cycle
 
 **Realistic**:
-Likely to happen in the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. A platform the project doesn't run on, a crash or restart within a narrow timing window, and a chain of unusual steps nobody would take are not realistic, even when each step alone is possible. Being realistic is half of what makes a problem a finding; it must also matter.
+Likely to happen in the owner's normal use of the target project, on the platforms and setup its docs and `docs/agents/environments.md` describe. A platform the project doesn't run on, a crash or restart within a narrow timing window, and a sequence of actions nobody would take are not realistic. A reviewer fails an item, and QA a check, only for a realistic problem. An exploitable vulnerability always fails the security item.
 _Avoid_: edge case (for what fails), likely
 
-**Finding**:
-A problem a reviewer or QA raises that blocks the merge: it is realistic and it matters. It matters when something the owner uses stops working or does the wrong thing, data is lost or wrong, a merge, push or write guard does the wrong thing, or one of the ticket's own acceptance criteria isn't met (a general line of the spec beyond them is judged like any other problem). A problem that needs two or more unusual events back to back is not a finding, unless it is a vulnerability or loses data. The standards item keeps its own rule. An exploitable vulnerability is always a finding, however unlikely. Anything else a reviewer or QA saw is a note.
-_Avoid_: issue, nit, comment
-
 **Note**:
-A case a reviewer or QA saw that isn't a finding (unlikely, or it doesn't matter), posted with the verdict or report so the owner can read it. It fails nothing, costs no round, and the coder is never sent it to fix.
+A problem below the finding bar that a reviewer or QA saw, posted with the verdict or report so the owner can read it. It fails nothing, costs no round, and the coder is never sent it to fix.
 _Avoid_: nit, minor finding, warning
 
+**Finding**:
+A problem that is realistic and matters: something the owner uses stops working or does the wrong thing, data is lost or wrong, a merge, push or write guard does the wrong thing, or one of the ticket's own acceptance criteria isn't met. Everything else is a note. An exploitable vulnerability always fails security; standards keeps its documented rule.
+
 **Live check**:
-An acceptance criterion only the owner can check, on the real machine or service, such as a real Discord message or a real restart. It never fails a review or a QA run: both mark it for the owner to confirm, and it goes through an unverified acceptance at merge.
-_Avoid_: manual test, owner test
+An acceptance criterion only the owner can check, written "Live check: …" (or the older "Live check, recorded on the pull request: …"). Review passes it when the code is in place; QA marks it unverified for the owner's unverified acceptance.
 
 **Signoff**:
 The check, when a spec's last ticket has merged, that every acceptance criterion of its tickets has evidence; the spec closes only when none is missing.

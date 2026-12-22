@@ -162,25 +162,43 @@ test("say finds the main checkout's .cistack from inside a worktree", async (t) 
   assert.equal(discord.requests[0].path, "/webhooks/3/t3");
 });
 
-// Runs `listening` under a stand-in for the claude process, started with the given flags.
-function listeningUnder(flags) {
-  const launch = `require("node:child_process").spawn(process.execPath, [${JSON.stringify(script)}, "listening"], { stdio: "inherit" })`;
-  return new Promise((done) => {
-    const child = spawn(process.execPath, ["-e", launch, "--", ...flags], { argv0: "claude" });
-    let stdout = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.on("close", () => done(JSON.parse(stdout || "{}")));
+// Process inspection is denied in the Codex sandbox. Fake that OS boundary, keeping
+// the script's ancestor traversal and launch-flag detection under test.
+async function listeningUnder(t, flags, { parent = "claude", denied = false } = {}) {
+  const { root, repo } = project(t);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ps"), `#!${process.execPath}
+if (process.env.FAKE_PS_DENIED === "yes") process.exit(1);
+const pid = process.argv.at(-1);
+console.log(pid === "777" ? "1 claude " + process.env.FAKE_PS_FLAGS : "777 " + process.env.FAKE_PS_PARENT);
+`, { mode: 0o755 });
+  const result = await run(repo, ["listening"], {
+    PATH: `${bin}:${process.env.PATH}`,
+    FAKE_PS_FLAGS: flags.join(" "),
+    FAKE_PS_PARENT: parent,
+    FAKE_PS_DENIED: denied ? "yes" : "no",
   });
+  assert.equal(result.code, 0, result.stderr);
+  return JSON.parse(result.stdout);
 }
 
-test("listening is true when the session was started with the Discord channel", async () => {
-  const result = await listeningUnder(["--agent", "cistack:coordinator", "--channels", "plugin:discord@claude-plugins-official"]);
+test("listening is true when the session was started with the Discord channel", async (t) => {
+  const result = await listeningUnder(t, ["--agent", "cistack:coordinator", "--channels", "plugin:discord@claude-plugins-official"], { parent: "node helper" });
   assert.deepEqual(result, { listening: true });
 });
 
-test("listening is false when the session was started without the Discord channel", async () => {
-  assert.deepEqual(await listeningUnder(["--plugin-dir", "."]), { listening: false });
-  assert.deepEqual(await listeningUnder(["--channels", "plugin:telegram@claude-plugins-official"]), { listening: false });
+test("listening is false when the session was started without the Discord channel", async (t) => {
+  assert.deepEqual(await listeningUnder(t, ["--plugin-dir", "."], { parent: "node helper" }), { listening: false });
+  assert.deepEqual(await listeningUnder(t, ["--channels", "plugin:telegram@claude-plugins-official"], { parent: "node helper" }), { listening: false });
+});
+
+test("listening stops at the nearest Claude session even when an outer one has Discord", async (t) => {
+  assert.deepEqual(await listeningUnder(t, ["--channels=plugin:discord@claude-plugins-official"]), { listening: false });
+});
+
+test("listening is false when process inspection is denied", async (t) => {
+  assert.deepEqual(await listeningUnder(t, [], { denied: true }), { listening: false });
 });
 
 // The project bot's folder, with the .env text the test gives it (none: no .env).

@@ -1,18 +1,11 @@
 # Review and QA block only on findings, and later rounds don't widen
 
-Even after #84 limited failures to realistic problems, pull requests #111 and #112 each went to six review rounds. #111 failed five times on a live check that only the owner can run. On #112, each new reviewer found a new and rarer chain of steps, and each chain counted as realistic because each step on its own was possible. Now a reviewer or QA blocks only on a finding: a problem that is realistic and that matters. Everything else is a note. From round 2, the reviewer checks that the earlier findings are fixed and judges only what changed since the last reviewed commit. A live check never fails review or QA, and goes to the owner through an unverified acceptance. This was chosen to trade a few missed bugs for pull requests that converge.
+Review and QA block only on a finding: a realistic problem that matters. Everything else is a note. Ticket criteria are the ticket's own acceptance criteria; a small deviation with the behavior working is a note. Two or more unusual events back to back are a note unless the problem is a vulnerability or loses data. Security and standards retain their rules.
 
-## Considered Options
-
-- **Likelihood alone (the #84 rule)**: rejected. It let a likely but trivial problem cost a round, and a chain of unusual steps pass as likely.
-- **Three levels (critical, important, minor)**: rejected. Two levels, finding and note, are enough, and the owner reads every note.
-- **Code smells and naming as notes only**: rejected by the owner. The standards item keeps its rule.
+From round 2 the reviewer checks earlier findings and the pull request's own changes since the last reviewed commit. Comparing the old and new patch series excludes new base commits. Conflict resolutions still receive review. Untouched code produces only notes except for unmet acceptance criteria, security problems, data loss and broken guards. If the reviewed commit is no longer an ancestor, the round is a full review.
 
 ## Consequences
 
-- `ticket criteria` fails only on the ticket's own acceptance criteria. A general line of the spec beyond them is judged like any other problem, so it must be realistic and matter.
-- A problem that needs two or more unusual events back to back (a failure, then an owner action at just that moment) is a note, unless it is a vulnerability or loses data.
-- In later rounds, "changed since" means what this pull request changed since the last reviewed commit, not what a rebase brought in from the base. Conflict resolutions are still checked, and a round whose last reviewed commit is gone is a full review.
-- A problem in code untouched since round 1 that round 1 missed is a note in later rounds, unless it is an unmet acceptance criterion, a security problem, data loss or a broken guard.
-- Security is unchanged: an exploitable vulnerability always fails, however unlikely.
-- The number of rounds and the escalation are unchanged.
+- Review rounds converge on findings and changes rather than widening into old code.
+- Criteria only the owner can check are written as live checks. Review passes them when their code is in place; QA marks them unverified for the owner. ADR 0005's unverified acceptance remains required at merge.
+- A later round with no new changes can pass after its earlier findings are checked.

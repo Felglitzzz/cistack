@@ -44,6 +44,7 @@ import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
 import { checkedNotes, die, noteLines, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { git, tryGit } from "./lib/git.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -262,7 +263,21 @@ const postStep = (pr, verdictFile) =>
     ? `- Your verdict: write the JSON to \`${verdictFile}\` with the file-editing tool, and stop. Your sandbox lets you write only in \`.cistack/review/\`, so you don't run \`review.mjs post\`: the coordinator posts the file when you finish. End with one line saying the file is written.`
     : `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`${postCommand(pr, verdictFile)}\`.`;
 
-function reviewerBrief(pr, round, worktree, { disputes, settled }) {
+function reviewScope(pr, worktree, latest) {
+  if (!latest) return [];
+  const lines = [`- Last reviewed commit: \`${latest.head}\`. Check each of that round's findings is fixed:`, ...latest.findings.map(findingLine)];
+  if (tryGit(worktree, "merge-base", latest.head, "HEAD") !== latest.head) {
+    return [...lines, "- Full review: the last reviewed commit is no longer in the pull request's history (for example after a force-push). Review the full diff against the base."];
+  }
+  const oldBase = git(worktree, "merge-base", `origin/${pr.base}`, latest.head);
+  const newBase = git(worktree, "merge-base", `origin/${pr.base}`, "HEAD");
+  return [...lines,
+    `- Judge only this pull request's own changes since \`${latest.head}\`. Compare its two patch series with \`git -C "${worktree}" range-diff ${oldBase}..${latest.head} ${newBase}..HEAD\`; this excludes commits brought in from the base. Inspect changed patches and added commits; still check conflict resolutions as usual.`,
+    "- A problem in code untouched since the last reviewed commit is a note unless it is an unmet acceptance criterion, a security problem, data loss or a broken guard.",
+  ];
+}
+
+function reviewerBrief(pr, round, worktree, { disputes, settled, latest }) {
   const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
   const verdictFile = verdictPath(pr, round);
@@ -275,6 +290,7 @@ function reviewerBrief(pr, round, worktree, { disputes, settled }) {
     `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
     postStep(pr, verdictFile),
     ...readerRules,
+    ...reviewScope(pr, worktree, latest),
   ];
   if (disputes.length) {
     lines.push("- Rule on each dispute in `rulings`, upheld or dismissed, with a reason. An upheld one is a finding again:");

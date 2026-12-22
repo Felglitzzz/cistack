@@ -127,6 +127,55 @@ function project(t, { pr = {}, status = { threads: { 41: "999" } }, discord = tr
 }
 
 const passing = { "ticket criteria": "pass", correctness: "pass", standards: "pass", security: "pass", risk: "pass" };
+
+test("later briefs name the reviewed commit and findings and compare only PR patch series", (t) => {
+  const p = project(t);
+  assert.doesNotMatch(p.next().brief, /Last reviewed commit|range-diff|Full review:/);
+  p.ok(p.post(verdict([finding("correctness")])));
+  p.push(PUSHED);
+  p.ok(p.answer([{ finding: "R1-1", mark: "fix" }]));
+  const brief = p.next().brief;
+  assert.ok(brief.includes(`Last reviewed commit: \`${HEAD}\``));
+  assert.match(brief, /R1-1.*empty report throws/);
+  assert.ok(brief.includes(`range-diff ${BASE}..${HEAD} ${BASE}..HEAD`));
+  assert.match(brief, /Judge only this pull request's own changes/);
+});
+
+test("later brief excludes new base commits from its comparison", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([finding("correctness")])));
+  git(p.repo, "checkout", "-q", "-b", "new-base", BASE);
+  writeFileSync(join(p.repo, "base-only.txt"), "other work\n");
+  git(p.repo, "add", "base-only.txt");
+  git(p.repo, "commit", "-qm", "base work");
+  const newBase = git(p.repo, "rev-parse", "HEAD");
+  git(p.repo, "push", "-q", "origin", "HEAD:main");
+  git(p.repo, "checkout", "-q", "main");
+  git(p.repo, "merge", "--no-edit", "new-base");
+  const head = git(p.repo, "rev-parse", "HEAD");
+  git(p.repo, "push", "-q", "origin", "HEAD:refs/pull/60/head");
+  p.push(head);
+  p.ok(p.answer([{ finding: "R1-1", mark: "fix" }]));
+  const brief = p.next().brief;
+  const command = brief.match(/`(git -C .*? range-diff .*?)`/)[1];
+  assert.ok(command.endsWith(`${BASE}..${HEAD} ${newBase}..HEAD`));
+  const output = execFileSync("sh", ["-c", command], { encoding: "utf8" });
+  assert.doesNotMatch(output, /base work|base-only/);
+});
+
+test("a force-push removing the reviewed commit requests a full review", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict([finding("correctness")])));
+  git(p.repo, "checkout", "-q", "--detach", BASE);
+  git(p.repo, "commit", "-q", "--allow-empty", "-m", "replacement");
+  const head = git(p.repo, "rev-parse", "HEAD");
+  git(p.repo, "push", "-qf", "origin", "HEAD:refs/pull/60/head");
+  p.push(head);
+  p.ok(p.answer([{ finding: "R1-1", mark: "fix" }]));
+  const brief = p.next().brief;
+  assert.match(brief, /Full review:.*no longer/);
+  assert.doesNotMatch(brief, /range-diff/);
+});
 const finding = (item, problem = "an empty report throws instead of downloading a header row") => ({ item, where: "export.js:12", problem });
 
 // A verdict as the reviewer posts it, failing the items its findings name.
@@ -371,7 +420,7 @@ function answered(t, options) {
   return p;
 }
 
-test("answered findings lead to the next round, whose brief carries only the disputes to rule on", (t) => {
+test("answered findings lead to the next round, whose brief carries earlier findings and disputes to rule on", (t) => {
   const json = answered(t).next();
   assert.equal(json.action, "review");
   assert.equal(json.round, 2);
@@ -379,7 +428,7 @@ test("answered findings lead to the next round, whose brief carries only the dis
   assert.match(json.brief, /round 2/);
   assert.match(json.brief, /Rule on each dispute/);
   assert.match(json.brief, /R1-2.*\(risk\).*no test covers the retry.*the caller already retries/);
-  assert.ok(!json.brief.includes("a name with a quote"), "a fresh reviewer is told nothing else about earlier rounds");
+  assert.ok(json.brief.includes("a name with a quote"), "the reviewer checks the fixed finding too");
 });
 
 test("the next verdict has to rule on every dispute", (t) => {

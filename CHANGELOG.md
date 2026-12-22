@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.33.0
+
+- Review and QA block only on findings that are realistic and matter. Later review briefs name the previous commit and findings, compare the pull request's own changes, and request a full review after that commit leaves history. Live checks go to the owner as unverified QA items. Ticket writing marks criteria only the owner can check as live checks (#114).
+- Not yet confirmed live: the next real pull request reviewed past round 1 uses the narrowed brief and raises no new findings in untouched code outside the allowed exceptions.
+- Startup clears inherited Discord state and credentials before selecting the project's own bot. Listening tests fake process inspection so the suite also runs where the OS denies `ps`.
+
 ## 0.32.0
 
 - Starting cistack on Codex (ADR 0009, #94). `start.sh --engine codex` (or `--engine=codex`, anywhere among the flags; it is not passed on) starts `supervisor.mjs codex`: the supervisor opens the coordinator's session on its Codex model with full access and sends it, as its first turn, `agents/coordinator.md` and the wake-up skill with the plugin's folder written into their script paths (a Codex thread has neither an agent definition nor `${CLAUDE_PLUGIN_ROOT}`). The terminal prints each message the coordinator writes, and a line typed there reaches it as a turn, as typed, queued behind the turn it is in and behind helpers' reports; blank lines are ignored, and a closed stdin doesn't stop it. The Codex path takes no other flags (they are Claude's) and no `--channels`: Discord on Codex is a later ticket, and the project bot's folder is still passed on for the scripts.

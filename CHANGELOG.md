@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.34.0
+
+- Generate native Codex helper role files from cistack's agent definitions and the project's Codex models. Model changes apply from the next restart. Guards read Codex helper roles from `agent_type` and use the recorded role worktrees (#116).
+- Preserve app-server helper roles and their session-specific worktrees for events without `agent_type`, while giving native types precedence.
+- Install native Codex SessionStart and SubagentStop hooks to record the coordinator session and queue helper reports verbatim. Queue failures are logged without blocking helper completion (#117).
+- Unverified live: a coder finishing after the native coordinator ends its turn wakes it and starts review automatically. Native CLI startup integration follows separately.
+
 ## 0.33.0
 
 - Review and QA block only on findings that are realistic and matter. Later review briefs name the previous commit and findings, compare the pull request's own changes, and request a full review after that commit leaves history. Live checks go to the owner as unverified QA items. Ticket writing marks criteria only the owner can check as live checks (#114).

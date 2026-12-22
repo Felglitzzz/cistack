@@ -6,9 +6,11 @@
 //
 // On Claude Code the hook is told which agent it is by its type (`cistack:coder`,
 // `cistack:qa`, `cistack:reviewer`), not which one of that role, so any worktree recorded for
-// the role is allowed. A Codex session has no agent type: scripts/lib/hook.mjs gives the
-// event the role the supervisor recorded for its session, and the worktree is that session's
-// own. A Codex event with no recorded role is held to the main checkout, never let through.
+// the role is allowed. Codex carries the bare role in agent_type and uses the same
+// recorded worktrees. A patch with no agent_type belongs to the coordinator and is
+// held to the main checkout.
+// App-server helpers still resolve their recorded session role and use that
+// session's own worktree until the app-server path is retired.
 // The tools covered are the file tools and apply_patch: a shell command that writes a file
 // isn't read (on Codex the session's sandbox limits those).
 
@@ -52,11 +54,11 @@ function writtenPaths(input) {
 function decide(input, root) {
   const role = Object.keys(ROLES).find((name) => ROLES[name].test(input.agent_type ?? ""));
   const session = input.cistackSession;
-  // A Codex advisor or teacher writes only in a folder of its own. On Claude they are not held to a place: the
+  // A bare Codex advisor or teacher writes only in a folder of its own. On Claude they are not held to a place: the
   // advisor has no tool that writes, and the teacher writes its page in its scratchpad folder.
-  const folderRole = ["advisor", "teacher"].find((name) => session?.role === name);
-  // A patch from a Codex session nobody recorded a role for: it is held to the main checkout.
-  const unrecorded = input.tool_name === "apply_patch" && !session;
+  const folderRole = ["advisor", "teacher"].find((name) => input.agent_type === name || session?.role === name);
+  // A coordinator patch is held to the main checkout.
+  const unrecorded = input.tool_name === "apply_patch" && !input.agent_type;
   if (!role && !unrecorded && !folderRole) return null;
   const given = writtenPaths(input);
   if (!given) return "Couldn't tell which files this patch writes, so it is refused.";

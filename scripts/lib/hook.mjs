@@ -8,8 +8,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { sessionOf } from "./codex-sessions.mjs";
 import { appendCistack } from "./project.mjs";
+import { sessionOf } from "./codex-sessions.mjs";
 
 // The main checkout's root from a directory inside it or inside one of its worktrees.
 export function rootOf(dir) {
@@ -55,10 +55,12 @@ export function runHook(hook, decide, detail) {
   };
   let reason;
   try {
-    // A Codex event has no agent type, so the role comes from the session the supervisor
-    // recorded under the event's session id. The guards then read it as they read Claude's.
-    const session = input.agent_type ? null : sessionOf(input.session_id);
-    if (session) Object.assign(input, { agent_type: `cistack:${session.role}`, cistackSession: session });
+    // Native types take precedence. Keep the app-server lookup until that path
+    // is retired: its helper events carry only the recorded session id.
+    if (!input.agent_type) {
+      const session = sessionOf(input.session_id);
+      if (session) Object.assign(input, { agent_type: `cistack:${session.role}`, cistackSession: session });
+    }
     reason = decide(input, root);
   } catch (error) {
     reason = `Couldn't verify this call (${error.message}), so it is refused.`;

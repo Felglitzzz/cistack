@@ -998,6 +998,24 @@ test("a QA waiver lets a reviewed pull request merge with no QA report, and qa n
   assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
 });
 
+test("a waived ticket with an old QA report and no acceptance finishes merge and cleanup after a reviewed fix", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.ok(waive(p));
+  p.qa("failed", { failed: ["C1 failed: it broke"] });
+  const head = p.commit({ "fix.js": "export const fixed = true;\n" });
+  p.patchState((s) => (s.prs[0].head = head));
+  p.review();
+  assert.equal(qaNext(p).waived, true);
+  const result = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(result.merged, true);
+  assert.ok(result.notice);
+  assert.ok(result.recheck);
+  assert.equal(result.liveConfirmation, null);
+  const cleanup = p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.ok(cleanup.notice);
+  assert.ok(cleanup.recheck);
+});
+
 test("a QA waiver still needs the reviewer's pass", (t) => {
   const p = project(t, { reviewed: false, qaPassed: false });
   p.ok(waive(p));

@@ -84,6 +84,7 @@ export function reconcileAdvisorOverrideLabel(pr) {
 // it was rebased from, as the report carries over) only.
 export const unverifiedAcceptance = (pr) => {
   const given = readCistack("overrides.json")[pr.number]?.unverifiedAcceptance;
+  if (!given) return null;
   const report = qaReport(pr);
   const sameReport = given?.report !== undefined
     ? given.report === qaReportNumber(pr)

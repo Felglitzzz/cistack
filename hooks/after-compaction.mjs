@@ -4,9 +4,8 @@
 // wake-up does, because a summary is lossy.
 //
 // On Codex the same file is the PostCompact hook (scripts/session.mjs hooks). Codex's PostCompact
-// output carries no context for the model, so the hook asks the supervisor, over its socket, to give the
-// coordinator the same instructions as a turn. It does that only for the session the supervisor recorded
-// as the coordinator's.
+// output carries no context for the model, so the hook queues the instructions to the
+// coordinator session recorded by SessionStart.
 //
 // The hook adds context to a session and never refuses anything. It adds nothing for a
 // startup, resume or /clear, in a project that isn't onboarded, or in a session that is
@@ -14,25 +13,11 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { createConnection } from "node:net";
 import { join } from "node:path";
-import { sessionOf } from "../scripts/lib/codex-sessions.mjs";
 import { rootOf } from "../scripts/lib/hook.mjs";
 import { RECONCILE_INSTRUCTIONS } from "../scripts/lib/reconcile.mjs";
 
 const NOT_COORDINATOR = /(^|:)(coder|qa|reviewer|advisor|teacher)$/;
-
-// Asks the supervisor to give the coordinator session its instructions. Resolves whatever happens.
-const askSupervisor = (root, session) =>
-  new Promise((done) => {
-    const connection = createConnection(join(root, ".cistack", "codex.sock"));
-    const finish = () => (connection.destroy(), done());
-    connection.setTimeout(5000, finish);
-    connection.on("connect", () => connection.write(JSON.stringify({ method: "reconcile", params: { session } }) + "\n"));
-    connection.on("data", () => {});
-    connection.on("end", finish);
-    connection.on("error", finish);
-  });
 
 let input;
 try {
@@ -53,16 +38,6 @@ if (codex) {
     } catch { /* A hook must never block compaction. */ }
     process.exit(0);
   }
-  // A Codex event has no agent type: the supervisor recorded the session's role under its id. A session
-  // nobody recorded, or one that can't be read, is not the coordinator's.
-  process.chdir(root);
-  let role = null;
-  try {
-    role = sessionOf(input.session_id)?.role ?? null;
-  } catch {
-    // Unreadable: nothing is added.
-  }
-  if (role === "coordinator") await askSupervisor(root, input.session_id);
   process.exit(0);
 }
 

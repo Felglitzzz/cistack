@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.0
+
+- Remove Codex app-server helper sessions, per-role sandboxes and supervisor git operations (#120). Codex uses native subagents. Guards take the role only from the event’s `agent_type`.
+- Approve cistack’s hooks again in Codex `/hooks` after updating.
+
 ## 0.38.0
 
 - The native Codex supervisor connects as the project bot, filters owner messages to the project channel and recorded threads, and queues them to the coordinator's recorded session with their chat and message IDs (#119).

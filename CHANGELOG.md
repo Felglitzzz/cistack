@@ -3,6 +3,7 @@
 ## 0.34.0
 
 - Generate native Codex helper role files from cistack's agent definitions and the project's Codex models. Model changes apply from the next restart. Guards read Codex helper roles from `agent_type` and use the recorded role worktrees (#116).
+- Preserve app-server helper roles and their session-specific worktrees for events without `agent_type`, while giving native types precedence.
 - Install native Codex SessionStart and SubagentStop hooks to record the coordinator session and queue helper reports verbatim. Queue failures are logged without blocking helper completion (#117).
 - Unverified live: a coder finishing after the native coordinator ends its turn wakes it and starts review automatically. Native CLI startup integration follows separately.
 

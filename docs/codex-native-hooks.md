@@ -4,7 +4,9 @@ Run `node scripts/codex-agents.mjs` in the target project before starting or res
 
 `node scripts/session.mjs install-hooks` installs the guards, PostCompact hook, SessionStart hook and SubagentStop hook. Approve the project and these hooks in Codex's `/hooks` screen.
 
-The guards read the bare role from Codex's `agent_type`. Coder and QA worktrees come from `.cistack/status.json`. Reviewer, advisor and teacher writes stay in `.cistack/review/`, `.cistack/advisor/` and `.cistack/teacher/`, respectively. An event without `agent_type` belongs to the coordinator.
+The guards read the bare role from Codex's `agent_type`. Coder and QA worktrees come from `.cistack/status.json`. Reviewer, advisor and teacher writes stay in `.cistack/review/`, `.cistack/advisor/` and `.cistack/teacher/`, respectively.
+
+While the app-server path remains supported, an event without `agent_type` first resolves any session recorded in `.cistack/codex-sessions.json`. Those helpers retain their recorded roles and session-specific worktrees, including QA's system-temp worktree. A native `agent_type` always takes precedence over this compatibility lookup; an event with neither a type nor a recorded session is the coordinator.
 
 SessionStart writes `{ "session_id": "..." }` to `.cistack/codex-coordinator.json` at startup and resume, replacing the previous coordinator id. Helper SessionStart events leave it alone. SubagentStop calls `codex queue --thread <event session_id> --message <report>`, prefixing the helper's final message with its role and preserving the message verbatim. It does not consult the session registry. Queue failures, including a missing executable or a five-second timeout, do not block helper completion and are recorded in `.cistack/codex-hooks.log`.
 

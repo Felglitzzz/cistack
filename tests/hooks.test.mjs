@@ -334,7 +334,7 @@ test("hooks.json wires the three guards to the tools they guard", () => {
 });
 
 // Native Codex events carry agent_type. The fixture helper assigns those types;
-// obsolete session records remain as decoys to catch accidental registry lookups.
+// session records also exercise compatibility with the app-server coordinator.
 const patch = (...lines) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
 
 function codexFire(p, hook, { patch: text, path, command, tool = "apply_patch", session = "thr_coder1", cwd = p.worktree } = {}) {
@@ -427,12 +427,12 @@ test("an apply_patch event with no cistack role is refused outside the main chec
   assert.equal(refusals(p).length, 7);
 });
 
-test("a native coordinator patch stays in the project, and a reviewer patch only in .cistack/review/", (t) => {
+test("an app-server coordinator retains its writes, and a native reviewer patch stays in .cistack/review/", (t) => {
   const p = project(t);
   registerSession(p, "thr_coord", { name: "coordinator", role: "coordinator", worktree: p.repo });
   registerSession(p, "thr_rev", { name: "reviewer-1", role: "reviewer", worktree: p.repo });
   const elsewhere = patch("*** Add File: /tmp/cistack-coordinator.txt", "+x");
-  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 2);
+  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 0);
   const verdict = patch(`*** Add File: ${join(p.repo, ".cistack/review/acme-widgets-pr60-r1.json")}`, "+{}");
   assert.equal(codexFire(p, "writes", { patch: verdict, session: "thr_rev", cwd: p.repo }).code, 0);
   const other = codexFire(p, "writes", { patch: patch(`*** Add File: ${join(p.repo, "app.js")}`, "+x"), session: "thr_rev", cwd: p.repo });
@@ -505,11 +505,11 @@ test("a Codex shell event from any session that pushes to the base branch is ref
   }
 });
 
-test("native coordinator events ignore the obsolete session registry", (t) => {
+test("native coordinator events without a session id ignore the old session registry", (t) => {
   const p = project(t);
   mkdirSync(join(p.repo, ".cistack"), { recursive: true });
   writeFileSync(join(p.repo, ".cistack/codex-sessions.json"), "{ not json");
-  const r = codexFire(p, "writes", { patch: patch("*** Add File: export.js", "+x"), cwd: p.repo });
+  const r = codexFire(p, "writes", { patch: patch("*** Add File: export.js", "+x"), cwd: p.repo, session: null });
   assert.equal(r.code, 0);
 });
 

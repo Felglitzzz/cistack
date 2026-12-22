@@ -9,6 +9,8 @@
 // the role is allowed. Codex carries the bare role in agent_type and uses the same
 // recorded worktrees. A patch with no agent_type belongs to the coordinator and is
 // held to the main checkout.
+// App-server helpers still resolve their recorded session role and use that
+// session's own worktree until the app-server path is retired.
 // The tools covered are the file tools and apply_patch: a shell command that writes a file
 // isn't read (on Codex the session's sandbox limits those).
 
@@ -51,9 +53,10 @@ function writtenPaths(input) {
 
 function decide(input, root) {
   const role = Object.keys(ROLES).find((name) => ROLES[name].test(input.agent_type ?? ""));
+  const session = input.cistackSession;
   // A bare Codex advisor or teacher writes only in a folder of its own. On Claude they are not held to a place: the
   // advisor has no tool that writes, and the teacher writes its page in its scratchpad folder.
-  const folderRole = ["advisor", "teacher"].find((name) => input.agent_type === name);
+  const folderRole = ["advisor", "teacher"].find((name) => input.agent_type === name || session?.role === name);
   // A coordinator patch is held to the main checkout.
   const unrecorded = input.tool_name === "apply_patch" && !input.agent_type;
   if (!role && !unrecorded && !folderRole) return null;
@@ -77,7 +80,7 @@ function decide(input, root) {
     const outside = stray([folder]);
     return outside ? `${outside} is outside .cistack/review/ (${folder}). A reviewer writes only its verdict file there.` : null;
   }
-  const worktrees = (readCistack("status.json").agents ?? []).filter((a) => a.role === role && a.worktree).map((a) => realPath(a.worktree));
+  const worktrees = session ? [realPath(session.worktree)] : (readCistack("status.json").agents ?? []).filter((a) => a.role === role && a.worktree).map((a) => realPath(a.worktree));
   if (!worktrees.length) return `No worktree is recorded for ${role === "qa" ? "QA" : "a coder"}, so there is nowhere it may write. The coordinator starts you with scripts/${role === "qa" ? "qa" : "dispatch"}.mjs.`;
   const outside = stray(worktrees);
   return outside ? `${outside} is outside your worktree (${worktrees.join(", ")}). Write only there.` : null;

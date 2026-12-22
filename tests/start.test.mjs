@@ -16,7 +16,7 @@ const DISCORD = ["--channels", "plugin:discord@claude-plugins-official"];
 
 // A target project, and stand-ins for claude and caffeinate that print how they were run.
 // `bot` is the text of the project bot's .cistack/discord/.env, or null for no project bot.
-function project(t, { discord = true, bot = discord ? "DISCORD_BOT_TOKEN=abc.def\n" : null } = {}) {
+function project(t, { discord = true, bot = discord ? "DISCORD_BOT_TOKEN=abc.def\n" : null, parentEnv = process.env } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-start-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
@@ -35,7 +35,11 @@ function project(t, { discord = true, bot = discord ? "DISCORD_BOT_TOKEN=abc.def
   };
   fake("claude", 'pwd; echo "state=${DISCORD_STATE_DIR-unset}"; echo "token=${DISCORD_BOT_TOKEN-unset}"; printf "%s\\n" "$@"');
   fake("caffeinate", 'echo "caffeinate $1"; shift; exec "$@"');
-  return { root, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } };
+  const env = { ...parentEnv, PATH: `${bin}:/usr/bin:/bin` };
+  // Each fixture supplies its own bot setup; never inherit the caller's project.
+  delete env.DISCORD_STATE_DIR;
+  delete env.DISCORD_BOT_TOKEN;
+  return { root, env };
 }
 
 function start({ root, env }, { path = script, cwd = root, args = [] } = {}) {
@@ -128,6 +132,16 @@ test("without Discord, sets no Discord state and says nothing about it", { skip 
   assert.equal(run.stderr, "");
   assert.match(run.stdout, /^state=unset$/m);
   assert.match(run.stdout, /^token=unset$/m);
+});
+
+test("startup fixtures isolate the caller's Discord state and token", { skip }, (t) => {
+  const p = project(t, {
+    discord: false,
+    parentEnv: { ...process.env, DISCORD_STATE_DIR: "/elsewhere", DISCORD_BOT_TOKEN: "machine-token" },
+  });
+  const run = start(p);
+  assert.equal(run.state, "unset");
+  assert.equal(run.token, "unset");
 });
 
 // The supervisor needs node on the PATH, as cistack's scripts do. The stand-in claude answers `plugin list --json`

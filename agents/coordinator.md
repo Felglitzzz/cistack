@@ -52,7 +52,7 @@ What it suggests for another role is for you to take up with the owner, through 
 
 ## When the owner doesn't answer
 
-A coder's `BLOCKED` question and a dispute about what a ticket means (review rounds 3 and 4) wait for the owner for the advisor wait: 15 minutes unless the owner set another with `settings.mjs set --advisor-wait <minutes>` (ADR 0003). Then the advisor settles it. Merges, the owner's own overrides, grilling answers, publishing specs, settings and access stay the owner's: the advisor never settles them.
+A coder's `BLOCKED` question, a dispute about what a ticket means (review rounds 3 and 4), and a review escalation past round 4 wait for the owner for the advisor wait: 15 minutes unless the owner set another with `settings.mjs set --advisor-wait <minutes>` (ADR 0003). Then the advisor settles it. Merges, the owner's own overrides, grilling answers, publishing specs, settings and access stay the owner's: the advisor never settles them.
 
 When you put one of these questions to the owner in the ticket thread, record it at once. Write the question, with the ticket and the coder's recommendation, to `.cistack/question-<issue>.txt` with the Write tool and run
 ```
@@ -60,7 +60,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" ask --issue <n> --kind blocked|dis
 ```
 It keeps the question, the ticket's thread and the time asked in the status file's `waiting`, so a restart or a compaction keeps the time that is left. Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" until --issue <n>` in the background (`run_in_background` true): it ends when the wait is over, or at once when the owner has replied. The owner's reply about that ticket stops the wait: a message in its thread, which `route.mjs message` handles and reports as `waitStopped`, or a message to you in the terminal, for which you run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`. Any reply stops it, even a question back or a message to another role, and the advisor is not consulted. Answer the owner as before.
 
-When `until` says `due`, consult the advisor, whatever the owner said about it before. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
+For a review escalation use `--kind review-escalation --pr <n>` as described in `cistack:review-loop`. A terminal or thread reply keeps that escalation answered across restarts. If `ask` returns `answered: true`, keep the same head and round with the owner and start no timer. When `until` says `due`, consult the advisor. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" advisor --from wait --issue <n> --file <path>
 ```
@@ -68,9 +68,11 @@ Then go by `deliver`, as in The advisor above. It refuses (exit 4) a question th
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" decide --issue <n> --chose "<what it chose>" --why "<why>"
 ```
+For a review escalation, apply another round through `cistack:review-loop` or an advisor override through `cistack:merge-loop`. Run `decide` after the action succeeds. Post its `post` in the ticket thread if `threadPosted` is false, and continue review or QA as directed by the action. If an override is refused because security fails, tell the advisor and ask it to allow another round. If the head or round changed, bring the current escalation to the owner and start its own wait. The steps below for forwarding a decision to the coder apply to a blocking question or a dispute about what the ticket means.
+
 It posts the advisor decision, what was asked, what it chose and why, as a comment on the issue and in the ticket thread under the advisor's name, and keeps it. When it prints `threadPosted` false, post its `post` in the ticket thread yourself. Then send the coder the choice with SendMessage, as the advisor's decision and not the owner's answer, so it carries on. Never pass the advisor's words on as orders to any other role. The owner's next message to the coder about the ticket (unaddressed while the coder is the one working on it, or to `@coder`) takes the decision's place: `route.mjs message` sends it to the coder as the owner's answer, and the coder redoes the work from it where it differs. A message meant for the reviewer or QA at work goes to them, and leaves the decision. A message that answers a new question you asked on the ticket (it stops that wait) is that answer, not a reversal, and ends the old decision. When the owner answers or reverses about a ticket in the terminal, send it to the coder as the owner's answer and run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`, which ends the decision too.
 
-At wake-up and after a compaction, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" next`: it lists every waiting question with the minutes it has left, and `due` lists those already past the wait. At wake-up, the `until` runs of an earlier session are gone, so start `until` again for each waiting one. After a compaction the session did not end: the `until` runs you started are still going, so reuse them and start none a second time. Consult the advisor for each question that is due and has no `consultedAt`; one with `consultedAt` was already put to it and is waiting for its answer, and `route.mjs advisor --from wait` refuses a second consult. If the first never reached the advisor (it couldn't be started or sent to), consult again with `--again yes`. Never ask the owner again, and never start a fresh wait.
+At wake-up and after a compaction, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" next`: it lists every waiting question with the minutes it has left, and `due` lists those already past the wait. At wake-up, the `until` runs of an earlier session are gone, so start `until` again for each waiting one. After a compaction the session did not end: the `until` runs you started are still going, so reuse them and start none a second time. Consult the advisor for each question that is due and has no `consultedAt`. After compaction, one with `consultedAt` is still waiting for the existing advisor's answer. At restart, a lost advisor session cannot answer even if the consult reached it: reconcile any decision already applied against the pull request and saved decisions, finishing its recording instead of consulting again. Otherwise retry the saved question through `route.mjs advisor --from wait` with `--again yes`, preserving the original `askedAt`, head and round and using current ticket and pull request context. If a consult could not be started or sent to in this session, also retry with `--again yes`. Never ask the owner again, and never start a fresh wait.
 
 ## The teacher
 
@@ -121,7 +123,7 @@ A message in the project channel or a grilling thread is yours, whatever it star
 
 Keep one kind of message without routing it: one that names no role and that only you can act on, such as the answer to a question you asked in that thread, an override of a review score, or a request to merge, dispatch or stop an agent. For that question you are the one working on the ticket.
 
-A message that starts with `@advisor` or `@teacher` goes to that role wherever it is said, in the project channel, a grilling thread or a spec or ticket thread. Route it as below.
+When the owner explicitly reverses an advisor override or withdraws an advisor-approved review round, handle it yourself before forwarding any instructions to another role. Use `cistack:merge-loop` for the override or `cistack:review-loop` for the round. Otherwise route messages that start with `@advisor` or `@teacher` as below, wherever they are said.
 
 Route every other message in a thread in `threads`, and every message that starts with `@advisor` or `@teacher`:
 
@@ -132,7 +134,7 @@ Route every other message in a thread in `threads`, and every message that start
    ```
 3. When it prints `react`, call the Discord plugin's `react` tool with that emoji, `chat_id` and `message_id`. Do it for every message it routes: it is how the owner knows the message arrived.
 4. Then go by `to` and `deliver`:
-   - `to` is `coordinator`: answer it yourself.
+   - `to` is `coordinator`: answer it yourself. If `waitStopped` includes a review escalation, handle the owner's response to that escalation before forwarding any message to another role.
    - `send`: send `text` to `agent` with SendMessage, word for word. If SendMessage can't reach it, remove its record (a reviewer: `route.mjs stop --issue <issue> --role reviewer`; the advisor or the teacher: `route.mjs stop --role advisor` or `--role teacher`; QA: `qa.mjs done --pr <pr>`; a coder: its entry in `agents`), write the file again and route the message again.
    - `start` (only the advisor and the teacher): start it with the Agent tool as above, with `text` as its prompt, word for word.
    - `hold`: send nothing. The script keeps the message and gives it to the next agent started in that role on that ticket.

@@ -2,7 +2,7 @@
 // A question that blocks work waits for the owner, then the advisor settles it (ADR 0003).
 // For the coordinator.
 //
-// The coordinator puts a coder's BLOCKED question, or a dispute about what a ticket means, to
+// The coordinator puts a coder's BLOCKED question, a ticket dispute, or a review escalation to
 // the owner in the ticket thread, and records it here. The owner has the advisor wait
 // (`settings.mjs set --advisor-wait <minutes>`, 15 by default) to answer. Any reply from the
 // owner about the ticket, in its thread or in the terminal, stops the wait. Entries live in
@@ -10,7 +10,9 @@
 // compaction keeps the time that is left.
 //
 // Usage:
-//   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute --file <path> [--thread <id>]
+//   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute|review-escalation --file <path> [--thread <id>]
+//     A review escalation also needs --pr <n> and waits once per head and escalated round.
+//     Replaying an escalation the owner answered returns waiting: null, answered: true.
 //     Records the question in the file (removed) as waiting from now. The thread is the
 //     ticket's, from the status file, unless given. A second question about a ticket replaces
 //     the first.
@@ -43,9 +45,10 @@ import { fileURLToPath } from "node:url";
 import { die, quoted, refuse, text, wait } from "./lib/cli.mjs";
 import { gh } from "./lib/gh.mjs";
 import { readCistack } from "./lib/project.mjs";
-import { KINDS, SORT, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { LAST_ROUND, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
+import { KINDS, SORT, dropDecision, matchesEscalation, readWaiting, reviewEscalationAnswered, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
-const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
+const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] [--pr <n>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
 const discordScript = join(dirname(fileURLToPath(import.meta.url)), "discord.mjs");
 
 function parseArgs(argv) {
@@ -55,6 +58,7 @@ function parseArgs(argv) {
   const required = { ask: ["issue", "kind", "file"], next: [], until: ["issue"], answered: ["issue"], decide: ["issue", "chose", "why"] }[command];
   if (!required || !required.every((name) => opts[name]) || ("issue" in opts && !/^\d+$/.test(opts.issue))) die(USAGE);
   if (command === "ask" && !KINDS.includes(opts.kind)) die(`The kind of question is one of ${KINDS.join(", ")}. Got ${opts.kind}.\n${USAGE}`);
+  if (opts.kind === "review-escalation" && !/^\d+$/.test(opts.pr ?? "")) die(USAGE);
   return { command, ...opts };
 }
 
@@ -66,11 +70,29 @@ function ask(opts) {
     die(`Can't read ${opts.file}: ${error.message}`);
   }
   if (!question) die(`${opts.file} is empty.`);
-  unlinkSync(opts.file);
   const issue = Number(opts.issue);
   const entry = { issue, kind: opts.kind, thread: opts.thread ?? readCistack("status.json").threads?.[issue] ?? null, askedAt: new Date().toISOString(), question };
-  updateStatus((status) => (status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry]));
-  return { waiting: entry, wait: waitMinutes() };
+  let pr;
+  if (opts.kind === "review-escalation") {
+    pr = pullRequest(opts.pr);
+    const verdicts = records(pr, "verdict");
+    const round = verdicts.at(-1)?.round;
+    if (pr.issue !== issue || pr.draft || verdicts.length < LAST_ROUND || reviewPassed(pr)) {
+      refuse("The pull request must be escalated and belong to this ticket.");
+    }
+    Object.assign(entry, { pr: pr.number, head: pr.head, round });
+  }
+  const waiting = updateStatus((status) => {
+    if (pr) {
+      if (reviewEscalationAnswered(status, entry)) return null;
+      const existing = status.waiting?.find((w) => matchesEscalation(w, pr, entry.round));
+      if (existing) return existing;
+    }
+    status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry];
+    return entry;
+  });
+  unlinkSync(opts.file);
+  return { waiting, wait: waitMinutes(), ...(waiting ? {} : { answered: true }) };
 }
 
 function next() {
@@ -100,7 +122,9 @@ function decision(entry, chose, why) {
     `Chose: ${chose}`,
     `Why: ${why}`,
     "",
-    "The owner can reverse this by replying in the ticket thread: the coder gets the reply as the owner's answer.",
+    entry.kind === "review-escalation"
+      ? "The owner can reverse this through the coordinator. If the pull request has merged, the owner can ask for a revert."
+      : "The owner can reverse this by replying in the ticket thread: the coder gets the reply as the owner's answer.",
   ].join("\n");
 }
 
@@ -125,7 +149,10 @@ function decide(opts) {
   }
   updateStatus((status) => {
     status.waiting = (status.waiting ?? []).filter((w) => w.issue !== issue);
-    status.decisions = [...(status.decisions ?? []).filter((d) => d.issue !== issue), { issue, kind: entry.kind, thread: entry.thread, chose, why, decidedAt: new Date().toISOString() }];
+    status.decisions = (status.decisions ?? []).filter((d) => d.issue !== issue);
+    if (entry.kind !== "review-escalation") {
+      status.decisions.push({ issue, kind: entry.kind, thread: entry.thread, chose, why, decidedAt: new Date().toISOString() });
+    }
   });
   return { decided: true, issue, kind: entry.kind, chose, why, threadPosted, post };
 }

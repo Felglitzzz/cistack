@@ -245,6 +245,259 @@ test("rebase refuses when the base hasn't moved, and reports a conflict for the 
 
 const override = (p, ...more) => p.merge("override", "--pr", "60", "--reason", "Owner accepts the risk: it ships behind a flag.", ...more);
 
+const advisorOverride = (p, ...more) =>
+  p.merge("override", "--pr", "60", "--source", "advisor", "--reason", "The remaining risk is limited to preview exports.", ...more);
+
+function escalated(t, item = "risk") {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  for (let round = 1; round <= 4; round++) p.review(item, round);
+  const file = join(p.repo, ".cistack", "question.txt");
+  const wait = (...args) => p.runScript(join(scripts, "wait.mjs"), args);
+  const ask = () => {
+    writeFileSync(file, "Allow another review round or accept the score?");
+    return p.ok(wait("ask", "--issue", "41", "--kind", "review-escalation", "--pr", "60", "--file", file));
+  };
+  const ageWait = () => p.patchStatus((s) => (s.waiting[0].askedAt = new Date(Date.now() - 16 * 60_000).toISOString()));
+  const consult = () => {
+    writeFileSync(file, "Here is the escalated review and its context.");
+    return p.ok(p.runScript(join(scripts, "route.mjs"), ["advisor", "--from", "wait", "--issue", "41", "--file", file]));
+  };
+  return { ...p, wait, ask, ageWait, consult };
+}
+
+test("the advisor override requires an unanswered escalation past the wait and a consult", (t) => {
+  const p = escalated(t);
+  assert.equal(advisorOverride(p).code, 4);
+  const entry = p.ask().waiting;
+  assert.deepEqual([entry.head, entry.round], [p.head, 4]);
+  assert.equal(advisorOverride(p).code, 5);
+  p.ageWait();
+  const aged = p.status().waiting[0].askedAt;
+  assert.equal(p.ask().waiting.askedAt, aged);
+  assert.equal(advisorOverride(p).code, 4);
+  assert.match(p.consult().text, /Choose another review round or an advisor override/);
+  p.ok(p.wait("answered", "--issue", "41"));
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.overrides(), {});
+});
+
+test("the advisor override records its score, reason and label and merges only after QA passes", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const result = p.ok(advisorOverride(p));
+  assert.equal(result.source, "advisor");
+  assert.equal(p.overrides()[60].head, p.head);
+  const body = p.comments().at(-1).body;
+  assert.ok(body.includes(`review passed by advisor override · commit \`${p.head.slice(0, 7)}\``));
+  assert.match(body, /4\/5: risk/);
+  assert.match(body, /remaining risk is limited to preview exports/);
+  assert.deepEqual(p.labels(), ["advisor-override"]);
+  const decision = p.ok(p.wait("decide", "--issue", "41", "--chose", "Advisor override", "--why", result.reason));
+  assert.match(decision.post, /escalated review/);
+  assert.equal(p.ticketComments().length, 1);
+  p.qaUnverified();
+  assert.equal(p.merge("accept", "--pr", "60", "--items", "C2", "--reason", "Owner acceptance.").code, 4);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  p.qa();
+  assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
+});
+
+test("a failing security item blocks the advisor even when it names the finding", (t) => {
+  const p = escalated(t, "security");
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const result = advisorOverride(p, "--accept-security", "R4-1");
+  assert.equal(result.code, 4);
+  assert.match(result.stderr, /Security must pass/);
+  assert.deepEqual(p.overrides(), {});
+  assert.deepEqual(p.labels(), []);
+});
+
+test("revoking an advisor override makes the same head need review even after QA passes", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.ok(advisorOverride(p));
+  p.patchState((s) => (s.commentsDown = true));
+  assert.equal(p.merge("revoke-override", "--pr", "60").code, 2);
+  p.qa();
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  assert.equal(p.ok(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags])).action, "escalate");
+  assert.equal(p.merge("merge", "--pr", "60", ...p.boardFlags).code, 4);
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.labels(), []);
+  p.patchState((s) => (s.commentsDown = false));
+  p.ok(p.merge("revoke-override", "--pr", "60"));
+  assert.match(p.comments().at(-1).body, /advisor override revoked by owner/);
+});
+
+test("a push during advisor label setup leaves a refused override without a pass comment or PR label", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  const pushed = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.pushOnAdvisorLabel = pushed));
+  const before = p.comments();
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.comments(), before);
+  assert.deepEqual(p.labels(), []);
+  assert.deepEqual(p.overrides(), {});
+});
+
+test("a failed advisor override publication can be retried without opening the merge gate early", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.qa();
+  p.patchState((s) => (s.commentsDown = true));
+  assert.equal(advisorOverride(p).code, 2);
+  assert.deepEqual(p.labels(), []);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.patchState((s) => {
+    s.commentsDown = false;
+    s.advisorLabelEditDown = true;
+  });
+  assert.equal(advisorOverride(p).code, 2);
+  assert.equal(p.comments().filter((comment) => comment.body.includes("review passed by advisor override")).length, 1);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.patchState((s) => (s.advisorLabelEditDown = false));
+  p.ok(advisorOverride(p));
+  assert.equal(p.comments().filter((comment) => comment.body.includes("review passed by advisor override")).length, 1);
+  assert.deepEqual(p.labels(), ["advisor-override"]);
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("an owner reply prevents an interrupted override from resuming", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ageWait();
+  p.consult();
+  p.qa();
+  p.patchState((s) => (s.advisorLabelEditDown = true));
+  assert.equal(advisorOverride(p).code, 2);
+  p.ok(p.wait("answered", "--issue", "41"));
+  p.patchState((s) => (s.advisorLabelEditDown = false));
+  assert.equal(advisorOverride(p).code, 4);
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+
+  assert.deepEqual(p.labels(), []);
+});
+
+for (const reply of ["terminal hold", "thread question"]) {
+  test(`replaying an answered escalation after restart keeps the wait stopped after a ${reply}`, (t) => {
+    const p = escalated(t);
+    p.ask();
+    p.ageWait();
+    if (reply === "terminal hold") {
+      p.ok(p.wait("answered", "--issue", "41"));
+    } else {
+      const file = join(p.repo, ".cistack", "message.txt");
+      writeFileSync(file, "What happened in round 4?");
+      const routed = p.ok(p.runScript(join(scripts, "route.mjs"), ["message", "--chat", "999", "--message", "1000", "--file", file]));
+      assert.equal(routed.to, "coordinator");
+    }
+
+    // Each script starts in a fresh process with only the saved project state.
+    assert.deepEqual(p.ask(), { waiting: null, wait: 15, answered: true });
+    assert.deepEqual(p.ok(p.wait("next")).waiting, []);
+    assert.deepEqual(p.ok(p.wait("until", "--issue", "41")), { due: false, waiting: null });
+    const question = join(p.repo, ".cistack", "advisor-request.txt");
+    writeFileSync(question, "Can the advisor settle this escalation?");
+    assert.equal(p.runScript(join(scripts, "route.mjs"), ["advisor", "--from", "wait", "--issue", "41", "--file", question]).code, 4);
+    assert.equal(advisorOverride(p).code, 4);
+    assert.equal(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags, "--advisor-ok"]).code, 4);
+  });
+}
+
+for (const action of ["override", "extra round"]) {
+  test(`reversing a decided advisor ${action} keeps its original escalation answered after restart`, (t) => {
+    const p = escalated(t);
+    const review = (...args) => p.runScript(join(scripts, "review.mjs"), args);
+    const next = (...flags) => p.ok(review("next", "--pr", "60", ...p.boardFlags, ...flags));
+    p.ask();
+    p.ageWait();
+    p.consult();
+    if (action === "override") p.ok(advisorOverride(p));
+    else assert.equal(next("--advisor-ok").action, "answer");
+    p.ok(p.wait("decide", "--issue", "41", "--chose", action, "--why", "The remaining risk is limited."));
+    assert.deepEqual(p.ok(p.wait("next")).waiting, []);
+
+    if (action === "override") {
+      p.ok(p.merge("revoke-override", "--pr", "60"));
+    } else {
+      const pushed = p.commit({ "more.js": "export {};\n" });
+      p.patchState((s) => (s.prs[0].head = pushed));
+      assert.equal(next().action, "answer");
+      p.ok(review("revoke-round", "--pr", "60"));
+      assert.equal(p.ask().waiting.head, pushed);
+      p.patchState((s) => (s.prs[0].head = p.head));
+    }
+
+    assert.equal(next().action, "escalate");
+    assert.deepEqual(p.ask(), { waiting: null, wait: 15, answered: true });
+    assert.equal(advisorOverride(p).code, 4);
+    assert.equal(review("next", "--pr", "60", ...p.boardFlags, "--advisor-ok").code, 4);
+    p.review("risk", 5);
+    assert.equal(p.ask().waiting.round, 5);
+  });
+}
+
+test("a new head or a new review round has its own escalation wait", (t) => {
+  const p = escalated(t);
+  p.ask();
+  p.ok(p.wait("answered", "--issue", "41"));
+  const pushed = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.prs[0].head = pushed));
+  const { waiting: newHead } = p.ask();
+  assert.deepEqual([newHead.head, newHead.round], [pushed, 4]);
+  p.ok(p.wait("answered", "--issue", "41"));
+  p.review("risk", 5);
+  const { waiting: newRound } = p.ask();
+  assert.deepEqual([newRound.head, newRound.round], [pushed, 5]);
+  p.ageWait();
+  p.consult();
+  assert.equal(p.ok(advisorOverride(p)).head, pushed);
+});
+
+for (const reconciliation of ["review", "merge"]) {
+  test(`a new push ends an advisor override and ${reconciliation} reconciliation clears its label`, (t) => {
+    const p = escalated(t);
+    const next = reconciliation === "review"
+      ? () => p.ok(p.runScript(join(scripts, "review.mjs"), ["next", "--pr", "60", ...p.boardFlags]))
+      : () => p.ok(p.merge("next", "--pr", "60"));
+    p.ask();
+    p.ageWait();
+    p.consult();
+    p.ok(advisorOverride(p));
+    const historicalComment = p.comments().at(-1);
+    next();
+    assert.deepEqual(p.labels(), ["advisor-override"]);
+
+    const pushed = p.commit({ "more.js": "export {};\n" });
+    p.patchState((s) => (s.prs[0].head = pushed));
+    next();
+    assert.deepEqual(p.labels(), []);
+    assert.deepEqual(p.comments().at(-1), historicalComment);
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review", "qa"]);
+    p.patchState((s) => (s.prs[0].head = p.head));
+    p.qa();
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+    p.patchState((s) => (s.prs[0].head = pushed));
+    p.review("risk", 5);
+    assert.equal(advisorOverride(p).code, 4);
+    p.review([], 6);
+    p.qa();
+    assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
+    assert.deepEqual(p.labels(), []);
+  });
+}
+
 test("the owner's override stands in for a review score on that head, which stays as it was", (t) => {
   const p = project(t, { reviewed: false });
   p.review("risk");

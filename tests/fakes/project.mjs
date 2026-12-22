@@ -127,10 +127,10 @@ export function project(t, options = {}) {
   let comments = 0;
   const addComment = (kind, data, viewerDidAuthor) => patchState((s) => s.prs[0].comments.push(comment(kind, data, `${pr.url}#issuecomment-${++comments}`, viewerDidAuthor)));
   const currentHead = () => state().prs[0].head;
-  const review = (failing = []) => {
+  const review = (failing = [], round = 1) => {
     const checklist = { ...passing, ...Object.fromEntries([failing].flat().map((item) => [item, "fail"])) };
-    const findings = [failing].flat().map((item, i) => ({ id: `R1-${i + 1}`, item, where: "export.js:1", problem: "it breaks" }));
-    addComment("verdict", { round: 1, head: currentHead(), checklist, findings, rulings: [], securityReview: "built-in" });
+    const findings = [failing].flat().map((item, i) => ({ id: `R${round}-${i + 1}`, item, where: "export.js:1", problem: "it breaks" }));
+    addComment("verdict", { round, head: currentHead(), checklist, findings, rulings: [], securityReview: "built-in" });
   };
   const qa = (result = "passed", extra = {}) =>
     addComment("qa", {

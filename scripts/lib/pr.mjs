@@ -2,17 +2,19 @@
 // each review and QA run is a labeled comment that also carries its data.
 
 import { refuse } from "./cli.mjs";
-import { ghJson } from "./gh.mjs";
-import { readCistack } from "./project.mjs";
+import { gh, ghJson } from "./gh.mjs";
+import { readCistack, writeCistack } from "./project.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
+export const LAST_ROUND = 4;
+export const ADVISOR_OVERRIDE_LABEL = "advisor-override";
 
 export const failing = ({ checklist }) => CHECKLIST.filter((item) => checklist[item] === "fail");
 
 // A pull request as GitHub has it, open or not. `selector` is a number, URL or branch.
 export function fetchPullRequest(selector) {
-  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments"]);
+  const pr = ghJson(["pr", "view", String(selector), "--json", "number,state,isDraft,url,headRefName,headRefOid,baseRefName,closingIssuesReferences,comments,labels"]);
   return {
     number: pr.number,
     state: pr.state,
@@ -23,6 +25,7 @@ export function fetchPullRequest(selector) {
     base: pr.baseRefName,
     branch: pr.headRefName,
     comments: pr.comments,
+    labels: pr.labels ?? [],
   };
 }
 
@@ -54,12 +57,27 @@ function covers(pr, head) {
   return heads.has(pr.head);
 }
 
-// The owner's word on this head, kept on the owner's machine: agents act with the
-// owner's GitHub login, so nothing written on the pull request can prove it.
-export const ownerOverride = (pr) => {
+// The coordinator records review overrides locally. Agents share the owner's GitHub
+// login, so a comment or label alone cannot authorize an override.
+const reviewOverride = (pr) => {
   const given = readCistack("overrides.json")[pr.number];
-  return given?.score !== undefined && given.head === pr.head ? given : null;
+  return given?.score !== undefined && given.head === pr.head && !given.revoked && !given.publicationPending ? given : null;
 };
+
+export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";
+
+// The label reflects the current head. The override comment stays as its record.
+export function reconcileAdvisorOverrideLabel(pr) {
+  const overrides = readCistack("overrides.json");
+  const given = overrides[pr.number];
+  if (given?.score !== undefined && given.head !== pr.head && !given.revoked) {
+    given.revoked = true;
+    writeCistack("overrides.json", overrides);
+  }
+  if (pr.labels.some(({ name }) => name === ADVISOR_OVERRIDE_LABEL) && !advisorOverride(pr)) {
+    gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_OVERRIDE_LABEL]);
+  }
+}
 
 // The owner's acceptance of the unverified items of QA's report, for this head only.
 export const unverifiedAcceptance = (pr) => {
@@ -76,7 +94,7 @@ export function verdictOnHead(pr) {
 // A pass counts only for the head it judged.
 export function reviewPassed(pr) {
   const latest = verdictOnHead(pr);
-  return (Boolean(latest) && !failing(latest).length) || Boolean(ownerOverride(pr));
+  return (Boolean(latest) && !failing(latest).length) || Boolean(reviewOverride(pr));
 }
 
 // What QA found on the current head, or nothing yet.
@@ -85,10 +103,11 @@ export const qaReport = (pr) => records(pr, "qa").findLast((report) => report.he
 // The ids of what QA couldn't exercise: a report without them can't be accepted.
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
-// QA passed the head, or found nothing failed and the owner accepted every unverified item.
+// QA passed the head, or the owner accepted every unverified item on a head without an advisor override.
 export function qaPassed(pr) {
   const report = qaReport(pr);
   if (report?.result === "passed") return true;
+  if (advisorOverride(pr)) return false;
   if (report?.result !== "unverified") return false;
   const items = unverifiedItems(report);
   const accepted = unverifiedAcceptance(pr)?.items ?? [];

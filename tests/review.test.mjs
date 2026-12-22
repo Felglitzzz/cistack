@@ -11,6 +11,14 @@ const script = resolve(here, "../scripts/review.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
+test("wake-up retries a consultation whose advisor session was lost, preserving the original wait", () => {
+  for (const file of ["../skills/wake-up/SKILL.md", "../agents/coordinator.md"]) {
+    const instructions = readFileSync(resolve(here, file), "utf8");
+    assert.match(instructions, /lost advisor session[\s\S]*?--again yes/);
+    assert.match(instructions, /original `askedAt`/);
+  }
+});
+
 // The pull request's head and a later push are real commits, so a reviewer's worktree can be detached at them.
 // Their dates are fixed, so every project's repository has the same ids.
 const DATED = { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
@@ -593,6 +601,40 @@ test("the owner can allow another round past 4, one at a time", (t) => {
   assert.deepEqual([fifth.round, fifth.handler, fifth.action], [5, "owner", "review"]);
   p.ok(p.post(verdict([finding("risk")], { rulings: [upheld("R4-1")] })));
   assert.equal(p.next().action, "escalate");
+});
+
+test("the advisor can allow one more round after the wait and its verdict credits the advisor", (t) => {
+  const pastWait = new Date(Date.now() - 16 * 60_000).toISOString();
+  const p = project(t, { status: { waiting: [{
+    issue: 41, kind: "review-escalation", pr: 60, head: HEAD, round: 4, askedAt: pastWait, consultedAt: new Date().toISOString(),
+  }] } });
+  failRounds(p, 4);
+  assert.equal(p.next("--advisor-ok").action, "answer");
+  p.ok(p.answer([dispute("R4-1")]));
+  const fifth = p.next();
+  assert.deepEqual([fifth.round, fifth.action], [5, "review"]);
+  p.ok(p.post(verdict([finding("risk")], { rulings: [upheld("R4-1")] })));
+  assert.match(p.comments().at(-1).body, /advisor allowed this review round/i);
+  assert.equal(p.next().action, "escalate");
+  assert.equal(p.run(["next", "--pr", "60", ...boardFlags, "--advisor-ok"]).code, 4);
+});
+
+test("the owner can withdraw an advisor's permission while the coder answers the escalation", (t) => {
+  const pastWait = new Date(Date.now() - 16 * 60_000).toISOString();
+  const p = project(t, { status: { waiting: [{
+    issue: 41, kind: "review-escalation", pr: 60, head: HEAD, round: 4, askedAt: pastWait, consultedAt: new Date().toISOString(),
+  }] } });
+  failRounds(p, 4);
+  assert.equal(p.next("--advisor-ok").action, "answer");
+  p.ok(p.run(["revoke-round", "--pr", "60"]));
+  p.ok(p.answer([dispute("R4-1")]));
+  assert.equal(p.next().action, "escalate");
+  assert.equal(p.run(["next", "--pr", "60", ...boardFlags, "--advisor-ok"]).code, 4);
+  const lateVerdict = verdict([finding("risk")], { rulings: [upheld("R4-1")] });
+  assert.equal(p.post(lateVerdict).code, 4);
+  assert.equal(p.next("--owner-ok").action, "review");
+  p.ok(p.post(lateVerdict));
+  assert.doesNotMatch(p.comments().at(-1).body, /advisor allowed/i);
 });
 
 test("a pass at round 4 stops the loop, and a push after it waits for the owner", (t) => {

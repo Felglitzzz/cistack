@@ -11,22 +11,51 @@
 
 import { readCistack, writeCistack } from "./project.mjs";
 import { readSettings } from "./settings.mjs";
+import { refuse, wait } from "./cli.mjs";
 
-// A coder's BLOCKED question, and a dispute about what a ticket means at review rounds 3 and 4.
-export const KINDS = ["blocked", "dispute"];
+export const KINDS = ["blocked", "dispute", "review-escalation"];
 
 // What each kind of question is, in words.
-export const SORT = { blocked: "a coder's blocking question", dispute: "a dispute about what the ticket means" };
+export const SORT = { blocked: "a coder's blocking question", dispute: "a dispute about what the ticket means", "review-escalation": "an escalated review" };
+
+export const matchesEscalation = (entry, pr, round) =>
+  entry.kind === "review-escalation" && entry.issue === pr.issue &&
+  entry.pr === pr.number && entry.head === pr.head && entry.round === round;
+
+export const reviewEscalationAnswered = (status, { pr, head, round }) =>
+  (status.answeredReviewEscalations?.[pr] ?? []).some((entry) => entry.head === head && entry.round === round);
+
+function rememberEscalationAnswer(status, { pr, head, round }) {
+  if (reviewEscalationAnswered(status, { pr, head, round })) return;
+  const answered = (status.answeredReviewEscalations ??= {});
+  (answered[pr] ??= []).push({ head, round });
+}
+
+// Revoking an advisor action answers the escalation that authorized it, even after decide ended the wait.
+export function answerReviewEscalation(status, pr, round) {
+  rememberEscalationAnswer(status, { pr: pr.number, head: pr.head, round });
+  status.waiting = (status.waiting ?? []).filter((entry) => !matchesEscalation(entry, pr, round));
+}
+
+export function requireAdvisorEscalation(pr, round, askedAt) {
+  const entry = readWaiting().find((w) => matchesEscalation(w, pr, round));
+  if (!entry || pr.draft) refuse("There is no unanswered review escalation for this pull request, head and round.");
+  if (askedAt !== undefined && entry.askedAt !== askedAt) refuse("The original review escalation is no longer waiting.");
+  if (!timed(entry).due) wait("The owner's advisor wait for this review escalation has not ended.");
+  if (!entry.consultedAt) refuse("Consult the advisor on the escalation before applying its decision.");
+  return entry;
+}
 
 const MINUTE = 60_000;
 
 export const readWaiting = () => readCistack("status.json").waiting ?? [];
 
-// Changes the status file's `waiting` and `decisions` and writes it back.
+// Changes the status file and writes it back.
 export function updateStatus(change) {
   const status = readCistack("status.json");
-  change(status);
+  const result = change(status);
   writeCistack("status.json", status);
+  return result;
 }
 
 // The wait in minutes, and an entry with how long it has left. `due` is true once the wait is over.
@@ -55,6 +84,9 @@ export function stopWaiting(issue) {
   updateStatus((status) => {
     const mine = (w) => w.issue === issue;
     stopped.push(...(status.waiting ?? []).filter(mine));
+    for (const entry of stopped) {
+      if (entry.kind === "review-escalation") rememberEscalationAnswer(status, entry);
+    }
     if (stopped.length) status.waiting = status.waiting.filter((w) => !mine(w));
   });
   if (stopped.length) dropDecision(issue);

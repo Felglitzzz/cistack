@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.0
+
+- After an unanswered review escalation (#45), the advisor can allow one more review round or accept the score for the current commit if security passed. The review comment credits the advisor for an extra round. An override records the score and reason, adds the `advisor-override` label, expires on a push or rebase, and still requires QA to pass the head before merge.
+
 ## 0.34.0
 
 - Generate native Codex helper role files from cistack's agent definitions and the project's Codex models. Model changes apply from the next restart. Guards read Codex helper roles from `agent_type` and use the recorded role worktrees (#116).

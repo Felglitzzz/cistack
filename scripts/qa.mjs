@@ -52,7 +52,7 @@ import { runningEngine } from "./lib/engine.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
-import { marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { advisorOverride, marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
@@ -530,7 +530,7 @@ function next(opts) {
   const items = unverifiedItems(report);
   // The owner accepted every unverified item for this head: the merge loop takes it from here.
   if (qaPassed(pr)) return result("passed", { url: report.url, accepted: true, items });
-  return result("owner", { url: report.url, unverified: report.unverified, items, accept: acceptMessage(pr, items) });
+  return result("owner", { url: report.url, unverified: report.unverified, items, ...(advisorOverride(pr) ? {} : { accept: acceptMessage(pr, items) }) });
 }
 
 const opts = parseArgs(process.argv.slice(2));

@@ -22,6 +22,10 @@
 //     agent's say-so. Counts the owner's acceptance in place of a full review score, for
 //     the pull request's current head only. The score stays as it was. A failing
 //     security item needs its findings named in --accept-security. QA must still pass.
+//     With --source advisor, only for a consulted escalation past the owner's wait.
+//     Security and QA must pass. Records the advisor's reason and labels the pull request.
+//   node scripts/merge.mjs revoke-override --pr <n>
+//     On the owner's instruction, withdraws an advisor override and records the withdrawal.
 //   node scripts/merge.mjs accept --pr <n> --items <id,...> --reason "<one line>" [--live "<how to confirm it live>"]
 //     Only on the owner's own word to the coordinator, as for `override`. Counts the owner's
 //     acceptance of QA's unverified items, named by id (C2, an agreed check's name, audit),
@@ -51,26 +55,28 @@
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
 // 3 token lacks the project scope, 4 refused.
 
+import { randomUUID } from "node:crypto";
 import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { CHECKLIST, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
+import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
 const LIVE_LABEL = "live-confirmation-pending";
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>] | accept --pr <n> --items <ids> --reason <text> [--live <text>] | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
   const numbers = ["pr", "project", "issue"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
@@ -100,6 +106,7 @@ function baseMoved(root, pr) {
 
 function next(opts) {
   const pr = pullRequest(opts.pr);
+  reconcileAdvisorOverrideLabel(pr);
   const result = (action, more) => ({ pr: pr.number, issue: pr.issue, head: pr.head, action, ...more });
   const missing = missingPasses(pr);
   if (missing.length) return result("not-ready", { missing });
@@ -130,11 +137,22 @@ function rebase(opts) {
 
 function override(opts) {
   const pr = pullRequest(opts.pr);
-  const reason = text(opts.reason, "the owner's reason, in one line");
+  if (opts.source !== undefined && opts.source !== "advisor") die(USAGE);
+  const advisor = opts.source === "advisor";
+  const source = advisor ? "advisor" : "owner";
+  const reason = text(opts.reason, `the ${source}'s reason, in one line`);
   const verdict = verdictOnHead(pr);
   if (!verdict) refuse(`The reviewer hasn't reviewed ${pr.head}. An override accepts a score, so the head needs one.`);
   if (reviewPassed(pr)) refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
   const score = `${CHECKLIST.length - failing(verdict).length}/${CHECKLIST.length}: ${failing(verdict).join(", ")}`;
+  const result = { pr: pr.number, head: pr.head, score, reason };
+  if (advisor) {
+    if (verdict.checklist.security !== "pass" || verdict.findings.some((f) => f.item === "security")) {
+      refuse("Security must pass for an advisor override.");
+    }
+    if (verdict.round < LAST_ROUND || opts["accept-security"] !== undefined) refuse("An advisor override requires an escalated review and cannot accept security findings.");
+    return applyAdvisorOverride(pr, verdict, result);
+  }
   const security = verdict.findings.filter((f) => f.item === "security").map((f) => f.id);
   const accepted = (opts["accept-security"] ?? "").split(",").filter(Boolean);
   if (security.length && accepted.slice().sort().join() !== security.slice().sort().join()) {
@@ -142,9 +160,6 @@ function override(opts) {
   }
   if (!security.length && accepted.length) refuse("Security doesn't fail, so there is no security finding to accept.");
 
-  const given = readCistack("overrides.json");
-  given[pr.number] = { ...given[pr.number], head: pr.head, reason, score, securityAccepted: accepted };
-  writeCistack("overrides.json", given);
   const lines = [
     `**cistack \`coordinator\`** · review passed by owner override · commit \`${pr.head.slice(0, 7)}\``,
     "",
@@ -152,7 +167,71 @@ function override(opts) {
     ...(accepted.length ? ["", `The owner accepted security finding ${accepted.join(", ")}.`] : []),
   ];
   gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
-  return { pr: pr.number, head: pr.head, score, reason, securityAccepted: accepted };
+  saveReviewOverride(pr.number, { head: pr.head, reason, score, securityAccepted: accepted });
+  return { ...result, securityAccepted: accepted };
+}
+
+function saveReviewOverride(number, override) {
+  const given = readCistack("overrides.json");
+  const { unverifiedAcceptance } = given[number] ?? {};
+  given[number] = { ...override, ...(unverifiedAcceptance ? { unverifiedAcceptance } : {}) };
+  writeCistack("overrides.json", given);
+}
+
+function postOverrideEvent(pr, kind, event, lines) {
+  const tag = marker(kind, event);
+  if (!pr.comments.some((c) => c.viewerDidAuthor && c.body.startsWith(`${tag}\n`))) {
+    gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: [tag, ...lines].join("\n") });
+  }
+}
+
+function applyAdvisorOverride(pr, verdict, result) {
+  const { head, reason, score } = result;
+  const existing = readCistack("overrides.json")[pr.number];
+  let override = existing;
+  if (existing?.publicationPending && !existing.revoked && existing.head === head && existing.round === verdict.round) {
+    requireAdvisorEscalation(pr, verdict.round, existing.escalationAskedAt ?? null);
+  } else {
+    const { askedAt } = requireAdvisorEscalation(pr, verdict.round);
+    gh(["label", "create", ADVISOR_OVERRIDE_LABEL, "--force", "--description", "Review score accepted by the advisor for a specific commit", "--color", "FBCA04"]);
+    pr = pullRequest(pr.number);
+    const currentVerdict = verdictOnHead(pr);
+    if (pr.head !== head || currentVerdict?.round !== verdict.round || currentVerdict.url !== verdict.url ||
+        failing(currentVerdict).join() !== failing(verdict).join()) {
+      refuse("The review changed while preparing the advisor override.");
+    }
+    requireAdvisorEscalation(pr, verdict.round, askedAt);
+    // Accept the pinned decision before publishing. Until publication succeeds the review gate stays closed.
+    override = { head, reason, score, securityAccepted: [], source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
+    saveReviewOverride(pr.number, override);
+  }
+  const { id } = override;
+  postOverrideEvent(pr, "advisor-override", { id, head }, [
+    `**cistack \`coordinator\`** · review passed by advisor override · commit \`${head.slice(0, 7)}\``,
+    "",
+    `The reviewer's score stays ${override.score}. The advisor accepted it for this commit only: ${override.reason}`,
+  ]);
+  gh(["pr", "edit", String(pr.number), "--add-label", ADVISOR_OVERRIDE_LABEL]);
+  // A retry or an owner revocation must never restore a replaced record.
+  const current = readCistack("overrides.json")[pr.number];
+  if (current?.id === id && !current.revoked) saveReviewOverride(pr.number, { ...current, publicationPending: false });
+  return { ...result, score: override.score, reason: override.reason, securityAccepted: [], source: "advisor" };
+}
+
+function revokeOverride(opts) {
+  const pr = pullRequest(opts.pr);
+  const override = readCistack("overrides.json")[pr.number];
+  if (override?.source !== "advisor") refuse(`Pull request #${pr.number} has no advisor override to revoke.`);
+  const { head, id, round } = override;
+  if (round !== undefined) updateStatus((status) => answerReviewEscalation(status, { ...pr, head }, round));
+  if (!override.revoked) {
+    saveReviewOverride(pr.number, { ...override, revoked: true });
+  }
+  gh(["pr", "edit", String(pr.number), "--remove-label", ADVISOR_OVERRIDE_LABEL]);
+  postOverrideEvent(pr, "advisor-override-revoked", { id, head }, [
+    `**cistack \`coordinator\`** · advisor override revoked by owner · commit \`${head.slice(0, 7)}\``,
+  ]);
+  return { pr: pr.number, head, revoked: true };
 }
 
 // The ids in a comma-separated list. An agreed check's name may hold a comma, so pieces
@@ -179,6 +258,7 @@ function itemsNamed(list, unverified) {
 // unverified in QA's report; the pull request's gate counts them as accepted.
 function accept(opts) {
   const pr = pullRequest(opts.pr);
+  if (advisorOverride(pr)) refuse("QA must pass the head under an advisor override.");
   const reason = text(opts.reason, "the owner's reason, in one line");
   const note = opts.live === undefined ? null : text(opts.live, "how to confirm the accepted items live after the merge");
   const report = qaReport(pr);
@@ -235,6 +315,7 @@ function confirm(opts) {
 
 function merge(opts) {
   const pr = pullRequest(opts.pr);
+  reconcileAdvisorOverrideLabel(pr);
   const missing = missingPasses(pr);
   if (missing.length) {
     refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. Both the reviewer and QA must pass the head before it is merged.`);
@@ -348,6 +429,8 @@ function finish(pr, opts, root) {
   const freed = coder && !done.kept.length ? { coder: coder.name, resources: coder.resources ?? [] } : null;
   status.agents = (status.agents ?? []).filter((a) => a !== coder || !freed);
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
+  if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
+  if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
   writeCistack("status.json", status);
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr);
@@ -375,4 +458,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, accept, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));

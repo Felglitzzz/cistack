@@ -32,6 +32,10 @@ GitHub wins any disagreement. Remove thread and review-round entries for closed 
 
 Delete the reviewers' leftovers for pull requests that are no longer open with `node "${CLAUDE_PLUGIN_ROOT}/scripts/review.mjs" sweep`: it removes the verdict files in `.cistack/review/` and the review worktrees in `.worktrees/` of this repo's merged and closed pull requests, and keeps an open one's. Report what it removed only if it removed something.
 
+For a due waiting question with `consultedAt`, a restart means a lost advisor session: its consultation cannot reply. Reconcile any decision already applied against the pull request and saved decisions first; finish recording that decision instead of asking for another. Otherwise consult again with `--again yes` through `route.mjs advisor --from wait`, using the saved question and current ticket and pull request context. Preserve the original `askedAt`, head and round; never start a fresh owner wait. This recovery applies even when the previous consult successfully reached the advisor. After compaction in the same session, keep waiting for the existing advisor instead of retrying it.
+
+Keep `answeredReviewEscalations` for open pull requests. These entries keep previously answered heads and rounds with the owner when a review still reports an escalation. Remove them for closed or merged pull requests.
+
 Keep `grilling` entries: they have no issue yet, and each is a request still waiting on the owner. Check `.cistack/plans/*/plan.json` too. A plan where some entries have a `number` but not every entry has `onBoard` was interrupted while publishing: offer to finish it with the `cistack:to-tickets` skill's publish step.
 
 Read the pending live confirmations too: `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" pending` lists the tickets, open or closed, that carry the `live-confirmation-pending` label, each with its pull request, the accepted items and the note on how to confirm them live. They come from GitHub, so a restart loses none. Only read them: record one only as the `cistack:merge-loop` skill's "Live confirmation" section says.

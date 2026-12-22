@@ -28,6 +28,8 @@ The board's owner and number are in `docs/agents/issue-tracker.md`.
 
 After a failed QA run, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" findings` and compare its QA failures: when one is the same kind as a failure on another pull request, record a lesson (see Lessons and retros in your instructions).
 
+For an `owner` result without `accept`, ask the owner to resolve what prevented verification and rerun QA. An advisor override requires a passing QA report on the head.
+
 ## When QA reports
 
 A posted report removes QA's worktree. Run `next` and do what it says.

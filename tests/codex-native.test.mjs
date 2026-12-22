@@ -26,28 +26,6 @@ test("native coordinator compaction queues reconciliation to its recorded sessio
   assert.match(args[4], /Reconcile/);
 });
 
-test("R1-1 app-server QA patches its recorded temp worktree; native agent_type takes precedence", (t) => {
-  const p = project(t);
-  const qa = join(p.root, "system-temp-qa");
-  git(p.repo, "worktree", "add", "--detach", qa, "HEAD");
-  writeFileSync(join(p.repo, ".cistack/codex-sessions.json"), JSON.stringify({ legacy: { role: "qa", worktree: qa } }));
-  const fire = (path, type) => run(p, join(hooks, "guard-writes.mjs"), [], {
-    cwd: p.repo, session_id: "legacy", ...(type ? { agent_type: type } : {}), tool_name: "apply_patch",
-    tool_input: { command: `*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch` },
-  });
-  assert.equal(fire(join(qa, "report.txt")).status, 0);
-  assert.equal(fire(join(p.repo, "app.js")).status, 2);
-  assert.equal(fire(join(p.worktree, "coder.txt")).status, 2);
-  assert.equal(fire(join(p.worktree, "coder.txt"), "coder").status, 0);
-  assert.equal(fire(join(qa, "report.txt"), "coder").status, 2);
-  for (const role of ["advisor", "teacher", "reviewer"]) {
-    writeFileSync(join(p.repo, ".cistack/codex-sessions.json"), JSON.stringify({ legacy: { role, worktree: p.repo } }));
-    const folder = role === "reviewer" ? "review" : role;
-    assert.equal(fire(join(p.repo, `.cistack/${folder}/out.txt`)).status, 0);
-    assert.equal(fire(join(p.repo, "app.js")).status, 2);
-  }
-});
-
 test("#116 generates all role models and source instructions; changing one model leaves other files unchanged", (t) => {
   const p = project(t);
   const roles = ["coder", "reviewer", "qa", "advisor", "teacher"];

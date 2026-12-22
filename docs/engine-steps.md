@@ -38,4 +38,4 @@ Routes print deliver: send, the agent name and text. Send text word for word.
 
 - The teacher writes markdown with Mermaid diagrams in `.cistack/teacher/`. `scripts/walkthrough.mjs post` posts it as a GitHub comment on the named pull request (`--pr <n>`) or ticket (`--issue <n>`), or the Walkthroughs issue (`--walkthroughs`). It posts the resulting link with `discord.mjs say --as teacher`. On Claude the teacher publishes an Artifact page.
 - Install current hooks with `session.mjs install-hooks`, then approve the project and hooks in Codex `/hooks`. Startup inspects effective hook trust through a short-lived app-server without starting a session; it refuses to launch the interactive coordinator while any hook is missing, disabled, modified or unapproved.
-- `supervisor.mjs serve` and `session.mjs` retain the old app-server path for compatibility until its removal ticket. Native helpers use the steps above.
+- After updating, approve cistack’s current hooks again in Codex `/hooks`. Helpers commit and push their own ticket branches.

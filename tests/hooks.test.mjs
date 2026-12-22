@@ -334,7 +334,6 @@ test("hooks.json wires the three guards to the tools they guard", () => {
 });
 
 // Native Codex events carry agent_type. The fixture helper assigns those types;
-// session records also exercise compatibility with the app-server coordinator.
 const patch = (...lines) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
 
 function codexFire(p, hook, { patch: text, path, command, tool = "apply_patch", session = "thr_coder1", cwd = p.worktree } = {}) {
@@ -356,10 +355,7 @@ const registerSession = (p, id, record) => {
   status.agents ??= [];
   status.agents.push(record);
   writeFileSync(statusFile, JSON.stringify(status));
-  const file = join(p.repo, ".cistack/codex-sessions.json");
-  const known = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  mkdirSync(join(p.repo, ".cistack"), { recursive: true });
-  writeFileSync(file, JSON.stringify({ ...known, [id]: record }));
+
 };
 
 const codexCoder = (t) => {
@@ -427,12 +423,12 @@ test("an apply_patch event with no cistack role is refused outside the main chec
   assert.equal(refusals(p).length, 7);
 });
 
-test("an app-server coordinator retains its writes, and a native reviewer patch stays in .cistack/review/", (t) => {
+test("a native coordinator is fenced to the project, and a reviewer patch stays in .cistack/review/", (t) => {
   const p = project(t);
   registerSession(p, "thr_coord", { name: "coordinator", role: "coordinator", worktree: p.repo });
   registerSession(p, "thr_rev", { name: "reviewer-1", role: "reviewer", worktree: p.repo });
   const elsewhere = patch("*** Add File: /tmp/cistack-coordinator.txt", "+x");
-  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 0);
+  assert.equal(codexFire(p, "writes", { patch: elsewhere, session: "thr_coord", cwd: p.repo }).code, 2);
   const verdict = patch(`*** Add File: ${join(p.repo, ".cistack/review/acme-widgets-pr60-r1.json")}`, "+{}");
   assert.equal(codexFire(p, "writes", { patch: verdict, session: "thr_rev", cwd: p.repo }).code, 0);
   const other = codexFire(p, "writes", { patch: patch(`*** Add File: ${join(p.repo, "app.js")}`, "+x"), session: "thr_rev", cwd: p.repo });

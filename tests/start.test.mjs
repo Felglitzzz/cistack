@@ -192,7 +192,7 @@ test("a copy with the plugin not installed starts the coordinator on its own, sa
 // model for the coordinator. The stand-in claude only records that it ran.
 function withCodex(t, { engine = null, ...options } = {}) {
   const p = project(t, options);
-  writeFileSync(join(p.root, ".cistack/settings.json"), JSON.stringify({ codexModels: { coordinator: "gpt-5.6-terra" } }));
+  writeFileSync(join(p.root, ".cistack/settings.json"), JSON.stringify({ codexModels: Object.fromEntries(["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"].map(role => [role, "gpt-5.6-terra"])) }));
   if (engine) writeFileSync(join(p.root, ".cistack/engine.json"), JSON.stringify({ engine }));
   writeFileSync(join(p.root, "bin/claude"), '#!/bin/sh\nprintf "%s\\n" "$@" > .cistack/claude-ran\n');
   const codexLog = join(p.root, "codex.log");
@@ -209,11 +209,11 @@ async function startsCodex(p, args) {
   let stderr = "";
   child.stderr.on("data", (d) => (stderr += d));
   const closed = new Promise((done) => child.on("close", (code) => done(code)));
-  for (let i = 0; i < 100 && !p.received().some((m) => m.method === "turn/start"); i++) {
+  for (let i = 0; i < 100 && !p.received().some((m) => m.method === "native"); i++) {
     if (child.exitCode !== null) break;
     await sleep(50);
   }
-  const turn = p.received().find((m) => m.method === "turn/start");
+  const turn = p.received().find((m) => m.method === "native");
   child.kill("SIGTERM");
   await closed;
   return { turn, stderr };
@@ -223,8 +223,8 @@ test("--engine codex starts the supervisor with the Codex coordinator, which is 
   const p = withCodex(t);
   const { turn, stderr } = await startsCodex(p, ["--engine", "codex"]);
   assert.ok(turn, `no turn was started. ${stderr}`);
-  assert.match(turn.params.input[0].text, /# Wake up/);
-  assert.equal(p.received().find((m) => m.method === "thread/start").params.model, "gpt-5.6-terra");
+  assert.match(turn.args.at(-1), /# Wake up/);
+  assert.equal(turn.args[turn.args.indexOf("--model") + 1], "gpt-5.6-terra");
   assert.equal(p.claudeRan(), false);
   // The project bot's folder is passed on, and no token.
   assert.equal(readFileSync(join(p.root, "codex.env"), "utf8").trim(), `state=${join(p.root, ".cistack/discord")} token=unset`);

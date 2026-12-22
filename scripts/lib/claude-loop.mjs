@@ -19,9 +19,9 @@ const POLL_MS = 250;
 const GRACE_MS = 10_000;
 
 // One session: resolves with how it ended, and ends it itself when a restart is requested or `stopping()` says so.
-function session(args, { stopping, signalled }) {
+function session(args, { stopping, signalled, command, env }) {
   return new Promise((resolve) => {
-    const child = spawn("claude", args, { stdio: "inherit" });
+    const child = spawn(command, args, { stdio: "inherit", env });
     let ended = false;
     child.on("error", (error) => {
       ended = true;
@@ -46,14 +46,14 @@ function session(args, { stopping, signalled }) {
 }
 
 // Runs the loop and returns the exit code for the supervisor.
-export async function runClaude(args) {
+export async function runClaude(args, { command = "claude", prepare = () => args, env = process.env } = {}) {
   const held = runningSupervisor();
   if (held) {
     console.error(`A supervisor is already running (pid ${held.pid}). Stop it first, or leave the coordinator it runs alone.`);
     return 1;
   }
   cistackFolder(".");
-  recordSupervisor("claude");
+  recordSupervisor(command);
   // A request left by a run that was killed would restart the first session at once.
   clearRestartRequest();
 
@@ -72,9 +72,10 @@ export async function runClaude(args) {
   let code = 0;
   try {
     for (;;) {
-      const ended = await session(args, { stopping: () => stopping, signalled });
+      const currentArgs = await prepare();
+      const ended = await session(currentArgs, { stopping: () => stopping, signalled, command, env });
       if (ended.error) {
-        console.error(`Can't run \`claude\`: ${ended.error.message}`);
+        console.error(`Can't run \`${command}\`: ${ended.error.message}`);
         code = 1;
         break;
       }

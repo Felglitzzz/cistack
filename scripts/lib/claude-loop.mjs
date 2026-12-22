@@ -46,7 +46,7 @@ function session(args, { stopping, signalled, command, env }) {
 }
 
 // Runs the loop and returns the exit code for the supervisor.
-export async function runClaude(args, { command = "claude", prepare = () => args, env = process.env } = {}) {
+export async function runClaude(args, { command = "claude", prepare = () => args, cleanup = async () => {}, env = process.env } = {}) {
   const held = runningSupervisor();
   if (held) {
     console.error(`A supervisor is already running (pid ${held.pid}). Stop it first, or leave the coordinator it runs alone.`);
@@ -73,7 +73,12 @@ export async function runClaude(args, { command = "claude", prepare = () => args
   try {
     for (;;) {
       const currentArgs = await prepare();
-      const ended = await session(currentArgs, { stopping: () => stopping, signalled, command, env });
+      let ended;
+      try {
+        ended = await session(currentArgs, { stopping: () => stopping, signalled, command, env });
+      } finally {
+        await cleanup();
+      }
       if (ended.error) {
         console.error(`Can't run \`${command}\`: ${ended.error.message}`);
         code = 1;

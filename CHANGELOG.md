@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.38.0
+
+- The native Codex supervisor connects as the project bot, filters owner messages to the project channel and recorded threads, and queues them to the coordinator's recorded session with their chat and message IDs (#119).
+- The coordinator can reply, react, fetch recent messages, create threads and download attachments through the native Discord CLI. The bot connection closes before restarting the coordinator. Claude keeps its Discord plugin connection.
+- Unverified live: a real Discord message in a ticket thread reaches the Codex coordinator, is routed and gets its reaction.
+
 ## 0.37.0
 
 - Start Codex as the native interactive CLI with the coordinator's model and wake-up prompt, generated helper roles, project caches and a workspace-write fence. The supervisor checks current hook approvals before launching the coordinator and restarts it on request (#118).

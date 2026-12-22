@@ -51,8 +51,14 @@ Likely to happen in the owner's normal use of the target project, on the platfor
 _Avoid_: edge case (for what fails), likely
 
 **Note**:
-A rare or theoretical case a reviewer or QA saw, posted with the verdict or report so the owner can read it. It fails nothing, costs no round, and the coder is never sent it to fix.
+A problem below the finding bar that a reviewer or QA saw, posted with the verdict or report so the owner can read it. It fails nothing, costs no round, and the coder is never sent it to fix.
 _Avoid_: nit, minor finding, warning
+
+**Finding**:
+A problem that is realistic and matters: something the owner uses stops working or does the wrong thing, data is lost or wrong, a merge, push or write guard does the wrong thing, or one of the ticket's own acceptance criteria isn't met. Everything else is a note. An exploitable vulnerability always fails security; standards keeps its documented rule.
+
+**Live check**:
+An acceptance criterion only the owner can check, written "Live check: …" (or the older "Live check, recorded on the pull request: …"). Review passes it when the code is in place; QA marks it unverified for the owner's unverified acceptance.
 
 **Signoff**:
 The check, when a spec's last ticket has merged, that every acceptance criterion of its tickets has evidence; the spec closes only when none is missing.

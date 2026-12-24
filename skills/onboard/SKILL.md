@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Set up this repository as a cistack target project, covering the board, commands, worktree setup, environment slots, domain docs, Discord, video storage and clashing agent tooling. Run it once before waking the coordinator, and again to review or change the answers.
+description: Set up this repository as a cistack target project, covering the board, commands, worktree setup, environment slots, domain docs, Discord, video storage, clashing agent tooling and Codex. Run it once before waking the coordinator, and again to review or change the answers.
 disable-model-invocation: true
 ---
 
@@ -161,6 +161,17 @@ Claude Code shows the owner's usage only to a status line, so cistack sets one i
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" install`. It copies the status line script to `.cistack/statusline.mjs` (Claude Code runs that copy, since the installed plugin's folder changes with each version, so run this again after a cistack update), names it in the local settings and keeps the other settings there. It prints `wrapped`: where it found a status line the owner already has (the local, project or user settings), or null. Cistack's runs theirs with the same input and shows its output, so the owner's status line keeps showing, and their own settings file is never changed. Tell the owner which one is kept. **Never open a settings file** (the owner's status line command can hold a token): the script reads them and prints no command. Exit code 1 means `.claude/settings.local.json` isn't JSON: the owner fixes it in their own editor, then run it again.
 
+### J. Codex (optional)
+
+cistack can also run on Codex, and switch the team to it when Claude's usage runs out (ADR 0009), and back. Ask whether to set it up; recommend it when the owner has a Codex subscription. Skipped, the project runs on Claude alone, and work pauses at Claude's limit until it resets. On a re-run, show the Codex models with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" show`.
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-setup.mjs" check`. Exit code 4 means `codex` isn't installed or isn't logged in: tell the owner what it printed, which says how to do it, and stop the section there. Come back to it once they say it's done. Never run the login for them: it is their account.
+2. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-setup.mjs" install`. It puts cistack's hooks, the guards among them, in `.codex/hooks.json`, keeping any hooks the owner has there, and adds that file and the generated role files to `.gitignore`. Running it again changes nothing. There is no sandbox to set per role: the whole team runs in one workspace-write fence, the project, which `start.sh` sets at each start, and the hooks keep each role in its lane (ADR 0011). Tell the owner so.
+3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-setup.mjs" models` for the models the installed Codex offers. Leave out those described as previous generation or legacy. Of the rest, pick the largest, the middle one for everyday coding and the smallest, and run `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" suggest --codex-models <largest>,<middle>,<smallest>`, which follows the owner's Claude choice from section H.
+4. Show the suggestion, one model per role, and ask whether to change any. Save the answer for every role, the coordinator included: `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set --engine codex --model coordinator=<name> --model coder=<name> --model reviewer=<name> --model qa=<name> --model advisor=<name> --model teacher=<name>`. Only the model's name is saved.
+5. The hooks run only once the owner approves them, so ask them to run `codex` in the project, trust the project when it asks, open the `/hooks` screen and approve cistack's hooks: guard-merge, guard-push, guard-writes, after-compaction, codex-session-start and codex-subagent-stop. They do it in their own terminal, then say it's done.
+6. Confirm with `node "${CLAUDE_PLUGIN_ROOT}/scripts/session.mjs" check-hooks`. Exit code 4 names what isn't approved: tell them, and check again after they approve it. The section is finished only when it exits 0; if the owner would rather stop, say that cistack will neither start on Codex nor switch to it until the hooks are approved. A cistack update that changes a hook needs approving again, and the coordinator reminds them when it wakes up.
+
 ## 4. Draft
 
 Fill the templates and show every file before writing. Let the owner edit them.
@@ -175,7 +186,7 @@ Fill the templates and show every file before writing. Let the owner edit them.
 
 - Write the four `docs/agents/` files. Coders can be dispatched only once `issue-tracker.md` and `commands.md` are on the base branch, and QA can run only once `environments.md` is too.
 - Put the `## Agent skills` block in exactly one file. If `CLAUDE.md` exists and is more than an import of or symlink to `AGENTS.md`, edit `CLAUDE.md`. Otherwise, if `AGENTS.md` exists, edit `AGENTS.md`. If neither exists, ask which to create. If the block already exists, replace it in place. Leave every other section untouched.
-- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord/` (the project bot's token and access list) and `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json`, section H `.cistack/settings.json` and section I `.cistack/statusline.mjs`, `.cistack/statusline.json` and, once Claude Code has run it, `.cistack/usage.json` (and `.claude/settings.local.json`). Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
+- Create `.cistack/` and add a `.cistack/` line to `.gitignore`, creating `.gitignore` if needed. Section E writes `.cistack/discord/` (the project bot's token and access list) and `.cistack/discord.json`, section F `.cistack/r2.json`, section G `.cistack/conflicts.json`, section H (and section J) `.cistack/settings.json` and section I `.cistack/statusline.mjs`, `.cistack/statusline.json` and, once Claude Code has run it, `.cistack/usage.json` (and `.claude/settings.local.json`). Discord and R2 settings, models and the coder limit are personal and never go in `docs/agents/`.
 - Don't commit. List the changed files and offer to commit them on a new branch and open a pull request.
 
 ## 6. Done

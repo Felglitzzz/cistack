@@ -1,9 +1,11 @@
 ---
 name: merge-loop
-description: For the cistack coordinator only. Merge a pull request once the reviewer and QA have both passed its head, then clean up and tell the owner. Use it when the QA loop says passed, when the owner asks for a merge, or to tidy a pull request the owner merged by hand.
+description: For the cistack coordinator only. Merge a pull request once the reviewer has passed its head, and QA too unless the owner turned QA off for the ticket, then clean up and tell the owner. Use it when the QA loop says passed, when the owner asks for a merge, or to tidy a pull request the owner merged by hand.
 ---
 
 # Merge loop
+
+A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).
 
 You merge, one pull request at a time, only through the script. It reads the passes from the pull request and says what happens now, so don't judge a pass from memory:
 
@@ -17,11 +19,11 @@ The board's owner and number are in `docs/agents/issue-tracker.md`. A hook refus
 
 - **`not-ready`**: `missing` says what the current head lacks. `review` goes back to the `cistack:review-loop` skill and `qa` to the `cistack:qa-loop` skill.
 - **`wait`**: another pull request is being merged. Try again when it is done.
-- **`rebase`**: both passes apply, but the base moved. Run
+- **`rebase`**: the head has the passes it needs, but the base moved. Run
   ```
   node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" rebase --pr <n>
   ```
-  GitHub rebases the pull request's commits onto the base. The head is new, so the reviewer checks it again: go back to the `cistack:review-loop` skill. Its brief tells the reviewer to judge correctness against what the base gained, and that round counts toward neither the round limit nor the advisor's offer. If the change itself is the same, QA's result carries over and `qaCarriesOver` is true, so QA doesn't run again; when it is false, QA runs again after the review. Exit code 2 with a conflict: send the coder the conflict with SendMessage (on Codex, Codex’s native subagent follow-up: see `${CLAUDE_PLUGIN_ROOT}/docs/engine-steps.md`) and tell it to follow the "Resolving a merge conflict" section of the `cistack:implement` skill (it keeps both changes' intent, re-runs every check, pushes with `--force-with-lease` and lists each file it resolved in the pull request's body). If that coder is gone, start one as the review loop does under `answer`, and give it that instruction. When it reports `ANSWERED`, run `review.mjs next`, as after any push, and when it reports `BLOCKED` put its finding to the owner. The reviewer checks its `## Conflict resolution` list.
+  GitHub rebases the pull request's commits onto the base. The head is new, so the reviewer checks it again: go back to the `cistack:review-loop` skill. Its brief tells the reviewer to judge correctness against what the base gained, and that round counts toward neither the round limit nor the advisor's offer. If the change itself is the same, QA's result carries over and `qaCarriesOver` is true, so QA doesn't run again; when it is false, QA runs again after the review, unless the owner turned QA off for the ticket. Exit code 2 with a conflict: send the coder the conflict with SendMessage (on Codex, Codex’s native subagent follow-up: see `${CLAUDE_PLUGIN_ROOT}/docs/engine-steps.md`) and tell it to follow the "Resolving a merge conflict" section of the `cistack:implement` skill (it keeps both changes' intent, re-runs every check, pushes with `--force-with-lease` and lists each file it resolved in the pull request's body). If that coder is gone, start one as the review loop does under `answer`, and give it that instruction. When it reports `ANSWERED`, run `review.mjs next`, as after any push, and when it reports `BLOCKED` put its finding to the owner. The reviewer checks its `## Conflict resolution` list.
 - **`merge`**:
   ```
   node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" merge --pr <n> --owner <owner> --project <number>
@@ -44,7 +46,7 @@ Ask for what the script needs if they didn't give it: a reason in one line, and 
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" override --pr <n> --reason "<their reason>" [--accept-security <R1-1,R1-2>]
 ```
-The score stays as the reviewer gave it. The pull request is marked passed by owner override for that head commit only: a new push, and a rebase, end it, and QA must still pass the head. Say so to the owner when you apply it.
+The score stays as the reviewer gave it. The pull request is marked passed by owner override for that head commit only: a new push, and a rebase, end it, and QA must still pass the head unless the owner turned QA off for the ticket (a QA report on the head still decides). Say so to the owner when you apply it.
 
 ## The advisor's override
 
@@ -52,7 +54,7 @@ After an unanswered review escalation and a reply from the advisor choosing an o
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" override --pr <n> --source advisor --reason "<advisor's reason>"
 ```
-The script requires a current review score with security passed. If publishing the comment or label fails, retry the same command while the original escalation remains unanswered. An owner reply stops the retry. If part of the decision was published before that reply, withdraw it with `revoke-override` before following the owner's instructions. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head. A new push or rebase ends the override.
+The script requires a current review score with security passed. If publishing the comment or label fails, retry the same command while the original escalation remains unanswered. An owner reply stops the retry. If part of the decision was published before that reply, withdraw it with `revoke-override` before following the owner's instructions. After success, record the choice using `wait.mjs decide`, then run the ordinary QA and merge loops. QA must pass the same head, unless the owner turned QA off for the ticket (a QA report on the head still decides). A new push or rebase ends the override.
 
 If the owner reverses the decision before merge, run
 ```

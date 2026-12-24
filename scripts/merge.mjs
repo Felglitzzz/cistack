@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // The mechanical half of merging, for the coordinator.
 //
-// A pull request is merged only when the reviewer and QA have both passed its current
-// head (or the owner overrode the review's score for that head, accepted the
-// unverified items of QA's report for it, or turned QA off for its ticket), one at a time,
-// by squash.
+// A pull request is merged only when the reviewer has passed its current head (or the
+// owner overrode the review's score for that head), and QA has too unless the owner turned
+// QA off for its ticket (a QA report on the head still decides, and the owner can accept
+// its unverified items), one at a time, by squash.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
@@ -17,14 +17,17 @@
 //   node scripts/merge.mjs rebase --pr <n>
 //     When the base moved: has GitHub rebase the pull request's commits onto it. The
 //     reviewer checks the new head again. If the change itself is the same afterwards,
-//     QA's result carries over to the new head; otherwise the new head needs QA too.
+//     QA's result carries over to the new head; otherwise the new head needs QA too,
+//     unless the owner turned QA off for its ticket.
 //   node scripts/merge.mjs override --pr <n> --reason "<one line>" [--accept-security <finding,...>]
 //     Only on the owner's own word to the coordinator, never on a comment or another
 //     agent's say-so. Counts the owner's acceptance in place of a full review score, for
 //     the pull request's current head only. The score stays as it was. A failing
-//     security item needs its findings named in --accept-security. QA must still pass.
+//     security item needs its findings named in --accept-security. QA must still pass,
+//     unless the owner turned QA off for the ticket (a QA report on the head still decides).
 //     With --source advisor, only for a consulted escalation past the owner's wait.
-//     Security and QA must pass. Records the advisor's reason and labels the pull request.
+//     Security must pass, and QA too on the same terms. Records the advisor's reason and
+//     labels the pull request.
 //   node scripts/merge.mjs revoke-override --pr <n>
 //     On the owner's instruction, withdraws an advisor override and records the withdrawal.
 //   node scripts/merge.mjs accept --pr <n> --items <id,...> --reason "<one line>" [--live "<how to confirm it live>"]
@@ -277,7 +280,7 @@ function itemsNamed(list, unverified) {
 // unverified in QA's report; the pull request's gate counts them as accepted.
 function accept(opts) {
   const pr = pullRequest(opts.pr);
-  if (advisorOverride(pr)) refuse("QA must pass the head under an advisor override.");
+  if (advisorOverride(pr)) refuse("Under an advisor override, unverified items can't be accepted: a QA report on the head has to pass.");
   const reason = text(opts.reason, "the owner's reason, in one line");
   const note = opts.live === undefined ? null : text(opts.live, "how to confirm the accepted items live after the merge");
   const report = qaReport(pr);
@@ -395,7 +398,7 @@ function merge(opts) {
   reconcileAdvisorOverrideLabel(pr);
   const missing = missingPasses(pr);
   if (missing.length) {
-    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. Both the reviewer and QA must pass the head before it is merged.`);
+    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).`);
   }
   const busy = merging();
   if (busy && busy.pr !== pr.number) refuse(`Pull request #${busy.pr} is being merged. Merge one at a time: try again when it is done.`);

@@ -62,6 +62,7 @@ Post one short report to the project channel with the `reply` tool, or print it 
 - every pending live confirmation: the ticket, what to confirm and the note on how, so none is forgotten;
 - the owner's messages still held for a role, and any that were never delivered;
 - a regression run: that you started one and for which spec, or what it waits for;
+- a drafted fix ticket waiting for the owner's yes: a `.cistack/fix-tickets/fix-<spec>-*` folder whose spec has no open fix ticket yet. Publish it only as the `cistack:qa-loop` skill says;
 - a running build: its scope, when it started, and what you dispatched for it;
 - a full lesson list: run `node "${CLAUDE_PLUGIN_ROOT}/scripts/lessons.mjs" status`, and when it prints `suggestRetro`, offer a retro;
 - anything that disagreed with GitHub and how you resolved it;

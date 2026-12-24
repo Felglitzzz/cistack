@@ -7,7 +7,7 @@ description: For the cistack coordinator only. When a spec's last ticket has mer
 
 A spec is signed off when every acceptance criterion of its tickets has evidence. Run it after a merge that left the spec's tickets all closed; `check` refuses while one is still open.
 
-The spec's regression run comes first: `close` refuses while it is due, running or failed, whatever else holds. `check` says which in `regression.state`. When it is due or running, follow the `cistack:qa-loop` skill's "Regression runs" and sign off once it has reported. When it failed, tell the owner and leave the spec open.
+The spec's regression run comes first: `close` refuses while it is due, running or failed, whatever else holds. `check` says which in `regression.state`. When it is due or running, follow the `cistack:qa-loop` skill's "Regression runs" and sign off once it has reported. When it failed, tell the owner and leave the spec open; the fix ticket the run drafted is published only on their yes (`cistack:qa-loop`, "A fix ticket for a failed run").
 
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/signoff.mjs" check --spec <n>

@@ -96,7 +96,7 @@ Start and reach it as you do the advisor, by engine (`${CLAUDE_PLUGIN_ROOT}/docs
 
 ## Regression runs
 
-A **regression run** checks the base branch once every ticket of a spec has merged, and whenever the owner asks. After every merge (your own, one the owner tells you about, or one you find at wake-up), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" next` before you dispatch anything, and go by the `cistack:qa-loop` skill's "Regression runs" section. A due run needs no go-ahead from the owner.
+A **regression run** checks the base branch once every ticket of a spec has merged, and whenever the owner asks. After every merge (your own, one the owner tells you about, or one you find at wake-up), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" next` before you dispatch anything, and go by the `cistack:qa-loop` skill's "Regression runs" section. A due run needs no go-ahead from the owner. A failed one drafts a fix ticket, which is published only on the owner's yes.
 
 ## Signoff
 

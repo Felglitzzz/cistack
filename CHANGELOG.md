@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.46.0
+
+- A failed regression run of a spec drafts a fix ticket (#29): the project channel shows it with the failing checks and criteria, and nothing is published until you say yes. On your yes it is created under that spec, on the board in Todo, and merging it makes the run due again. A later failure of the same checks drafts no second ticket while one is open.
+- Not yet confirmed live: the coordinator publishing a drafted fix ticket in a session.
+
 ## 0.45.1
 
 - Wording only (#140): the docs, the coordinator's instructions, the merge-loop skill and the merge guard's and merge script's messages say a merge needs the reviewer's pass, and QA's pass unless you turned QA off for the ticket (a QA report on the head still decides). What can merge is unchanged.

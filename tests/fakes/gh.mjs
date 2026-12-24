@@ -145,7 +145,7 @@ if (group === "api" && command === "graphql") {
     const find = (number) => state.issues.find((i) => i.number === number);
     const issue = find(variables.number);
     if (!issue || `${variables.owner}/${variables.name}` !== state.repo) die("GraphQL: Could not resolve to an Issue");
-    const references = ({ closedBy }, includeClosed) => ({ nodes: closedBy.filter((pr) => includeClosed || pr.state !== "CLOSED") });
+    const references = ({ closedBy = [] }, includeClosed) => ({ nodes: closedBy.filter((pr) => includeClosed || pr.state !== "CLOSED") });
     out({
       data: {
         repository: {

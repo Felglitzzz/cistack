@@ -148,6 +148,10 @@ Onboarding sets a cistack status line in the project's local Claude Code setting
 
 After Claude Code compacts the coordinator's context, a hook has it reconcile with GitHub and the status file, as wake-up does. It posts only if something disagreed or a review, QA run or merge it was running has to be picked up again.
 
+## Live checks
+
+An item merged under an unverified acceptance with a note waits for a live confirmation. The coordinator is shown the pending ones when it reviews, runs QA, merges and wakes up, confirms what it saw working, and asks you about the rest, with the steps to test each. Say "run live checks" to go through everything testable in one sitting. You can close an item nobody can make happen, with a reason; it never counts as confirmed.
+
 ## Signoff
 
-When a spec's last ticket merges, the coordinator maps every acceptance criterion to its evidence (QA's report on the head that merged) and posts the result in the spec thread. It closes the spec issue only when nothing is missing. Otherwise it proposes follow-up tickets for you to approve.
+When a spec's last ticket merges, the coordinator maps every acceptance criterion to its evidence (QA's report on the head that merged, or a recorded live confirmation) and posts the result in the spec thread. It closes the spec issue only when nothing is missing, or on your word when all that is missing are live confirmations. Otherwise it proposes follow-up tickets for you to approve.

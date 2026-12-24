@@ -40,7 +40,7 @@ Keep `answeredReviewEscalations` for open pull requests. These entries keep prev
 
 Keep `grilling` entries: they have no issue yet, and each is a request still waiting on the owner. Check `.cistack/plans/*/plan.json` too. A plan where some entries have a `number` but not every entry has `onBoard` was interrupted while publishing: offer to finish it with the `cistack:to-tickets` skill's publish step.
 
-Read the pending live confirmations too: `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" pending` lists the tickets, open or closed, that carry the `live-confirmation-pending` label, each with its pull request, the accepted items and the note on how to confirm them live. They come from GitHub, so a restart loses none. Only read them: record one only as the `cistack:merge-loop` skill's "Live confirmation" section says.
+Read the pending live confirmations too: `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" pending` lists the tickets, open or closed, that carry the `live-confirmation-pending` label, each with its pull request, the accepted items and the note on how to confirm them live. They come from GitHub, so a restart loses none. Compare the list with what led to this wake-up: a restart, an engine switch or a pause at a usage limit may itself be the behavior an item waits for. Record what you saw only as the `cistack:merge-loop` skill's "Live confirmation" section says.
 
 ## 3. Find leftover worktrees
 
@@ -67,6 +67,8 @@ Post one short report to the project channel with the `reply` tool, or print it 
 Leave out anything empty. A quiet project gets a one-line "Nothing in progress. Ready for work."
 
 Write the reconciled `.cistack/status.json`.
+
+**Pending live confirmations you can't see.** After the report, and after the messages from the gap below, ask the owner about one of them, as your instructions' "Live confirmations" says: with numbered steps and what they should see, or, when none can be tested yet, say in the report what each waits for. An earlier "not now" ended with this wake-up.
 
 **Messages from the gap.** You may have been restarted (by the start script's supervisor when your context grew large, or by the owner with `/clear`), and the owner's messages sent in between never reached you. When Discord is connected, read the project channel and each ticket thread in the status file's `threads` and `grilling` with the Discord plugin's `fetch_messages` (the latest 20 of each is enough). The owner's messages after the last message anyone else posted there (you, a role's webhook) were never answered. A notice from the `cistack` webhook (a hit usage limit, an engine switch, paused work) answers nothing: skip it when you look for the last one. Once the report is posted, handle each one, oldest first, as if it had just arrived: the routing, the grilling and the advisor's wait in your instructions all apply. Then say in one line which you answered. Say nothing when there are none. A message that an agent's thread reply already answered is not one: the last post there is not the owner's.
 

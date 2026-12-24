@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.43.0
+
+- The coordinator closes off live checks as a session goes (#130): `review.mjs next` and `qa.mjs next` with a result, and `merge` and `cleanup`, print the pending live confirmations (`pendingLive`). It confirms item by item (`confirm --items`), and asks you about the ones it can't see, one at a time, with the steps to test each. "Not now" holds until the next wake-up.
+- "run live checks" goes through everything testable now and ends with a summary (#132).
+- You can close an item nobody can make happen (`close-unconfirmed --reason`), and sign off a spec whose only gaps are live confirmations (`signoff.mjs close --owner-reason`). Signoff reads recorded confirmations as evidence.
+- Not yet confirmed live: the coordinator confirming and asking in a session, and a live-check run.
+
 ## 0.42.0
 
 - The coordinator's messages are easy to scan on a phone (#134): a message longer than a few lines has short bold headings and one point per bullet, questions for the owner are numbered under one heading, and every issue, pull request or comment it names is a link with no preview. The wake-up report follows the same layout.

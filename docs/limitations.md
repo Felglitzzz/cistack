@@ -65,6 +65,10 @@ The script gives QA seed and cleanup commands only when the environment is marke
 
 The script requires a verdict and evidence for every criterion and agreed command, and works out the result. It takes QA's word for the evidence and for the audit's counts. A lockfile change is recognised by the file's name (`package-lock.json`, `yarn.lock`, `Cargo.lock`, `go.sum` and the other common ones, listed in `scripts/qa.mjs`). QA has a shell but no browser tool: what it can't drive from there is unverified.
 
+## Regression runs
+
+A regression run happens only while the coordinator is running. cistack doesn't know which shared resources a command uses, so a run waits for, and holds, every one `docs/agents/environments.md` lists. A spec is found through its open issue and its sub-issues, so closing the spec by hand means no run.
+
 ## QA's video
 
 cistack ships no recorder. QA records with what your project and its agent environment already have, and a project with nothing that can record gets reports that say so. A video is never a verdict, so a missing one doesn't change the result.

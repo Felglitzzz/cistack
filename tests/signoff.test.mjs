@@ -6,13 +6,23 @@ import { project, scripts } from "./fakes/project.mjs";
 
 const signoff = join(scripts, "signoff.mjs");
 
-// Ticket #41's pull request is merged, and it is the spec's last ticket.
-function merged(t, options) {
+// The record a regression run leaves on the spec, as scripts/regression.mjs posts it.
+const runComment = (data, url = "https://github.com/acme/widgets/issues/39#issuecomment-500") => ({
+  author: { login: "owner" },
+  viewerDidAuthor: true,
+  url,
+  body: `<!-- cistack:regression ${Buffer.from(JSON.stringify({ run: "qa-9", head: "abc", result: "passed", prs: [60], criteria: [], ...data })).toString("base64")} -->\nA run.`,
+});
+
+// Ticket #41's pull request is merged, and it is the spec's last ticket. The spec's
+// regression run has passed, unless `run` says what it recorded, or null for no run yet.
+function merged(t, { run = {}, ...options } = {}) {
   const p = project(t, options);
   p.patchState((s) => {
     s.prs[0].state = "MERGED";
     s.issues[1].state = "CLOSED";
     s.issues[1].closedBy = [{ number: 60, state: "MERGED", url: s.prs[0].url }];
+    if (run) s.issues[0].comments = [runComment(run)];
   });
   return {
     ...p,
@@ -49,7 +59,7 @@ test("close closes the spec issue only when nothing is missing", (t) => {
   const json = p.ok(p.close());
   assert.equal(json.closed, true);
   assert.equal(p.specState().state, "CLOSED");
-  assert.match(p.specState().comments[0], /#41 Export button/);
+  assert.match(p.specState().comments.at(-1), /#41 Export button/);
   assert.ok(p.ghCalls().some((c) => c.startsWith("issue close 39")));
 });
 
@@ -129,7 +139,7 @@ test("signoff never writes a bare @name into the spec's comment", (t) => {
   const p = merged(t, { body: "## Acceptance criteria\n\n- [ ] Tell @alice about it.\n", qaPassed: false });
   p.qa("passed", { criteria: [{ id: "C1", criterion: "Tell @alice about it.", verdict: "passed", evidence: "told" }] });
   p.ok(p.close());
-  assert.ok(!/(^|[^\w])@alice/.test(p.specState().comments[0]), p.specState().comments[0]);
+  assert.ok(!/(^|[^\w])@alice/.test(p.specState().comments.at(-1)), p.specState().comments.at(-1));
 });
 
 test("closing a spec suggests a retro, with how many lessons are waiting for one", (t) => {
@@ -205,7 +215,7 @@ test("with the owner's reason, close signs off a spec whose only gaps are live c
   const json = p.ok(p.close("--owner-reason", "Ship it; I will test C1 next week."));
   assert.equal(json.closed, true);
   assert.equal(p.specState().state, "CLOSED");
-  const [comment] = p.specState().comments;
+  const comment = p.specState().comments.at(-1);
   assert.match(comment, /Ship it; I will test C1 next week\./);
   assert.match(comment, /#41 C1 \(pending\)/);
   assert.match(comment, /#41 C2 \(closed unconfirmed\)/);
@@ -238,4 +248,54 @@ test("a confirmation recorded before items were confirmed one by one counts for 
   const json = p.ok(p.check());
   assert.equal(json.complete, true);
   assert.deepEqual(json.tickets[0].criteria.map((c) => [c.source, c.evidence]), [["live", "The export ran."], ["live", "The export ran."]]);
+});
+
+// What the run judged of ticket #41, which had QA off.
+const judged = (c1, c2) => [
+  { ticket: 41, id: "41/C1", criterion: "The button downloads a CSV file.", verdict: c1, evidence: `C1 ${c1} in the run` },
+  { ticket: 41, id: "41/C2", criterion: "An empty report downloads only the header row.", verdict: c2, evidence: `C2 ${c2} in the run` },
+];
+
+test("a criterion the regression run passed is evidenced, with a link to the run's report", (t) => {
+  const p = merged(t, { qaPassed: false, run: { criteria: judged("passed", "passed") } });
+  const json = p.ok(p.check());
+  assert.equal(json.complete, true);
+  assert.deepEqual(json.tickets[0].criteria.map((c) => [c.source, c.evidence, c.report]), [
+    ["regression", "C1 passed in the run", "https://github.com/acme/widgets/issues/39#issuecomment-500"],
+    ["regression", "C2 passed in the run", "https://github.com/acme/widgets/issues/39#issuecomment-500"],
+  ]);
+  assert.match(json.summary, /evidenced by the regression run \(https:.*issuecomment-500\)/);
+  assert.match(json.summary, /Regression run: passed \(https:.*issuecomment-500\)/);
+  p.ok(p.close());
+  assert.equal(p.specState().state, "CLOSED");
+});
+
+test("a criterion the run left unverified or never judged is still missing", (t) => {
+  const p = merged(t, { qaPassed: false, run: { result: "unverified", criteria: judged("passed", "unverified").slice(0, 2) } });
+  const json = p.ok(p.check());
+  assert.deepEqual(json.missing.map((m) => m.id), ["C2"]);
+  assert.match(json.missing[0].reason, /regression run marked it unverified: C2 unverified in the run/);
+  assert.equal(p.close().code, 4);
+
+  // An unverified run doesn't block the close once the gap is filled.
+  p.ok(p.close(...p.evidence({ "41/C2": "The owner ran it by hand." })));
+  assert.equal(p.specState().state, "CLOSED");
+});
+
+test("signoff refuses to close a spec whose regression run is due, running or failed", (t) => {
+  const due = merged(t, { run: null });
+  // A run that did not cover the last merge leaves it due.
+  const stale = merged(t, { run: { prs: [] } });
+  const running = merged(t);
+  running.patchStatus((s) => s.agents.push({ name: "qa-1", role: "qa", regression: true, spec: 39 }));
+  const failed = merged(t, { run: { result: "failed" } });
+  for (const [p, state] of [[due, "due"], [stale, "due"], [running, "running"], [failed, "failed"]]) {
+    assert.equal(p.ok(p.check()).regression.state, state);
+    for (const more of [[], ["--owner-reason", "Ship it."]]) {
+      const r = p.close(...more);
+      assert.equal(r.code, 4, r.stderr);
+      assert.match(r.stderr, new RegExp(`regression run is ${state}`));
+    }
+    assert.equal(p.specState().state, "OPEN");
+  }
 });

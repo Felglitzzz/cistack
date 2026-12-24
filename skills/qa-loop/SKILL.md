@@ -43,3 +43,28 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/qa.mjs" done --pr <n>
 ```
 
 Then run `next`. If the head had moved, that leads back to review. Otherwise start a new QA, and after a second failure tell the owner what it said.
+
+## Regression runs
+
+QA on a ticket under a spec leaves the full end-to-end suite out. A **regression run** checks the whole result on the base branch once every ticket of the spec has merged, and judges the criteria of the tickets that had QA off. It needs no go-ahead from the owner. Ask what is due:
+
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" next
+```
+
+Run it after every merge, your own or one you learn of, before you dispatch any waiting ticket, and again after a run ends.
+
+- **`none`**: nothing to do.
+- **`running`**: wait for the QA you started. If none is running in this session, run `done`, below.
+- **`wait`**: an agent holds a shared resource the run needs (`waiting`). `dispatch.mjs` holds back new coders that need one. Don't stop an agent for it: tell the owner once what the run waits for, and ask `next` again after each merge or finished agent.
+- **`start`**: start it for the `spec` it names:
+  ```
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" start --spec <n>
+  ```
+  Leave `--spec` out when `spec` is null. Start a new QA with what it prints, as for a pull request's run under `qa` above (on Codex you post its report file yourself when it ends, with the `postCommand`).
+
+**When the owner asks for a run**, start it at once: `start --spec <n>` for a spec they name, `start` with no `--spec` for the commands alone. Exit code 5 means it waits: `next` says `start` once it can.
+
+**When it ends**, the script has recorded the result on the spec and posted a failed or unverified one in the project channel. If the output has `post`, the channel post failed: post those words yourself. Tell the owner the result of a run they asked for. Nothing is reverted, and a failed run keeps its spec open. A run isn't started again by itself: it is due again once another ticket under the spec merges, or the owner asks for one. After a passed or unverified run of a spec whose tickets are all closed, go on to the `cistack:signoff` skill.
+
+If QA ended without posting a report, or says it is `BLOCKED`, remove its worktree with `node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" done`, then run `next`. After a second failure, tell the owner what it said and start no third.

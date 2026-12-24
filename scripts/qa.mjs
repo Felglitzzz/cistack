@@ -25,7 +25,10 @@
 //     lockfile changed), "regressions": ["<what broke>"], "notes": [{"where", "problem"}]
 //     (optional: gaps beyond the criteria in a rare or theoretical case, posted under their
 //     own heading; they change no verdict and the coder isn't sent them), and either "videos": ["<path
-//     inside the worktree>"] or "noVideo": "<why>"}. Works out the result (passed,
+//     inside the worktree>"] or "noVideo": "<why>", and, for a ticket under a spec,
+//     "endToEnd": ["<which end-to-end tests you ran, and what happened>"] (empty when
+//     none). The full suite is then no agreed command of this run: it is the regression
+//     run's (scripts/regression.mjs). A ticket with no spec gets the full suite. Works out the result (passed,
 //     failed or unverified), uploads the videos (to R2 when .cistack/r2.json is set up,
 //     else into the ticket thread), deletes the local files, posts the report on the
 //     pull request with their links and removes the worktree. A video that couldn't be
@@ -37,18 +40,15 @@
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
 // 3 token lacks the project scope, 4 refused, 5 not now: the running engine is at its usage limit.
 
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
 import { checkedNotes, die, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
-import { agreedCommands, environment, setupFiles } from "./lib/docs.mjs";
-import { refuseWithheld } from "./lib/env-files.mjs";
+import { isEndToEnd, setupFiles } from "./lib/docs.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
-import { git, onBase } from "./lib/git.mjs";
+import { git } from "./lib/git.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { waitIfAtLimit } from "./lib/usage.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
@@ -56,6 +56,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
 import { advisorOverride, marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { qaOff } from "./lib/qa-choice.mjs";
+import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreesNamed } from "./lib/qa-run.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { pendingConfirmations } from "./lib/live.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
@@ -78,7 +79,6 @@ const qaScript = join(here, "qa.mjs");
 const discordScript = join(here, "discord.mjs");
 const mergeScript = join(here, "merge.mjs");
 const REPORT_FILE = "cistack-qa-report.json";
-const VERDICTS = ["passed", "failed", "unverified"];
 // A change to one of these means the installed dependencies changed.
 const LOCKFILES = new Set([
   "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
@@ -86,25 +86,12 @@ const LOCKFILES = new Set([
   "Podfile.lock", "Package.resolved", "packages.lock.json", "gradle.lockfile", "pubspec.lock", "mix.lock",
 ]);
 
-const isAudit = ({ step }) => /audit/i.test(step);
-
-// The commands and environment as the base branch has them: they are what the owner
-// agreed, and a pull request can't change what QA runs on it.
-function agreed(root, base) {
-  const read = (name) => {
-    const path = `docs/agents/${name}`;
-    const doc = onBase(root, base, path);
-    if (doc === null) die(`${path} is not on origin/${base}. Run /cistack:onboard, then commit and merge its files.`);
-    return doc;
-  };
-  const commandsDoc = read("commands.md");
-  const rows = agreedCommands(commandsDoc);
-  return {
-    commandsDoc,
-    environment: environment(read("environments.md")),
-    steps: rows.filter((row) => row.command && !isAudit(row)),
-    audit: rows.find(isAudit)?.command ?? null,
-  };
+// The full end-to-end suite of a ticket under a spec is the spec's regression run's, so it is
+// not among the commands of the pull request's run: `suite` is what is left out.
+function qaCommands(root, base, ticket) {
+  const docs = agreed(root, base);
+  const left = ticket.parent ? docs.steps.filter(isEndToEnd) : [];
+  return { ...docs, suite: left.map(({ command }) => command), steps: docs.steps.filter((row) => !left.includes(row)) };
 }
 
 const ticketOf = (pr) => ghJson(["issue", "view", String(pr.issue), "--json", "title,body,url,parent"]);
@@ -120,25 +107,6 @@ const changedLockfiles = (root, pr) =>
   git(root, "diff", "--no-renames", "--name-only", "-z", `origin/${pr.base}...${pr.head}`)
     .split("\0")
     .filter((path) => LOCKFILES.has(basename(path)));
-
-const ticked = (values) => values.map((value) => `\`${value}\``).join(", ");
-
-function environmentLines({ description, disposable, shared, seed, cleanup, live, unverified }) {
-  const lines = ["## Agent environment", "", description || "Nothing is recorded about it.", ""];
-  if (disposable) {
-    lines.push(
-      "It is marked disposable: you may seed, reset or break it.",
-      `- Seed: ${seed ? `\`${seed}\`` : "none"}`,
-      `- Cleanup: ${cleanup ? `\`${cleanup}\`` : "none"}`,
-    );
-  } else {
-    lines.push("It is not marked disposable: don't seed, reset, clean up or run any other destructive check. What needs one is unverified.");
-  }
-  for (const [title, value] of [["Shared resources", shared], ["Live integrations", live], ["What can't be exercised here", unverified]]) {
-    if (value) lines.push("", `${title}:`, "", value);
-  }
-  return lines;
-}
 
 function auditLine(lockfiles, audit) {
   if (!lockfiles.length) return "No lockfile changed, so there is no dependency audit: leave `audit` out of your report.";
@@ -164,21 +132,25 @@ function videoBrief(issue) {
 
 const postCommand = (pr, worktree) => `node "${qaScript}" post --pr ${pr.number} --file ${join(worktree, REPORT_FILE)}`;
 
+function suiteLines(suite) {
+  if (!suite.length) return [];
+  return [
+    "## End-to-end",
+    "",
+    `The full end-to-end suite is left for the spec's regression run. Don't run the full suite, ${ticked(suite)}, and don't count leaving it out against the result. You may run the end-to-end tests that cover the ticket. List each one you ran, with what happened, in \`endToEnd\` in your report, or give \`[]\` when you ran none.`,
+    "",
+  ];
+}
+
 function brief({ pr, ticket, run, docs, list, files }) {
   const { worktree } = run;
-  const withheld = docs.environment.withheld;
-  const unset = withheld.length ? `unset ${withheld.join(" ")} && ` : "";
   const lines = [
     `You are QA. Judge the behavior of pull request #${pr.number} at commit \`${pr.head}\`, for ticket #${pr.issue}.`,
     "",
     `- Pull request: ${pr.url}, base \`${pr.base}\`.`,
     `- Ticket: \`gh issue view ${pr.issue} --json number,title,body,comments\`. Read it yourself.`,
     ...(ticket.parent ? [`- Spec: \`gh issue view ${ticket.parent.number} --json title,body\`.`] : []),
-    `- Worktree: \`${worktree}\`, new and detached at that commit, with nothing installed. Work only there, and give file tools absolute paths under it.`,
-    `- Shell: your \`cd\` is forgotten between commands. Run every command of the project as \`cd "${worktree}" && ${unset}<command>\`.${withheld.length ? " The `unset` keeps live integration credentials out; never leave it off." : ""}`,
-    files.length
-      ? `- Setup files: ${ticked(files)}. Copy only what a check can't run without, with \`node "${qaScript}" copy --pr ${pr.number} --path <file>\`. Never copy one any other way.`
-      : "- Setup files: none are listed. Copy nothing into your worktree from anywhere.",
+    ...worktreeLines({ worktree, withheld: docs.environment.withheld, files, copy: `node "${qaScript}" copy --pr ${pr.number} --path <file>` }),
     runningEngine() === "codex"
       ? `- Your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the file-editing tool, and stop everything you started. Your sandbox lets you write only in your worktree, so you don't run \`qa.mjs post\` (it removes your worktree and updates the status file): the coordinator posts the file when you finish. End with one line saying the file is written.`
       : `- Post your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the Write tool, then run \`${postCommand(pr, worktree)}\`. It removes your worktree, so stop everything you started first.`,
@@ -196,6 +168,7 @@ function brief({ pr, ticket, run, docs, list, files }) {
     "",
     auditLine(run.lockfiles, docs.audit),
     "",
+    ...suiteLines(docs.suite),
     ...environmentLines(docs.environment),
     "",
     ...videoBrief(pr.issue),
@@ -217,23 +190,6 @@ function currentRun(number) {
   return runOf(number) ?? refuse(`No QA run is recorded for pull request #${number}. Start one with \`qa.mjs start\`.`);
 }
 
-// This pull request's QA worktrees, found by their path, so one the status file has
-// forgotten is found too.
-const worktreesOf = (root, number) =>
-  git(root, "worktree", "list", "--porcelain")
-    .split("\n")
-    .filter((line) => line.startsWith("worktree "))
-    .map((line) => line.slice("worktree ".length))
-    .filter((path) => basename(path) === `pr-${number}` && basename(dirname(path)).startsWith("cistack-qa-"));
-
-// A new worktree at the head, outside the main checkout: inside it, tools that search
-// upwards would find its installed dependencies and leftover files.
-function newWorktree(root, pr) {
-  const worktree = join(realpathSync(mkdtempSync(join(tmpdir(), "cistack-qa-"))), `pr-${pr.number}`);
-  git(root, "worktree", "add", "--detach", worktree, pr.head);
-  return worktree;
-}
-
 function start(opts) {
   // Before anything is made: a missing model for the running engine stops the run whole.
   const model = modelFor("qa");
@@ -246,14 +202,14 @@ function start(opts) {
   const list = criteria(pr, ticket);
   const root = projectRoot();
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
-  const docs = agreed(root, pr.base);
+  const docs = qaCommands(root, pr.base, ticket);
   const files = setupFiles(docs.commandsDoc, root);
   const lockfiles = changedLockfiles(root, pr);
 
   const move = boardStatus({ owner: opts.owner, number: opts.project, status: "In QA", hint: "Run the same command again to finish." });
   move(ticket.url);
-  for (const left of worktreesOf(root, pr.number)) removeWorktree(root, left);
-  const worktree = newWorktree(root, pr);
+  for (const left of worktreesNamed(root, `pr-${pr.number}`)) removeWorktree(root, left);
+  const worktree = newWorktree(root, `pr-${pr.number}`, pr.head);
   const state = readStatus();
   // Numbered, so a message meant for this run can't reach an earlier one or another ticket's.
   state.qaCount = (state.qaCount ?? 0) + 1;
@@ -269,56 +225,15 @@ function start(opts) {
 
 function copy(opts) {
   const { worktree } = currentRun(opts.pr);
-  const root = projectRoot();
-  const docs = agreed(root, pullRequest(opts.pr).base);
-  const within = (path) => relative(root, resolve(root, path));
-  const file = setupFiles(docs.commandsDoc, root).find((listed) => within(listed) === within(opts.path));
-  if (!file) refuse(`${opts.path} is not a setup file. QA copies only those listed under "Worktree setup" in docs/agents/commands.md.`);
-  refuseWithheld(root, file, docs.environment.withheld);
-  cpSync(join(root, file), join(worktree, file), { recursive: true, dereference: true });
+  copySetupFile(projectRoot(), pullRequest(opts.pr).base, opts.path, worktree);
   return { pr: opts.pr, copied: opts.path, worktree };
 }
 
-// One entry for each expected name, and no others.
-function oneEach(given = [], key, expected, { stray, twice, missing }) {
-  const named = new Map();
-  for (const entry of given) {
-    const name = expected.find((e) => e.toLowerCase() === String(entry[key]).toLowerCase());
-    if (!name) refuse(stray(entry[key]));
-    if (named.has(name)) refuse(twice(name));
-    named.set(name, entry);
-  }
-  return expected.map((name) => named.get(name) ?? refuse(missing(name)));
-}
-
-function verdictOf(entry, name) {
-  return VERDICTS.includes(entry.verdict) ? entry.verdict : refuse(`${name} is passed, failed or unverified.`);
-}
-
-function checkedCriteria(given, list) {
-  const entries = oneEach(given, "id", list.map((c) => c.id), {
-    stray: (id) => `${id} is not one of the ticket's acceptance criteria.`,
-    twice: (id) => `${id} is judged twice.`,
-    missing: (id) => `Judge ${id}: every acceptance criterion is passed, failed or unverified.`,
-  });
-  return entries.map((entry, i) => {
-    const { id } = list[i];
-    const verdict = verdictOf(entry, id);
-    // Nothing passes or fails without having been exercised.
-    const exercised = verdict !== "unverified" || entry.ran;
-    const ran = exercised ? text(entry.ran, `what you ran for ${id}. What you didn't exercise is unverified`) : null;
-    return { id, criterion: list[i].text, verdict, ran, evidence: text(entry.evidence, `the evidence for ${id}`) };
-  });
-}
-
-function checkedChecks(given, steps) {
-  const names = steps.map(({ step }) => step);
-  const entries = oneEach(given, "step", names, {
-    stray: (step) => `${step} is not an agreed command.`,
-    twice: (step) => `${step} is reported twice.`,
-    missing: (step) => `Report ${step} in \`checks\`: every agreed command is passed, failed or unverified.`,
-  });
-  return entries.map((entry, i) => ({ step: names[i], verdict: verdictOf(entry, names[i]), evidence: text(entry.evidence, `the evidence for ${names[i]}`) }));
+// Which tests of the suite left for the regression run QA ran, in a run that left one out.
+function checkedSuite(given, suite) {
+  if (!suite.length) return null;
+  if (!Array.isArray(given)) refuse("The full end-to-end suite is left for the regression run: give `endToEnd`, the end-to-end tests you ran and what happened, or [] when you ran none.");
+  return given.map((ran) => text(ran, "each end-to-end test in `endToEnd`"));
 }
 
 // The dependency audit is part of a run only when a lockfile changed.
@@ -395,10 +310,7 @@ function reportedVideos({ noVideo }, published) {
   });
 }
 
-// Anything failed fails the run. Anything unverified keeps it from passing.
-const resultOf = (verdicts) => ["failed", "unverified"].find((v) => verdicts.includes(v)) ?? "passed";
-
-function reportComment({ head, result, criteria, checks, audit, regressions, notes, lockfiles, video }) {
+function reportComment({ head, result, criteria, checks, audit, regressions, notes, lockfiles, video, endToEnd }) {
   const problems = (verdict) => [
     ...criteria.filter((c) => c.verdict === verdict).map((c) => `${c.id} ${verdict}: ${quoted(c.criterion)} ${c.ran ? `Ran: ${c.ran}. ` : ""}Evidence: ${c.evidence}`),
     ...checks.filter((c) => c.verdict === verdict).map((c) => `${c.step} ${verdict}: ${c.evidence}`),
@@ -431,6 +343,9 @@ function reportComment({ head, result, criteria, checks, audit, regressions, not
     "### Agreed commands",
     ...checks.map((c) => `- **${c.step}** ${c.verdict}: ${c.evidence}`),
     "",
+    ...(endToEnd
+      ? ["### End-to-end", `The full suite is left for the spec's regression run. QA ran${endToEnd.length ? ":" : " none of its tests."}`, ...endToEnd.map((ran) => `- ${ran}`), ""]
+      : []),
     "### Dependency audit",
     audit ? `${audit.verdict} (${ticked(lockfiles)} changed): ${audit.evidence}` : "No lockfile changed.",
     "",
@@ -440,20 +355,6 @@ function reportComment({ head, result, criteria, checks, audit, regressions, not
   if (regressions.length) lines.push("", "### Regressions", ...regressions.map((r) => `- ${r}`));
   lines.push(...noteLines(notes));
   return lines.join("\n");
-}
-
-// Removes a QA worktree and the temporary directory made for it. False when git can't.
-function removeWorktree(root, worktree) {
-  // The caller may be standing in it.
-  process.chdir(root);
-  try {
-    execFileSync("git", ["worktree", "remove", "--force", worktree], { cwd: root, stdio: "ignore" });
-  } catch {
-    return false;
-  }
-  // Whatever QA left beside the worktree goes too, but only in a directory made for a run.
-  if (basename(dirname(worktree)).startsWith("cistack-qa-")) rmSync(dirname(worktree), { recursive: true, force: true });
-  return true;
 }
 
 // With `reported`, the run did its work, so the owner's messages given to it are done with.
@@ -472,9 +373,11 @@ async function post(opts) {
   const pr = pullRequest(opts.pr);
   if (pr.head !== head) refuse(`The pull request's head is now ${pr.head}, not the ${head} this run checked. Its report no longer counts.`);
   const root = projectRoot();
-  const docs = agreed(root, pr.base);
-  const criteriaGiven = checkedCriteria(input.criteria, criteria(pr, ticketOf(pr)));
-  const checks = checkedChecks(input.checks, docs.steps);
+  const ticket = ticketOf(pr);
+  const docs = qaCommands(root, pr.base, ticket);
+  const criteriaGiven = checkedCriteria(input.criteria, criteria(pr, ticket), (id) => `${id} is not one of the ticket's acceptance criteria.`);
+  const checks = checkedChecks(input.checks, docs.steps.map(({ step }) => step));
+  const endToEnd = checkedSuite(input.endToEnd, docs.suite);
   const audit = checkedAudit(input.audit, lockfiles, docs.audit);
   const regressions = (input.regressions ?? []).map((r) => text(r, "each regression"));
   const notes = checkedNotes(input.notes);
@@ -484,7 +387,7 @@ async function post(opts) {
 
   const verdicts = [...criteriaGiven, ...checks, ...(audit ? [audit] : [])].map((v) => v.verdict);
   const result = resultOf([...verdicts, ...regressions.map(() => "failed")]);
-  const body = reportComment({ head, result, criteria: criteriaGiven, checks, audit, regressions, notes, lockfiles, video: reportedVideos(video, published) });
+  const body = reportComment({ head, result, criteria: criteriaGiven, checks, audit, regressions, notes, lockfiles, video: reportedVideos(video, published), endToEnd });
   const url = gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
 
   if (existsSync(opts.file)) unlinkSync(opts.file);
@@ -495,8 +398,8 @@ async function post(opts) {
 
 function done(opts) {
   const root = projectRoot();
-  const removed = worktreesOf(root, opts.pr).filter((worktree) => removeWorktree(root, worktree));
-  const left = worktreesOf(root, opts.pr);
+  const removed = worktreesNamed(root, `pr-${opts.pr}`).filter((worktree) => removeWorktree(root, worktree));
+  const left = worktreesNamed(root, `pr-${opts.pr}`);
   if (left.length) die(`git couldn't remove ${left.join(", ")}.`, 2);
   forgetRun(opts.pr);
   return { pr: opts.pr, removed };

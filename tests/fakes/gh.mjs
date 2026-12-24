@@ -111,6 +111,16 @@ if (group === "api" && command === "graphql") {
     );
     out({ data: { repository: issues } });
   }
+  // Every open issue with how many of its sub-issues are closed, a page at a time.
+  if (query.includes("subIssuesSummary")) {
+    const nodes = state.issues
+      .filter((i) => (i.state ?? "OPEN") === "OPEN")
+      .map((i) => {
+        const children = state.issues.filter((c) => c.parent === i.number);
+        return { number: i.number, subIssuesSummary: { total: children.length, completed: children.filter((c) => c.state === "CLOSED").length } };
+      });
+    out({ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
+  }
   if (query.includes("subIssues(first")) {
     const spec = state.issues.find((i) => i.number === variables.number);
     out({
@@ -119,6 +129,7 @@ if (group === "api" && command === "graphql") {
           issue: {
             number: spec.number,
             title: spec.title,
+            url: issueUrl(spec.number),
             state: spec.state ?? "OPEN",
             subIssues: {
               nodes: state.issues
@@ -275,6 +286,8 @@ if (group === "pr" && command === "view") {
 
 // The pull requests in a state, as `gh pr list --json number` shows them.
 if (group === "pr" && command === "list") {
+  // GitHub's search index runs behind: what it was asked to find isn't there yet.
+  if (flag("--search") && state.searchLags) out([]);
   const wanted = (flag("--state") ?? "open").toUpperCase();
   out(state.prs.filter((p) => wanted === "ALL" || p.state === wanted).map(({ number }) => ({ number })));
 }

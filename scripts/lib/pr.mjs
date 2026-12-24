@@ -4,6 +4,7 @@
 import { refuse } from "./cli.mjs";
 import { gh, ghJson } from "./gh.mjs";
 import { readCistack, writeCistack } from "./project.mjs";
+import { qaOff } from "./qa-choice.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
@@ -114,16 +115,12 @@ export const qaReportNumber = (pr) => records(pr, "qa").findLastIndex((report) =
 // The ids of what QA couldn't exercise: a report without them can't be accepted.
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
-// The owner's QA waiver for the pull request's ticket, kept on the owner's machine as an
-// override is. It holds for every head of the ticket's pull request.
-export const qaWaiver = (pr) => readCistack("qa-waivers.json")[pr.issue] ?? null;
-
 // QA passed the head, or found nothing failed and the owner accepted every unverified item.
-// With no report on the head, the owner's QA waiver counts; a report, run at the owner's
-// request after all, decides on its own.
+// With no report on the head, QA being off for the ticket counts, at every head; a report on
+// the head decides on its own.
 export function qaPassed(pr) {
   const report = qaReport(pr);
-  if (!report) return Boolean(qaWaiver(pr));
+  if (!report) return Boolean(qaOff(pr.issue));
   if (report.result === "passed") return true;
   if (advisorOverride(pr)) return false;
   if (report.result !== "unverified") return false;

@@ -16,7 +16,7 @@ The scripts print the helper's name, model and brief or text.
 
 **Codex**: the SubagentStop hook delivers its role and final report as a queued message to the coordinator, waking it even when idle. Close finished subagents when their work is complete so a long session has room for new helpers.
 
-Reviewer and QA helpers write their verdict or report. Post it using the postCommand printed for the round. If a reviewer produces no verdict, follow the review loop's missing-verdict instructions. If QA produces no report, run `qa.mjs done --pr <n>`. Advisor and teacher helpers post their own answers with the command in their brief; do not post them again.
+Reviewer and QA helpers write their verdict or report. Post it using the postCommand printed for the round. If a reviewer produces no verdict, follow the review loop's missing-verdict instructions. If QA produces no report, run `qa.mjs done --pr <n>`, or `regression.mjs done` for a regression run. Advisor and teacher helpers post their own answers with the command in their brief; do not post them again.
 
 ## Message a running agent
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.45.0
+
+- Regression runs (#27): once every ticket of a spec has merged, the coordinator runs the install, tests, lint, build and end-to-end commands on the latest base head, and judges the criteria of the tickets that had QA off (`scripts/regression.mjs`). The result is recorded on the spec, and a failed or unverified one is posted in the project channel. Nothing is reverted. You can ask for a run at any time.
+- A run waits while an agent holds a shared resource, and no coder that needs one starts while it waits or runs.
+- Signoff counts what the run passed as evidence, and closes no spec whose run is due, running or failed. A spec already waiting for signoff needs a run first.
+- QA on a ticket under a spec leaves the full end-to-end suite to the regression run, may run the end-to-end tests that cover the ticket, and says which.
+- Not yet confirmed live: a run at the end of a real spec, and signoff using its report.
+
 ## 0.44.0
 
 - You choose QA on or off for every ticket (#28). `dispatch.mjs check` and `start` refuse a ticket with no choice. Record it with `merge.mjs set-qa --issues <n,...> --qa <on|off>`, which needs no reason and comments the choice on each ticket. It replaces `merge.mjs waive-qa`.

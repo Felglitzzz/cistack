@@ -7,11 +7,13 @@ description: For the cistack coordinator only. When a spec's last ticket has mer
 
 A spec is signed off when every acceptance criterion of its tickets has evidence. Run it after a merge that left the spec's tickets all closed; `check` refuses while one is still open.
 
+The spec's regression run comes first: `close` refuses while it is due, running or failed, whatever else holds. `check` says which in `regression.state`. When it is due or running, follow the `cistack:qa-loop` skill's "Regression runs" and sign off once it has reported. When it failed, tell the owner and leave the spec open.
+
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/signoff.mjs" check --spec <n>
 ```
 
-It reads each ticket's criteria and QA's report for the head that merged, and prints `tickets`, `missing`, `complete` and a `summary`. A criterion is evidenced when QA passed it on that head, or, where QA left it unverified, when its live confirmation is recorded, with a link to it. One whose live confirmation is still pending, or that the owner closed unconfirmed, is missing and listed as such (`live` on the entry). Any other one QA left unverified, never judged, or that was merged by hand without a QA report is missing.
+It reads each ticket's criteria, QA's report for the head that merged and the regression run's on the spec, and prints `tickets`, `missing`, `complete`, `regression` and a `summary`. A criterion is evidenced when QA passed it on that head, when the regression run passed it (a ticket with QA off), or, where QA left it unverified, when its live confirmation is recorded, with a link to it. One whose live confirmation is still pending, or that the owner closed unconfirmed, is missing and listed as such (`live` on the entry). Any other one QA left unverified, never judged, or that was merged by hand without a QA report is missing.
 
 ## 1. Post the result
 

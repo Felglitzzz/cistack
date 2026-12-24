@@ -103,8 +103,19 @@ Write this JSON with the Write tool to the file your brief names, then run the `
 - `notes` is optional. Each is a problem below the finding bar: unrealistic, or a small deviation with the behavior working. It is posted under its own heading, changes no verdict or the result, and the coder is not sent it. A realistic problem that matters is a failed criterion or a regression.
 - `audit` only when the lockfile changed: the counts, or `{ "unverified": "<why>" }`.
 - `videos`, or `"noVideo": "<why there is none>"` in its place. One of the two, always.
+- `endToEnd` only when your brief has an End-to-end section: the full suite is left for the spec's regression run. Don't run the whole suite. Run the end-to-end tests that cover the ticket if that helps you judge it, and list each with what happened in `"endToEnd": ["..."]`, or give `[]`. Leaving the suite out fails nothing and makes nothing unverified.
 - Never quote a secret. Put anything starting with `@` in backticks.
 
 The script works out the result, uploads and deletes the videos, posts the report on the pull request with their links and removes your worktree, so it is the last thing you do there. Anything failed makes the result failed. Otherwise anything unverified makes it unverified, never passed. If the script refuses, it says why: fix the file and run it again. If it says the head has moved, don't retry: report `BLOCKED`.
 
 Then post the result and the report's link in the ticket thread, in a few lines. The script has already put any video there or linked it. If its output shows a video with an `error`, say that the upload failed and why, in that post and in your report to the coordinator.
+
+## Regression run
+
+A brief for a regression run names no pull request and no ticket of its own. You check the base branch at one commit.
+
+- Run every command in the brief, in its order, the full end-to-end suite included.
+- Judge each acceptance criterion in the brief as in section 3, reading its ticket. Its `id` is `<ticket>/C<n>`. There may be none.
+- One command or criterion you couldn't exercise is `unverified`, never `passed`.
+- There are no `regressions`, no audit and no video. Write `checks`, `criteria` and, if you have any, `notes`, and run the brief's `post` command. Change nothing in the project, and revert nothing.
+- Post nothing to Discord: the script posts what the owner needs to know.

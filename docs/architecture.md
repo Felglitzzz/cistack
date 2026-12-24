@@ -101,7 +101,7 @@ sequenceDiagram
     end
     C->>G: rebase if base moved, squash-merge (Done)
     C->>O: merge notice + teacher walkthrough offer
-    Note over C,G: last ticket merged → spec signoff → close spec issue
+    Note over C,G: last ticket merged → regression run → spec signoff → close spec issue
 ```
 
 ## Board

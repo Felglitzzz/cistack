@@ -36,7 +36,7 @@
 //     and holds the owner's messages it was given for the next run.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
-// 3 token lacks the project scope, 4 refused.
+// 3 token lacks the project scope, 4 refused, 5 not now: the running engine is at its usage limit.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
@@ -51,6 +51,7 @@ import { gh, ghJson } from "./lib/gh.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
 import { runningEngine } from "./lib/engine.mjs";
+import { waitIfAtLimit } from "./lib/usage.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
@@ -239,6 +240,7 @@ function start(opts) {
   if (!reviewPassed(pr)) refuse(`The reviewer hasn't passed pull request #${pr.number} at ${pr.head}. Review it first.`);
   if (qaReport(pr)?.result === "passed") refuse(`Pull request #${pr.number} already passed QA at ${pr.head}.`);
   if (runOf(pr.number)) refuse(`QA is already running on pull request #${pr.number}. If it is gone, run \`qa.mjs done --pr ${pr.number}\` first.`);
+  waitIfAtLimit("QA run");
   const ticket = ticketOf(pr);
   const list = criteria(pr, ticket);
   const root = projectRoot();

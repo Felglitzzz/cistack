@@ -39,7 +39,8 @@
 //     closed. An open one's stay.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed,
-// 3 token lacks the project scope, 4 refused.
+// 3 token lacks the project scope, 4 refused, 5 not now: a review is due and the running engine is at
+// its usage limit.
 
 import { unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -52,6 +53,7 @@ import { runningEngine } from "./lib/engine.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
+import { waitIfAtLimit } from "./lib/usage.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
 import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, rebaseOf, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
@@ -416,6 +418,8 @@ function next(opts) {
   // gained, not a round of fixes, so it neither hits the round limit nor brings in the advisor.
   const capped = escalated && !opts.ownerOk && !advisorAllowed && !rebaseReview;
   const action = capped ? "escalate" : state.action;
+  // Before the round is recorded or its worktree made: a new reviewer is a new agent.
+  if (action === "review") waitIfAtLimit("reviewer");
   const round = action === "review" ? verdicts.length + 1 : latest.round;
   recordRound(pr.number, round, advisorAllowed || capped ? permission : null);
 

@@ -18,7 +18,8 @@
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
 // 3 token lacks the project scope, 4 refused: the ticket or pull request isn't ready,
-// 5 not now: the coder limit is reached or another ticket holds a shared resource.
+// 5 not now: the running engine is at its usage limit, the coder limit is reached or another ticket
+// holds a shared resource.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -35,6 +36,7 @@ import { handOver } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { listedResources, neededResources, resolveResources } from "./lib/resources.mjs";
 import { modelFor, readSettings } from "./lib/settings.mjs";
+import { waitIfAtLimit } from "./lib/usage.mjs";
 import { worktreesFolder } from "./lib/worktrees.mjs";
 
 const USAGE = "usage: dispatch.mjs check --issue <n> | start --issue <n> --owner <owner> --project <number> [--thread <id>] [--pr <n>] | opened --issue <n> --pr <n> --owner <owner> --project <number>";
@@ -121,6 +123,7 @@ function dispatchable(number, pr) {
     const held = holder.resources.filter((r) => resources.includes(r)).map((r) => `\`${r}\``);
     wait(`#${number} needs ${held.join(", ")}, which ${holder.name} has for #${holder.issue}. #${number} waits until that ticket has merged.`);
   }
+  waitIfAtLimit("coder");
   const { coderLimit } = readSettings();
   if (coders.length >= coderLimit) {
     wait(`The coder limit is ${coderLimit}: ${coders.map((a) => `${a.name} has #${a.issue}`).join(", ")}. #${number} waits until one of those tickets has merged, or the owner raises the limit.`);

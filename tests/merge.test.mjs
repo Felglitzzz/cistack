@@ -1131,6 +1131,20 @@ test("switching QA from off to on requires a QA pass, also after a new push, and
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
 });
 
+test("switching QA off after a failed or unverified report leaves it deciding, until a new push", (t) => {
+  for (const report of [(p) => p.qa("failed", { failed: ["C1 failed: it broke"] }), (p) => p.qaUnverified(["C2"])]) {
+    const p = project(t, { qaPassed: false });
+    p.ok(setQa(p, "on"));
+    report(p);
+    p.ok(setQa(p, "off"));
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+    const head = p.commit({ "more.js": "export {};\n" });
+    p.patchState((s) => (s.prs[0].head = head));
+    p.review();
+    assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  }
+});
+
 test("a ticket the owner opted out of QA before counts as QA off, until they switch it on", (t) => {
   const p = project(t, { qaPassed: false });
   // How an earlier version recorded the opt-out.

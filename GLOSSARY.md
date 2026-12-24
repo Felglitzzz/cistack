@@ -93,7 +93,7 @@ The owner's acceptance of the unverified items they name in a QA run, for one he
 _Avoid_: QA override, QA waiver, skip
 
 **QA choice**:
-The owner's choice, on or off, recorded for every ticket before a coder starts on it: with QA on, its pull request merges only after a QA pass; with QA off, on the reviewer's pass alone at every head. Only the owner can give it, and they can switch it until the merge.
+The owner's choice, on or off, recorded for every ticket before a coder starts on it: with QA on, its pull request merges only after a QA pass; with QA off, on the reviewer's pass alone at every head, though a QA report already on the head still decides. Only the owner can give it, and they can switch it until the merge.
 _Avoid_: QA waiver, QA skip, QA override, unverified acceptance
 
 **Live confirmation**:

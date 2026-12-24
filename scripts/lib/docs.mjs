@@ -27,6 +27,8 @@ const table = (text) => rows(text).map(([step, cell]) => ({ step, command: comma
 // The rows of the commands table, as [{step, command}].
 export const agreedCommands = (doc) => table(lines(doc).split(/^## /m)[0]);
 
+export const isEndToEnd = ({ step }) => /end[- ]?to[- ]?end|e2e/i.test(step);
+
 // The paths bulleted under "## Worktree setup" in the commands doc, each checked to
 // be in the main checkout at `root`.
 export function setupFiles(doc, root) {

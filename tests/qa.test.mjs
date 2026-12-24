@@ -41,9 +41,9 @@ const BODY = [
   "- Not a criterion.",
 ].join("\r\n");
 
-const issues = (body = BODY) => [
+const issues = (body = BODY, parent = 39) => [
   { number: 39, title: "Spec: exports", parent: null, blockedBy: [] },
-  { number: 41, title: "Export button", parent: 39, blockedBy: [], body },
+  { number: 41, title: "Export button", parent, blockedBy: [], body },
 ];
 
 const commandsDoc = ({ audit = "`npm audit --audit-level=high`", setup = "- `.env.test`\n- `local/`" } = {}) =>
@@ -127,6 +127,8 @@ function project(t, options = {}) {
     reviewed = true,
     discord = true,
     status = { threads: { 41: "999" } },
+    // The ticket's spec, or null for a ticket with none.
+    spec = 39,
   } = options;
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-qa-test-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -167,7 +169,7 @@ function project(t, options = {}) {
 
   const statePath = join(root, "gh.json");
   const pr = { number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head, base: "main", closes: [41], comments: [] };
-  writeFileSync(statePath, JSON.stringify({ calls: [], projects: [board()], issues: issues(body), prs: [pr] }));
+  writeFileSync(statePath, JSON.stringify({ calls: [], projects: [board()], issues: issues(body, spec), prs: [pr] }));
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
   const patchState = (change) => {
     const s = state();
@@ -290,7 +292,6 @@ test("the brief names every acceptance criterion, and the commands as the base b
   assert.ok(!brief.includes("Not a criterion"));
   assert.match(brief, /^- Install: `npm ci`$/m);
   assert.match(brief, /^- Test: `npm test`$/m, "the pull request can't change the agreed commands");
-  assert.match(brief, /^- End-to-end: `npm run e2e \| tee e2e\.log`$/m);
   assert.ok(!/^- (Lint|Build):/m.test(brief), "steps agreed as none are left out");
   assert.ok(brief.includes(`node "${script}" post --pr 60 --file ${join(worktree, "cistack-qa-report.json")}`));
   assert.ok(brief.includes(`node "${script}" copy --pr 60 --path <file>`));
@@ -425,7 +426,7 @@ const clean = { high: 0, critical: 0, evidence: "found 0 vulnerabilities" };
 
 // A started run, and a way to post its report the way QA does.
 function running(t, options) {
-  const p = project(t, options);
+  const p = project(t, { spec: null, ...options });
   const { worktree } = p.ok(p.start());
   const file = join(worktree, "cistack-qa-report.json");
   const post = (report, cwd = p.repo) => {
@@ -653,7 +654,7 @@ test("one run at a time, and a later one starts in a new worktree", (t) => {
 });
 
 test("next says what the pull request needs, from review to a QA pass", (t) => {
-  const p = project(t, { reviewed: false });
+  const p = project(t, { reviewed: false, spec: null });
   assert.equal(p.next().action, "review");
   p.review();
   assert.equal(p.next().action, "qa");
@@ -862,7 +863,7 @@ test("start hands the owner's held QA messages to QA in its brief, once", (t) =>
 
 test("messages given to a QA run that ends without a report are held for the next one, and a report ends them", (t) => {
   const held = [{ issue: 41, role: "qa", message: "8001", words: "@qa check an empty report" }];
-  const p = project(t, { status: { threads: { 41: "999" }, held } });
+  const p = project(t, { status: { threads: { 41: "999" }, held }, spec: null });
   p.ok(p.start());
   done(p);
   assert.deepEqual(p.status().held, held);
@@ -1133,4 +1134,38 @@ test("QA's brief keeps it clear of the merge guard: read with Read and Grep, and
   const { brief } = p.ok(p.start());
   assert.match(brief, /Read and Grep tools/);
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
+});
+
+const specReport = (over = {}) => goodReport({ checks: [check("Install"), check("Test")], endToEnd: [], ...over });
+
+test("for a ticket under a spec, the brief leaves the full end-to-end suite to the regression run", (t) => {
+  const p = project(t);
+  const { brief } = p.ok(p.start());
+  assert.doesNotMatch(brief, /^- End-to-end:/m);
+  assert.match(brief, /regression run/);
+  assert.match(brief, /Don't run the full suite, `npm run e2e \| tee e2e\.log`/);
+  assert.match(brief, /`endToEnd`/);
+});
+
+test("a ticket with no spec gets the full end-to-end suite", (t) => {
+  const p = project(t, { spec: null });
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /^- End-to-end: `npm run e2e \| tee e2e\.log`$/m);
+  assert.doesNotMatch(brief, /endToEnd|regression run/);
+});
+
+test("a suite left for the regression run doesn't make the result unverified, and the report says which of its tests QA ran", (t) => {
+  const p = running(t, { spec: 39 });
+  const json = p.ok(p.post(specReport({ endToEnd: ["export.spec: passed"] })));
+  assert.equal(json.result, "passed");
+  assert.match(p.comments().at(-1).body, /### End-to-end\n.*regression run.*QA ran:\n- export\.spec: passed/);
+});
+
+test("the report says when QA ran no end-to-end test, and has to say either way", (t) => {
+  const p = running(t, { spec: 39 });
+  const silent = p.post(specReport({ endToEnd: undefined }));
+  assert.equal(silent.code, 4, silent.stderr);
+  assert.match(silent.stderr, /endToEnd/);
+  p.ok(p.post(specReport()));
+  assert.match(p.comments().at(-1).body, /QA ran none of its tests/);
 });

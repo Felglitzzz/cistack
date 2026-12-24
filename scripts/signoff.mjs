@@ -2,8 +2,9 @@
 // The mechanical half of a spec's signoff, for the coordinator, once its last ticket
 // has merged: every ticket's acceptance criteria, each mapped to its evidence.
 //
-// A criterion is evidenced when QA passed it, with evidence, on the head that merged. QA's
-// report is read from the pull request, and each criterion's own verdict counts. One QA
+// A criterion is evidenced when QA passed it, with evidence, on the head that merged, or
+// when the spec's regression run passed it (a ticket with QA off). QA's report is read from
+// the pull request and the run's from the spec, and each criterion's own verdict counts. One QA
 // left unverified is evidenced by its recorded live confirmation; while that is pending, or
 // once the owner closed it unconfirmed, it is missing and listed as such. Any other
 // criterion QA left unverified or never judged is missing, unless the coordinator brings
@@ -17,7 +18,9 @@
 //   node scripts/signoff.mjs close --spec <n> [--evidence-file <file>] [--owner-reason "<one line>"]
 //     Closes the spec issue, with the summary as its comment, only when nothing is missing,
 //     or, with --owner-reason (only on the owner's own word to the coordinator), when all
-//     that is missing are pending or closed-unconfirmed live confirmations. Prints `suggestRetro`: the coordinator offers the owner a retro (cistack:retro).
+//     that is missing are pending or closed-unconfirmed live confirmations. Refused while the
+//     spec's regression run is due, running or failed (`regression` in what `check` prints),
+//     whatever the reason given. Prints `suggestRetro`: the coordinator offers the owner a retro (cistack:retro).
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed, 4 refused.
 
@@ -27,6 +30,7 @@ import { gh, ghJson } from "./lib/gh.mjs";
 import { specClosedMessage } from "./lib/lessons.mjs";
 import { isPending, liveState } from "./lib/live.mjs";
 import { fetchPullRequest, qaReport } from "./lib/pr.mjs";
+import { mergedPull, regressionState, specIssue } from "./lib/spec.mjs";
 
 const USAGE = "usage: signoff.mjs check --spec <n> [--evidence-file <file>] | close --spec <n> [--evidence-file <file>] [--owner-reason <text>]";
 
@@ -37,23 +41,6 @@ function parseArgs(argv) {
   const known = ["spec", "evidence-file", ...(command === "close" ? ["owner-reason"] : [])];
   if (!["check", "close"].includes(command) || !/^\d+$/.test(opts.spec ?? "") || Object.keys(opts).some((k) => !known.includes(k))) die(USAGE);
   return { command, spec: Number(opts.spec), evidenceFile: opts["evidence-file"], ownerReason: opts["owner-reason"], ownerSpoke: "owner-reason" in opts };
-}
-
-const SPEC = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      number title state
-      subIssues(first: 100) {
-        nodes { number title state body closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number state url } } }
-      }
-    }
-  }
-}`;
-
-function specIssue(number) {
-  const [owner, name] = ghJson(["repo", "view", "--json", "nameWithOwner"]).nameWithOwner.split("/");
-  const { issue } = ghJson(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query: SPEC, variables: { owner, name, number } }) }).data.repository;
-  return issue;
 }
 
 const same = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
@@ -69,9 +56,16 @@ function liveEvidence(ticket, pr, id) {
   return null;
 }
 
-// What the criterion has as evidence, or why it has none. `ticket` reads the ticket's own
+// What the criterion has as evidence, or why it has none. `run` is the spec's regression
+// run that covers every merge, when there is one. `ticket` reads the ticket's own
 // comments and labels, where its live confirmations are.
-function evidenceFor(criterion, report, pr, ticket) {
+function evidenceFor(criterion, report, pr, ticket, run, number) {
+  const checked = run?.criteria.find((c) => c.ticket === number && same(c.criterion, criterion));
+  if (checked) {
+    return checked.verdict === "passed"
+      ? { source: "regression", evidence: checked.evidence, report: run.url }
+      : { reason: `the regression run marked it ${checked.verdict}: ${checked.evidence}` };
+  }
   if (!report) return { reason: "no QA report is on record for the head that merged" };
   const judged = report.criteria?.find((c) => same(c.criterion, criterion));
   if (!judged) return { reason: "QA didn't judge this criterion (it is not in the report, or the ticket changed after)" };
@@ -80,14 +74,14 @@ function evidenceFor(criterion, report, pr, ticket) {
   return live ?? { reason: `QA marked it ${judged.verdict}: ${judged.evidence}` };
 }
 
-function mapTicket(ticket) {
-  const merged = ticket.closedByPullRequestsReferences.nodes.findLast((pr) => pr.state === "MERGED");
+function mapTicket(ticket, run) {
+  const merged = mergedPull(ticket);
   const report = merged && qaReport(fetchPullRequest(merged.number));
   let held;
   const holds = () => (held ??= ghJson(["issue", "view", String(ticket.number), "--json", "title,url,labels,comments"]));
   const criteria = acceptanceCriteria(ticket.body ?? "").map((criterion, i) => {
     const entry = { id: `C${i + 1}`, text: criterion };
-    const found = merged ? evidenceFor(criterion, report, merged.number, holds) : { reason: "no merged pull request closed this ticket" };
+    const found = merged ? evidenceFor(criterion, report, merged.number, holds, run, ticket.number) : { reason: "no merged pull request closed this ticket" };
     return { ...entry, status: found.reason ? "missing" : "evidenced", ...found };
   });
   return { number: ticket.number, title: ticket.title, pr: merged?.number ?? null, criteria };
@@ -111,10 +105,12 @@ function addBrought(tickets, file) {
 
 const LIVE_GAPS = { pending: "PENDING LIVE CONFIRMATION", "closed-unconfirmed": "CLOSED UNCONFIRMED" };
 
-const evidencedBy = (c) => (c.source === "qa" ? `QA (${c.report})` : c.source === "live" ? `a live confirmation (${c.report})` : "the coordinator");
+const SOURCES = { qa: "QA", regression: "the regression run", live: "a live confirmation" };
+const evidencedBy = (c) => (SOURCES[c.source] ? `${SOURCES[c.source]} (${c.report})` : "the coordinator");
 
-function summary(spec, tickets, missing) {
+function summary(spec, tickets, missing, { state, run }) {
   const lines = [`Signoff of #${spec.number} ${spec.title}: ${missing.length ? `${missing.length} acceptance criteria missing` : "every acceptance criterion has evidence"}.`];
+  if (state !== "none") lines.push(`Regression run: ${state}${run ? ` (${run.url})` : ""}.`);
   for (const ticket of tickets) {
     lines.push("", `#${ticket.number} ${ticket.title}${ticket.pr ? ` (pull request #${ticket.pr})` : ""}`);
     for (const c of ticket.criteria) {
@@ -132,10 +128,11 @@ function check(opts) {
   if (!tickets.length) refuse(`#${spec.number} has no tickets: it isn't a spec.`);
   const open = tickets.filter((t) => t.state !== "CLOSED");
   if (open.length) refuse(`Signoff waits for the last ticket to merge: ${open.map((t) => `#${t.number} is still open`).join("; ")}.`);
-  const mapped = tickets.map(mapTicket);
+  const { state, run } = regressionState(spec);
+  const mapped = tickets.map((ticket) => mapTicket(ticket, run));
   addBrought(mapped, opts.evidenceFile);
   const missing = mapped.flatMap((t) => t.criteria.filter((c) => c.status === "missing").map((c) => ({ ticket: t.number, id: c.id, text: c.text, reason: c.reason, ...(c.live ? { live: c.live } : {}) })));
-  return { spec: spec.number, title: spec.title, tickets: mapped, missing, complete: !missing.length, summary: summary(spec, mapped, missing) };
+  return { spec: spec.number, title: spec.title, tickets: mapped, missing, complete: !missing.length, regression: { state, ...(run ? { url: run.url } : {}) }, summary: summary(spec, mapped, missing, { state, run }) };
 }
 
 // What the owner signs off without: the gaps a live confirmation was to fill.
@@ -149,6 +146,11 @@ const signedOffWithout = (reason, missing) => [
 function close(opts) {
   const reason = opts.ownerSpoke ? text(opts.ownerReason, "the owner's reason, in one line") : null;
   const result = check(opts);
+  const { state } = result.regression;
+  if (["due", "running", "failed"].includes(state)) {
+    const next = state === "failed" ? "Propose a fix ticket under the spec to the owner, or run it again if they ask." : "Run `regression.mjs next` and sign off after the run.";
+    refuse(`#${opts.spec} is not signed off: its regression run is ${state}. ${next}`);
+  }
   const blocking = result.missing.filter((m) => !reason || !m.live);
   if (blocking.length) {
     const onlyLive = result.missing.every((m) => m.live);

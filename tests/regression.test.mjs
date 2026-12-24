@@ -9,6 +9,7 @@ import { startFakeDiscord } from "./fakes/discord.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../scripts/regression.mjs");
+const signoffScript = resolve(here, "../scripts/signoff.mjs");
 const dispatchScript = resolve(here, "../scripts/dispatch.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
@@ -258,6 +259,16 @@ test("a passed run is recorded on the spec with each verdict, and is not due aga
   assert.equal(p.worktrees().length, 1);
   assert.deepEqual(p.status().agents, []);
   assert.equal((await p.next()).action, "none");
+});
+
+test("signoff counts what a posted run judged, with a link to its report, and closes the spec", async (t) => {
+  const p = project(t, { tickets: [41] });
+  p.merge(41);
+  const posted = await p.post(await p.start());
+  const checked = await p.ok(p.runScript(signoffScript, ["check", "--spec", "39"]));
+  assert.equal(checked.complete, true);
+  assert.deepEqual(checked.tickets[0].criteria.map((c) => [c.source, c.report]), [["regression", posted.url], ["regression", posted.url]]);
+  await p.ok(p.runScript(signoffScript, ["close", "--spec", "39"]));
 });
 
 test("a fix ticket under the spec makes the run due again once it merges", async (t) => {

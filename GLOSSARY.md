@@ -61,7 +61,7 @@ A problem that is realistic and matters: something the owner uses stops working 
 An acceptance criterion only the owner can check, written "Live check: …" (or the older "Live check, recorded on the pull request: …"). Review passes it when the code is in place; QA marks it unverified for the owner's unverified acceptance.
 
 **Signoff**:
-The check, when a spec's last ticket has merged, that every acceptance criterion of its tickets has evidence; the spec closes only when none is missing.
+The check, when a spec's last ticket has merged, that every acceptance criterion of its tickets has evidence; the spec closes only when none is missing, or on the owner's word when all that is missing are live confirmations, pending or closed unconfirmed.
 _Avoid_: sign-off, acceptance test, release check
 
 **Owner override**:
@@ -93,8 +93,16 @@ The owner's choice to opt a ticket out of QA, so its pull request merges on the 
 _Avoid_: QA skip, QA override, unverified acceptance
 
 **Live confirmation**:
-The check, after a merge, that an item merged under an unverified acceptance works when it next happens for real, done the way the owner said when accepting it.
+The check, after a merge, that an item merged under an unverified acceptance works for real, seen when it happens or in a test the owner runs from the steps the coordinator gives; each item is confirmed on its own.
 _Avoid_: post-merge QA, smoke test
+
+**Live-check run**:
+A sitting the owner asks for in which the coordinator takes them through every pending live confirmation that can be tested now, one after another, and closes each one that passes.
+_Avoid_: QA run, regression run, live session
+
+**Closed unconfirmed**:
+A live confirmation the owner closes without anyone having seen the item work, with a reason; it never counts as confirmed, and only the owner can do it.
+_Avoid_: waived, skipped, passed
 
 ## Environments
 

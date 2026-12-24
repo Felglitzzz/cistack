@@ -57,6 +57,20 @@ test("merge squash-merges the head both passes judged, and nothing else", (t) =>
   assert.match(json.notice, /#41/);
 });
 
+test("a failed regression run holds no merge: what can merge stays the same, and the notice warns", (t) => {
+  const failed = (s) => (s.regressionFailed = { 39: { url: "https://github.com/acme/widgets/issues/39#issuecomment-1" } });
+  const p = project(t);
+  p.patchStatus(failed);
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(json.merged, true);
+  assert.match(json.notice, /Warning: the last regression run of spec #39 failed/);
+
+  const unreviewed = project(t, { reviewed: false });
+  unreviewed.patchStatus(failed);
+  assert.equal(unreviewed.merge("merge", "--pr", "60", ...unreviewed.boardFlags).code, 4);
+});
+
 test("merge refuses a head without both passes, and merges nothing", (t) => {
   for (const options of [{ reviewed: false }, { qaPassed: false }]) {
     const p = project(t, options);

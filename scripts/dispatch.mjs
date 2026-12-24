@@ -30,6 +30,7 @@ import { boardStatus } from "./lib/board.mjs";
 import { die, refuse, wait } from "./lib/cli.mjs";
 import { environment, setupFiles } from "./lib/docs.mjs";
 import { refuseWithheld } from "./lib/env-files.mjs";
+import { unmerged, waitingFixes } from "./lib/fix-ticket.mjs";
 import { ghJson } from "./lib/gh.mjs";
 import { coderRules } from "./lib/guard-notes.mjs";
 import { git, onBase } from "./lib/git.mjs";
@@ -71,15 +72,6 @@ const ISSUE = `query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }`;
-
-// Why a blocker isn't merged yet, or null when it is.
-function unmerged({ number, state, closedByPullRequestsReferences }) {
-  if (state !== "CLOSED") return `#${number} is still open`;
-  if (!closedByPullRequestsReferences.nodes.some((pr) => pr.state === "MERGED")) {
-    return `#${number} was closed without a merged pull request (if the base branch already has its work, remove the blocked-by link)`;
-  }
-  return null;
-}
 
 // The shared resources a ticket needs, under the names the environments doc gives them.
 function ticketResources(body, base) {
@@ -136,13 +128,35 @@ function dispatchable(number, pr) {
   if (run) {
     wait(`#${number} needs ${named(run.resources)}, which a regression run is waiting for. #${number} waits until that run has ended (\`regression.mjs next\` says where it stands).`);
   }
-  waitIfAtLimit("coder");
   const { coderLimit } = readSettings();
+  // A coder back to answer a pull request isn't a waiting ticket.
+  if (!pr) fixesFirst(number, resources, base, coderLimit - coders.length);
+  waitIfAtLimit("coder");
   if (coders.length >= coderLimit) {
     wait(`The coder limit is ${coderLimit}: ${coders.map((a) => `${a.name} has #${a.issue}`).join(", ")}. #${number} waits until one of those tickets has merged, or the owner raises the limit.`);
   }
 
   return { issue, base, resources };
+}
+
+// An approved fix ticket goes before any other waiting ticket (lib/fix-ticket.mjs). One that
+// can start now holds every other back. One that waits for a shared resource keeps that
+// resource and a coder's place for itself.
+function fixesFirst(number, resources, base, free) {
+  const fixes = waitingFixes();
+  if (fixes.some((fix) => fix.number === number)) return;
+  const agents = readStatus().agents ?? [];
+  const runs = readStatus().regressionWaiting ?? [];
+  let kept = 0;
+  for (const fix of fixes) {
+    const needed = neededResources(fix.body).length ? ticketResources(fix.body, base) : [];
+    const busy = [...agents, ...runs].some((holder) => holder.resources?.some((r) => needed.includes(r)));
+    if (!busy) wait(`#${fix.number} is an approved fix ticket and goes before any other: dispatch it first. #${number} waits until it has a coder.`);
+    const shared = needed.filter((r) => resources.includes(r));
+    if (shared.length) wait(`#${number} needs ${shared.map((r) => `\`${r}\``).join(", ")}, which the fix ticket #${fix.number} is waiting for. A fix goes first.`);
+    kept += 1;
+  }
+  if (kept && free <= kept) wait(`The next coder place is for the fix ticket #${fixes[0].number}. #${number} waits.`);
 }
 
 const slug = (title) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "") || "ticket";

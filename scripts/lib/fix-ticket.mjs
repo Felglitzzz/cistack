@@ -1,14 +1,17 @@
-// The fix ticket drafted after a failed regression run (scripts/regression.mjs).
+// The fix ticket drafted after a failed regression run (scripts/regression.mjs), and what a
+// failed run changes until a later one: a warning at each merge, and the fix going first.
 //
 // A draft is a plan for scripts/publish.mjs, kept in .cistack/fix-tickets/ and not in
 // .cistack/plans/: a plan there is finished at wake-up, and a draft is published only on the
 // owner's yes. The ticket's body says which failing checks and criteria it is for, so a later
-// failure of the same ones drafts no second ticket while it is open.
+// failure of the same ones drafts no second ticket while it is open. An issue that says so is
+// an approved fix ticket: only publishing on the owner's yes creates one.
 
 import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quoted } from "./cli.mjs";
-import { cistackFolder } from "./project.mjs";
+import { ghJson } from "./gh.mjs";
+import { cistackFolder, readCistack, writeCistack } from "./project.mjs";
 
 const MARKER = /<!-- cistack:fix ([A-Za-z0-9+/=]+) -->/;
 
@@ -63,4 +66,76 @@ export function draftFix({ run, report, checks, criteria }) {
     tickets: [{ key: "fix", title, what, criteria: done, ...(resources ? { resources } : {}) }],
   }, null, 2) + "\n");
   return { plan, title, criteria: done };
+}
+
+const OPEN_TICKETS = `query OpenTickets($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number url body
+        parent { number }
+        blockedBy(first: 20) { nodes { number state closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number state } } } }
+        closedByPullRequestsReferences(first: 10) { nodes { number state } }
+      }
+    }
+  }
+}`;
+
+// Every open fix ticket of the repository, in number order. Read from the issues themselves,
+// never from GitHub's search, which lags behind a publish.
+function openFixTickets() {
+  const [owner, name] = ghJson(["repo", "view", "--json", "nameWithOwner"]).nameWithOwner.split("/");
+  const found = [];
+  let cursor = null;
+  do {
+    const input = JSON.stringify({ query: OPEN_TICKETS, variables: { owner, name, cursor } });
+    const { nodes, pageInfo } = ghJson(["api", "graphql", "--input", "-"], { input }).data.repository.issues;
+    found.push(...nodes.filter((t) => t.parent && covered(t).length));
+    cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+  } while (cursor);
+  return found.sort((a, b) => a.number - b.number);
+}
+
+// Why a blocker isn't merged yet, or null when it is.
+export function unmerged({ number, state, closedByPullRequestsReferences }) {
+  if (state !== "CLOSED") return `#${number} is still open`;
+  if (!closedByPullRequestsReferences.nodes.some((pr) => pr.state === "MERGED")) {
+    return `#${number} was closed without a merged pull request (if the base branch already has its work, remove the blocked-by link)`;
+  }
+  return null;
+}
+
+// The fix tickets that wait for a coder: no agent has them, no pull request is open for them
+// and nothing blocks them. They go before any other waiting ticket.
+export function waitingFixes() {
+  const taken = new Set((readCistack("status.json").agents ?? []).filter((a) => a.role !== "reviewer").map((a) => a.issue));
+  return openFixTickets().filter((t) =>
+    !taken.has(t.number)
+    && !t.closedByPullRequestsReferences.nodes.some((pr) => pr.state === "OPEN")
+    && !t.blockedBy.nodes.some(unmerged));
+}
+
+// Keeps the specs whose last regression run failed, in .cistack/status.json as
+// `regressionFailed`, for the warning at each merge.
+export function recordLastRun(spec, result, url) {
+  const state = readCistack("status.json");
+  const failed = { ...state.regressionFailed };
+  if (result === "failed") failed[spec] = { url };
+  else delete failed[spec];
+  if (Object.keys(failed).length) state.regressionFailed = failed;
+  else delete state.regressionFailed;
+  writeCistack("status.json", state);
+}
+
+// The lines a merge notice carries while a spec's last regression run has failed. It warns
+// only: nothing is held.
+export function failedRunWarnings() {
+  const failed = Object.entries(readCistack("status.json").regressionFailed ?? {});
+  if (!failed.length) return [];
+  const fixes = openFixTickets();
+  return failed.map(([spec, { url }]) => {
+    const links = fixes.filter((t) => t.parent.number === Number(spec)).map((t) => `#${t.number} <${t.url}>`);
+    return `Warning: the last regression run of spec #${spec} failed: <${url}>. ${links.length ? `Fix ticket: ${links.join(", ")}.` : "It has no open fix ticket."}`;
+  });
 }

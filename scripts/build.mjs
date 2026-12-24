@@ -16,7 +16,8 @@
 //   node scripts/build.mjs show
 //     The recorded build, or {"running": false}. Wake-up reports it.
 //   node scripts/build.mjs next --owner <owner> --project <number>
-//     Reads the board. `todo` lists the tickets in Todo within the scope, in number order: the
+//     Reads the board. `todo` lists the tickets in Todo within the scope, in number order, with
+//     any waiting fix ticket first, in the scope or not: the
 //     coordinator runs dispatch.mjs check on each and dispatches the ones that pass.
 //     `noQaChoice` lists the scope's unfinished tickets with no QA on or off recorded. When every
 //     ticket in the scope is Done it removes the build and prints `complete` with a `summary`
@@ -34,6 +35,7 @@
 
 import { boardItems, issueFacts } from "./lib/board.mjs";
 import { die, quoted, refuse, text } from "./lib/cli.mjs";
+import { waitingFixes } from "./lib/fix-ticket.mjs";
 import { ghJson } from "./lib/gh.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 import { qaChoice } from "./lib/qa-choice.mjs";
@@ -117,17 +119,23 @@ function unattended(tickets) {
     .map((t) => ({ number: t.number, title: t.title, status: t.status, pr: t.prs.findLast((pr) => pr.state === "OPEN")?.number ?? null }));
 }
 
-function report(build, tickets) {
-  const todo = tickets.filter((t) => t.status.toLowerCase() === "todo" && t.state === "OPEN").sort((a, b) => a.number - b.number);
+function report(build, all, tickets) {
+  const inTodo = (t) => t.status.toLowerCase() === "todo" && t.state === "OPEN";
+  // An approved fix ticket goes first, whether or not the build names it.
+  const waiting = new Set(waitingFixes().map((t) => t.number));
+  const fixes = all.filter((t) => waiting.has(t.number) && inTodo(t));
+  const rest = tickets.filter((t) => inTodo(t) && !waiting.has(t.number));
+  const byNumber = (a, b) => a.number - b.number;
+  const todo = [...fixes.sort(byNumber), ...rest.sort(byNumber)];
   return {
     running: true,
     build,
     complete: false,
     tickets: tickets.map(({ number, title, status }) => ({ number, title, status })),
-    todo: todo.map(({ number, title }) => ({ number, title })),
+    todo: todo.map(({ number, title }) => ({ number, title, ...(waiting.has(number) ? { fix: true } : {}) })),
     dispatch: DISPATCH,
     // A ticket can't be dispatched without the owner's choice, asked for all at once.
-    noQaChoice: tickets.filter((t) => !isDone(t) && !qaChoice(t.number)).sort((a, b) => a.number - b.number).map(({ number, title }) => ({ number, title })),
+    noQaChoice: [...tickets, ...fixes.filter((f) => !tickets.includes(f))].filter((t) => !isDone(t) && !qaChoice(t.number)).sort(byNumber).map(({ number, title }) => ({ number, title })),
     resume: unattended(tickets),
     resumeHow: RESUME,
   };
@@ -145,15 +153,15 @@ function start(opts) {
   if (!tickets.some((t) => !isDone(t))) refuse("There is nothing to build: every ticket in that scope is Done.");
   const build = { scope, startedAt: new Date().toISOString() };
   setBuild(build);
-  return report(build, tickets);
+  return report(build, all, tickets);
 }
 
 function next(opts) {
   const build = readBuild();
   if (!build) return { running: false, todo: [] };
-  const { tickets } = scoped(build.scope, opts);
+  const { all, tickets } = scoped(build.scope, opts);
   // No tickets at all is not a finished build: the board read came back short.
-  if (!tickets.length || !tickets.every(isDone)) return report(build, tickets);
+  if (!tickets.length || !tickets.every(isDone)) return report(build, all, tickets);
   setBuild(null);
   const done = tickets.map((t) => ({ number: t.number, title: t.title, pr: mergedDuring(t, build.startedAt) })).filter((t) => t.pr);
   const lines = done.map((t) => `#${t.number} ${quoted(t.title)} (pull request #${t.pr})`);

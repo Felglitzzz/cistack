@@ -1,2 +1,8 @@
 .cistack/
 .source/
+.codex/hooks.json
+.codex/agents/coder.toml
+.codex/agents/reviewer.toml
+.codex/agents/qa.toml
+.codex/agents/advisor.toml
+.codex/agents/teacher.toml

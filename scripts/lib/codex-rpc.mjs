@@ -76,3 +76,21 @@ export class AppServer {
     this.#child.kill();
   }
 }
+
+// Asks a short-lived app-server, in `cwd`, what `ask` asks it: no thread is started and no hook runs.
+export async function askAppServer(cwd, ask, { timeoutMs = 10000 } = {}) {
+  const server = new AppServer("codex", cwd);
+  let timer;
+  try {
+    return await Promise.race([
+      (async () => {
+        await server.initialize("1");
+        return ask(server);
+      })(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Codex's app-server didn't answer in time.")), timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    server.close();
+  }
+}

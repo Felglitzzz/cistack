@@ -8,6 +8,7 @@
 //   FAKE_CODEX_REPLY    the text of each turn's final message (default "ok")
 //   FAKE_CODEX_STATUS   the status each turn completes with (default "completed")
 //   FAKE_CODEX_SLOW     a thread id whose turns take 400 ms instead of 20
+//   FAKE_CODEX_RATE_LIMITS  the JSON account/rateLimits/read answers with; the read is refused without it
 
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -51,6 +52,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "initialize") return reply(id, { userAgent: "fake-codex/0.0" });
   if (!initialized) return refuse(id, "Not initialized");
   if (method === "hooks/list") return reply(id, { data: [{ cwd: process.cwd(), errors: [], hooks: Object.entries(codexHooks().hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.map(hook => ({ ...hook, eventName: event[0].toLowerCase() + event.slice(1), sourcePath: process.cwd() + "/.codex/hooks.json", matcher: group.matcher, enabled: true, trustStatus: "trusted" })))) }] });
+  if (method === "account/rateLimits/read" && process.env.FAKE_CODEX_RATE_LIMITS) return reply(id, JSON.parse(process.env.FAKE_CODEX_RATE_LIMITS));
   if (method === "thread/start") {
     const threadId = `thr_${++threads}`;
     reply(id, { thread: { id: threadId, sessionId: threadId, ephemeral: false }, model: params.model, cwd: params.cwd });

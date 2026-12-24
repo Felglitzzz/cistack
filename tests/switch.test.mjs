@@ -81,18 +81,21 @@ for (const [name, status, why] of [
   });
 }
 
+// Whether the other engine can take over is not the coordinator's to act on: it asks, and the supervisor
+// switches or pauses.
 for (const [name, options, why] of [
   ["Codex is past the threshold too", { codex: [5, 95] }, /Codex.*weekly usage 95%/],
   ["Codex's hooks aren't approved", { approved: false }, /guard-merge/],
   ["Codex isn't set up", { models: false }, /isn't set up/],
   ["Codex says its limit is reached though neither window shows it", { reached: "workspace_member_credits_depleted" }, /limit is reached/],
 ]) {
-  test(`when ${name}, there is no switch`, (t) => {
+  test(`when ${name}, the switch is still due, so that the supervisor pauses the work`, (t) => {
     const p = project(t, options);
-    const run = p.run("request");
-    assert.equal(run.code, 5);
-    assert.match(run.stderr, why);
-    assert.equal(existsSync(p.request), false);
+    const check = p.run("check").json;
+    assert.equal(check.due, true);
+    assert.match(check.takeover, why);
+    assert.equal(p.run("request").code, 0);
+    assert.equal(p.requested().from, "claude");
   });
 }
 

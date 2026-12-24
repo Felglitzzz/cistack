@@ -2,7 +2,8 @@
 // and starts a new session each time the coordinator leaves a restart request in .cistack/
 // (scripts/restart.mjs, ADR 0004). A coordinator that exits without one ends the loop, with its
 // exit code. It also switches engines (ADR 0009): on the coordinator's switch request
-// (scripts/switch.mjs), or on its own when the running engine's limit is hit.
+// (scripts/switch.mjs), or on its own when the running engine's limit is hit. When the other engine can't
+// take over, work pauses: no coordinator runs until one of the two engines can.
 //
 // The coordinator is a session in this terminal, so it can't end its own process from inside
 // (it has no handle on it that outlives a turn): the request is enough, and this loop sends the session
@@ -16,14 +17,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { readCodexUsage } from "./codex-usage.mjs";
-import { otherEngine, switchLine, takeoverProblem } from "./engine-switch.mjs";
+import { otherEngine, pauseNotice, switchLine, takeoverProblem } from "./engine-switch.mjs";
+import { ENGINES } from "./engine.mjs";
 import { takeBack } from "./inbox.mjs";
 import { appendCistack, cistackFolder, projectRoot, readCistack, writeCistack } from "./project.mjs";
 import { clearRestartRequest, forgetSupervisor, LIMIT_HIT, recordSupervisor, restartRequested, runningSupervisor, SWITCH_REQUEST, switchSignalled, takeSignal } from "./supervisor-state.mjs";
 import { forgetHits, hitOf, limitOf, recordHit } from "./usage.mjs";
 
 const POLL_MS = 250;
-// How often Codex's usage is read while it runs, and a switch that couldn't happen is tried again.
+// How often Codex's usage is read while it runs, and a paused supervisor looks for an engine to carry on.
 const USAGE_POLL_MS = Number(process.env.CISTACK_USAGE_POLL_MS) || 60_000;
 // How long a session gets to end after SIGTERM before it is killed.
 const GRACE_MS = 10_000;
@@ -45,24 +47,13 @@ async function tellCodex(message) {
   }
 }
 
-// Watches for a reason to switch from `engine`: resolves with {from, to, window, usedPercentage, resetsAt, hit}
-// when there is one and the other engine can take over, else null.
+// Watches for a reason to leave `engine`: resolves with {from, to, window, usedPercentage, resetsAt, hit}
+// when there is one, else null. Whether the other engine can take over is judged once the session has ended.
 function switchWatch(engine, root) {
   let readAt = 0;
-  let triedAt = 0;
-  let refused = null;
   let held = false;
-  const able = async (to) => {
-    const problem = await takeoverProblem(to, root);
-    if (problem && problem !== refused) log(`No switch from ${engine}. ${problem}`);
-    refused = problem;
-    return !problem;
-  };
   return async () => {
-    if (takeSignal(LIMIT_HIT)?.engine === engine) {
-      recordHit(engine);
-      triedAt = 0;
-    }
+    if (takeSignal(LIMIT_HIT)?.engine === engine) recordHit(engine);
     // Codex has no hook on a failed turn: its app-server says when a limit is reached. Reading it also
     // keeps the figures the coordinator's scripts judge the threshold by.
     if (engine === "codex" && Date.now() - readAt >= USAGE_POLL_MS) {
@@ -79,14 +70,9 @@ function switchWatch(engine, root) {
       else held = limited;
     }
     const request = takeSignal(SWITCH_REQUEST);
-    if (request?.from === engine && (await able(request.to))) return { ...request, requested: true };
+    if (request?.from === engine) return { ...request, requested: true };
     const hit = hitOf(engine);
-    if (hit && Date.now() - triedAt >= USAGE_POLL_MS) {
-      triedAt = Date.now();
-      const to = otherEngine(engine);
-      if (await able(to)) return { from: engine, to, ...hit };
-    }
-    return null;
+    return hit ? { from: engine, to: otherEngine(engine), ...hit } : null;
   };
 }
 
@@ -129,21 +115,38 @@ function session(args, { stopping, signalled, command, env, watch }) {
   });
 }
 
-// Between the two engines' sessions: the old engine's helpers are gone with it, and the owner is told.
-async function handOff(switching) {
+// The old engine's helpers are gone with its session.
+function releaseHelpers() {
   const status = readCistack("status.json");
   if (status.agents?.length) {
     takeBack(status, status.agents);
     status.agents = [];
     writeCistack("status.json", status);
   }
-  const line = switchLine(switching);
-  console.log(line);
+}
+
+// Tells the owner, in the terminal and in the project channel.
+async function announce(text) {
+  console.log(text);
   try {
-    await promisify(execFile)(process.execPath, [discordScript, "say", "--as", "cistack", "--text", line], { timeout: 30_000 });
+    await promisify(execFile)(process.execPath, [discordScript, "say", "--as", "cistack", "--text", text], { timeout: 30_000 });
   } catch (error) {
-    log(`The switch wasn't posted: ${String(error.stderr || error.message).trim()}`);
+    log(`The owner wasn't told: ${String(error.stderr || error.message).trim()}`);
   }
+}
+
+// Waits, with no coordinator running, until an engine can carry on: the one that was running, once its limit
+// has reset, or the other, once it can take over. Resolves with it, or with null when `signal` stops the wait.
+async function pause(engine, root, signal) {
+  while (!signal.aborted) {
+    for (const name of [engine, otherEngine(engine)]) {
+      if (!(await takeoverProblem(name, root))) return signal.aborted ? null : name;
+    }
+    // Look again at the first reset, and often enough to notice what else changes, such as approved hooks.
+    const resets = ENGINES.map(limitOf).filter(Boolean).map((limit) => (limit.until ?? limit.resetsAt) * 1000 - Date.now());
+    await sleep(Math.max(Math.min(USAGE_POLL_MS, ...resets), 100), undefined, { signal }).catch(() => {});
+  }
+  return null;
 }
 
 // Runs the loop from `engine` and returns the exit code for the supervisor. `launch(engine)` gives what one
@@ -165,13 +168,20 @@ export async function runSupervisor(engine, launch) {
   forgetHits();
 
   let stopping = false;
+  const stopped = new AbortController();
+  let paused = false;
+  const stop = () => {
+    stopping = true;
+    stopped.abort();
+  };
   const signalled = { forward: () => {} };
   // The terminal's Ctrl-C reaches the coordinator on its own, and it doesn't end the session, so it isn't a
-  // request to stop. SIGTERM and SIGHUP (the terminal closing) are.
-  process.on("SIGINT", () => {});
+  // request to stop. SIGTERM and SIGHUP (the terminal closing) are. While work is paused no coordinator has the
+  // terminal, so there Ctrl-C stops too.
+  process.on("SIGINT", () => paused && stop());
   for (const signal of ["SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
-      stopping = true;
+      stop();
       signalled.forward(signal);
     });
   }
@@ -198,8 +208,25 @@ export async function runSupervisor(engine, launch) {
       // The requests are what the coordinator left to be restarted; they are spent now.
       clearRestartRequest();
       if (ended.due) {
-        await handOff(ended.due);
-        engine = ended.due.to;
+        releaseHelpers();
+        const problem = await takeoverProblem(ended.due.to, root);
+        if (!problem) {
+          await announce(switchLine(ended.due));
+          engine = ended.due.to;
+        } else if (limitOf(engine)) {
+          paused = true;
+          await announce(pauseNotice(ended.due, problem, root));
+          const next = await pause(engine, root, stopped.signal);
+          paused = false;
+          if (!next) {
+            code = 0;
+            break;
+          }
+          engine = next;
+        }
+        // What the ended session left behind says nothing about the next one.
+        takeSignal(LIMIT_HIT);
+        takeSignal(SWITCH_REQUEST);
       }
       code = 0;
     }

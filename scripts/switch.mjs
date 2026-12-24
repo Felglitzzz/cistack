@@ -4,18 +4,20 @@
 //
 // Usage:
 //   node scripts/switch.mjs check
-//     Prints {due, why, engine, to, window, usedPercentage, resetsAt}. `due` is true only when the
-//     running engine is at or past the switch threshold in either window (or hit its limit), no
-//     reviewer or QA run is recorded, no merge is in progress, the other engine can take over, and a
-//     supervisor is there to start it. Coders keep their entry until their ticket merges, so it is
-//     the coordinator who knows none of them is mid-step. `why` lists what stops it, in words.
+//     Prints {due, why, takeover, engine, to, window, usedPercentage, resetsAt}. `due` is true only when
+//     the running engine is at or past the switch threshold in either window (or hit its limit), no
+//     reviewer or QA run is recorded, no merge is in progress, and a supervisor is there to act. Coders
+//     keep their entry until their ticket merges, so it is the coordinator who knows none of them is
+//     mid-step. `why` lists what stops it, in words. `takeover` says why the other engine can't take
+//     over, or is null: the switch is still due, and the supervisor pauses the work instead.
 //   node scripts/switch.mjs until
 //     Returns, as {"due": true, "engine"}, when the running engine's limit has reset: at once when it
-//     is under its limit. Run it in the background when the other engine can't take over, so that
-//     work carries on after the reset.
+//     is under its limit. Run it in the background when there is no supervisor, so that work carries
+//     on after the reset.
 //   node scripts/switch.mjs request
 //     When `check` says due, leaves a switch request in .cistack/. The supervisor then ends this
-//     session, posts the switch and starts the other engine's coordinator with wake-up. Exit codes:
+//     session, and posts the switch and starts the other engine's coordinator with wake-up, or posts
+//     that work is paused and starts a coordinator once an engine can carry on. Exit codes:
 //     0 requested, 4 refused (no supervisor: the coordinator was started some other way), 5 not now.
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -53,11 +55,8 @@ if (!supervisor) why.push("The coordinator wasn't started through the start scri
 if (!limit) why.push(`${ENGINE_NAMES[engine]} is below the switch threshold.`);
 if (busy.length) why.push(`Agents are running: ${busy.join(", ")}. Let them finish their step.`);
 if (status.merging && alive(status.merging.pid)) why.push(`A merge is in progress (#${status.merging.pr}).`);
-if (limit) {
-  const problem = await takeoverProblem(to, projectRoot());
-  if (problem) why.push(problem);
-}
-const state = { due: why.length === 0, why, engine, to, window: limit?.window ?? null, usedPercentage: limit?.usedPercentage ?? null, resetsAt: limit?.resetsAt ?? null };
+const takeover = limit ? await takeoverProblem(to, projectRoot()) : null;
+const state = { due: why.length === 0, why, takeover, engine, to, window: limit?.window ?? null, usedPercentage: limit?.usedPercentage ?? null, resetsAt: limit?.resetsAt ?? null };
 
 if (command === "check") {
   console.log(JSON.stringify(state, null, 2));

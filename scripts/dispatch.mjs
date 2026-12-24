@@ -124,10 +124,17 @@ function dispatchable(number, pr) {
   // pull request has merged, so they are held even while it waits for review or QA.
   const resources = ticketResources(issue.body, base);
   const coders = (readStatus().agents ?? []).filter((a) => a.role === "coder");
-  const holder = coders.find((a) => a.resources?.some((r) => resources.includes(r)));
+  // A regression run holds its resources too, until it has reported, and one that is waiting
+  // for them goes before a new coder.
+  const holder = (readStatus().agents ?? []).find((a) => a.resources?.some((r) => resources.includes(r)));
+  const named = (held) => held.filter((r) => resources.includes(r)).map((r) => `\`${r}\``).join(", ");
   if (holder) {
-    const held = holder.resources.filter((r) => resources.includes(r)).map((r) => `\`${r}\``);
-    wait(`#${number} needs ${held.join(", ")}, which ${holder.name} has for #${holder.issue}. #${number} waits until that ticket has merged.`);
+    const [use, until] = holder.regression ? ["the regression run", "that run has ended"] : [`#${holder.issue}`, "that ticket has merged"];
+    wait(`#${number} needs ${named(holder.resources)}, which ${holder.name} has for ${use}. #${number} waits until ${until}.`);
+  }
+  const run = (readStatus().regressionWaiting ?? []).find((r) => r.resources?.some((name) => resources.includes(name)));
+  if (run) {
+    wait(`#${number} needs ${named(run.resources)}, which a regression run is waiting for. #${number} waits until that run has ended (\`regression.mjs next\` says where it stands).`);
   }
   waitIfAtLimit("coder");
   const { coderLimit } = readSettings();

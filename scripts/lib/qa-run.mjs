@@ -135,5 +135,23 @@ export function checkedChecks(given, names) {
   return entries.map((entry, i) => ({ step: names[i], verdict: verdictOf(entry, names[i]), evidence: text(entry.evidence, `the evidence for ${names[i]}`) }));
 }
 
+// One verdict for each criterion in `list` ([{id, text}]). `stray` words a criterion that
+// isn't in it.
+export function checkedCriteria(given, list, stray) {
+  const entries = oneEach(given, "id", list.map((c) => c.id), {
+    stray,
+    twice: (id) => `${id} is judged twice.`,
+    missing: (id) => `Judge ${id}: every acceptance criterion is passed, failed or unverified.`,
+  });
+  return entries.map((entry, i) => {
+    const { id } = list[i];
+    const verdict = verdictOf(entry, id);
+    // Nothing passes or fails without having been exercised.
+    const exercised = verdict !== "unverified" || entry.ran;
+    const ran = exercised ? text(entry.ran, `what you ran for ${id}. What you didn't exercise is unverified`) : null;
+    return { id, criterion: list[i].text, verdict, ran, evidence: text(entry.evidence, `the evidence for ${id}`) };
+  });
+}
+
 // Anything failed fails the run. Anything unverified keeps it from passing.
 export const resultOf = (verdicts) => ["failed", "unverified"].find((v) => verdicts.includes(v)) ?? "passed";

@@ -12,25 +12,25 @@ const script = resolve(here, "../scripts/regression.mjs");
 const dispatchScript = resolve(here, "../scripts/dispatch.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
-const commandsDoc = (runs) =>
-  [
-    "# Commands",
-    "",
-    "| Step | Command |",
-    "|---|---|",
-    "| Install | `npm ci` |",
-    "| Test | `npm test` |",
-    "| Lint | `npm run lint` |",
-    "| Build | none |",
-    "| End-to-end | `npm run e2e` |",
-    "| Audit | `npm audit` |",
-    "",
-    "## Worktree setup",
-    "",
-    "- `.env.test`",
-    "",
-    ...(runs ? ["## End-to-end suite", "", `- Runs: ${runs}`, ""] : []),
-  ].join("\n");
+const commandsDoc = [
+  "# Commands",
+  "",
+  "| Step | Command |",
+  "|---|---|",
+  "| Install | `npm ci` |",
+  "| Test | `npm test` |",
+  "| Lint | `npm run lint` |",
+  "| Build | none |",
+  "| End-to-end | `npm run e2e` |",
+  "| Audit | `npm audit` |",
+  "",
+  "## Worktree setup",
+  "",
+  "- `.env.test`",
+  "",
+].join("\n");
+
+const STEPS = ["Install", "Test", "Lint", "End-to-end"];
 
 const environmentsDoc = (shared) =>
   [
@@ -54,6 +54,8 @@ const environmentsDoc = (shared) =>
     "",
   ].join("\n");
 
+const body = (number) => `## Acceptance criteria\n\n- [ ] Ticket ${number} exports a file.\n- [ ] Ticket ${number} names it.\n`;
+
 function git(cwd, ...args) {
   return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
@@ -63,9 +65,9 @@ function put(root, path, text) {
   writeFileSync(join(root, path), text);
 }
 
-// An onboarded target project whose pull requests are merged on the base, with a fake gh
-// and a temporary directory of its own for the run's worktree.
-function project(t, { runs = "after merge", shared = "none" } = {}) {
+// An onboarded target project with a spec (#39) and its tickets, a fake gh and a temporary
+// directory of its own for the run's worktree. Tickets have QA off unless given in `qaOn`.
+function project(t, { shared = "none", tickets = [41, 42], qaOn = [] } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-regression-test-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git");
@@ -83,14 +85,23 @@ function project(t, { runs = "after merge", shared = "none" } = {}) {
   };
   push({
     ".gitignore": ".cistack/\n.env.test\n",
-    "docs/agents/commands.md": commandsDoc(runs),
+    "docs/agents/commands.md": commandsDoc,
     "docs/agents/environments.md": environmentsDoc(shared),
     "docs/agents/issue-tracker.md": "# Issue tracker\n",
   }, "init");
   put(repo, ".env.test", "API_URL=http://localhost:3000\n");
+  put(repo, ".cistack/qa-choices.json", JSON.stringify(Object.fromEntries(tickets.map((n) => [n, qaOn.includes(n) ? "on" : "off"]))));
 
+  const issue = (number, more) => ({ number, title: `Ticket ${number}`, state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: body(number), ...more });
   const statePath = join(root, "gh.json");
-  writeFileSync(statePath, JSON.stringify({ calls: [], repo: "acme/widgets", defaultBranch: "main", projects: [], issues: [], prs: [] }));
+  writeFileSync(statePath, JSON.stringify({
+    calls: [],
+    repo: "acme/widgets",
+    defaultBranch: "main",
+    projects: [],
+    issues: [issue(39, { title: "Spec: exports", parent: null, body: "" }), ...tickets.map((n) => issue(n))],
+    prs: [],
+  }));
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
   const patchState = (change) => {
     const s = state();
@@ -98,14 +109,22 @@ function project(t, { runs = "after merge", shared = "none" } = {}) {
     writeFileSync(statePath, JSON.stringify(s));
   };
 
-  // A pull request squash-merged onto the base, by cistack or by hand.
-  const merge = (number, title = `Change ${number}`) => {
-    const sha = push({ [`change-${number}.js`]: `export const n = ${number};\n` }, title);
-    patchState((s) => s.prs.push({ number, title, state: "MERGED", url: `https://github.com/acme/widgets/pull/${number}`, base: "main", head: sha, headRefName: `ticket/${number}-x`, mergeCommit: sha, closes: [], comments: [] }));
+  // The ticket's pull request (its number plus 20), squash-merged by cistack or by hand:
+  // GitHub closes the ticket with it.
+  const merge = (ticket) => {
+    const number = ticket + 20;
+    const sha = push({ [`change-${number}.js`]: `export const n = ${number};\n` }, `Change ${number}`);
+    patchState((s) => {
+      const url = `https://github.com/acme/widgets/pull/${number}`;
+      s.prs.push({ number, title: `Change ${number}`, state: "MERGED", url, base: "main", head: sha, headRefName: `ticket/${ticket}-x`, closes: [ticket], comments: [] });
+      const issue = s.issues.find((i) => i.number === ticket);
+      issue.state = "CLOSED";
+      issue.closedBy.push({ number, state: "MERGED", url });
+    });
     return sha;
   };
 
-  const env = (extra) => ({ ...process.env, TMPDIR: temp, CISTACK_GH: `${process.execPath} ${fakeGh}`, FAKE_GH_STATE: statePath, ...extra });
+  const env = () => ({ ...process.env, TMPDIR: temp, CISTACK_GH: `${process.execPath} ${fakeGh}`, FAKE_GH_STATE: statePath });
   // Async, so a fake server in this process can answer the script.
   const runScript = (path, args) =>
     new Promise((done) => {
@@ -124,9 +143,20 @@ function project(t, { runs = "after merge", shared = "none" } = {}) {
   };
   const status = () => (existsSync(join(repo, ".cistack/status.json")) ? JSON.parse(readFileSync(join(repo, ".cistack/status.json"), "utf8")) : {});
 
+  // Writes the report a run's QA would: everything passed, unless given otherwise by the
+  // command's or the criterion's name.
+  const report = (started, verdicts = {}) => {
+    const given = (name) => ({ verdict: verdicts[name] ?? "passed", ran: `ran ${name}`, evidence: `${name} output` });
+    const file = join(started.worktree, "report.json");
+    writeFileSync(file, JSON.stringify({
+      checks: STEPS.map((step) => ({ step, ...given(step) })),
+      criteria: started.criteria.map((id) => ({ id, ...given(id) })),
+    }));
+    return file;
+  };
+
   return {
     repo,
-    temp,
     push,
     merge,
     run,
@@ -135,56 +165,51 @@ function project(t, { runs = "after merge", shared = "none" } = {}) {
     state,
     patchState,
     status,
+    report,
     setStatus: (value) => put(repo, ".cistack/status.json", JSON.stringify(value)),
     next: () => ok(run("next")),
-    start: () => ok(run("start")),
-    // Posts the report a run's QA writes: each agreed command passed, unless given otherwise.
-    post: (started, verdicts = {}) => {
-      const checks = ["Install", "Test", "End-to-end"].map((step) => ({ step, verdict: verdicts[step] ?? "passed", evidence: `${step} output` }));
-      const file = join(started.worktree, "report.json");
-      writeFileSync(file, JSON.stringify({ checks }));
-      return ok(run("post", "--file", file));
-    },
-    comments: (number) => state().prs.find((p) => p.number === number).comments.map((c) => c.body),
+    start: (spec = 39) => ok(run("start", ...(spec ? ["--spec", String(spec)] : []))),
+    post: (started, verdicts) => ok(run("post", "--file", report(started, verdicts))),
+    recorded: () => (state().issues[0].comments ?? []).map((c) => c.body),
     worktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)),
   };
 }
 
-const numbers = (prs) => prs.map((pr) => pr.number).sort((a, b) => a - b);
-
-test("a merged pull request makes a run due, and a project with no merge has none", async (t) => {
+test("a spec's run is due once every ticket in it is closed, and not before", async (t) => {
   const p = project(t);
   assert.equal((await p.next()).action, "none");
-  p.merge(60);
+  p.merge(41);
+  assert.equal((await p.next()).action, "none");
+  p.merge(42);
   const next = await p.next();
-  assert.equal(next.action, "start");
-  assert.deepEqual(numbers(next.prs), [60]);
+  assert.deepEqual([next.action, next.spec, next.prs], ["start", 39, [61, 62]]);
 });
 
-test("a project set to before merge, or with no recorded choice, starts no regression run", async (t) => {
-  for (const runs of ["before merge", null]) {
-    const p = project(t, { runs });
-    p.merge(60);
-    assert.equal((await p.next()).action, "none");
-    const started = await p.run("start");
-    assert.equal(started.code, 4, started.stderr);
-    assert.equal(p.worktrees().length, 1);
-  }
-});
-
-test("pull requests merged before the project was set to after merge are not covered", async (t) => {
-  const p = project(t, { runs: "before merge" });
-  p.merge(60);
-  p.push({ "docs/agents/commands.md": commandsDoc("after merge") }, "onboard again");
-  assert.equal((await p.next()).action, "none");
-  p.merge(61);
-  assert.deepEqual(numbers((await p.next()).prs), [61]);
-});
-
-test("start makes a fresh worktree at the latest base head, with the install, tests and end-to-end commands", async (t) => {
+test("a merge is counted while GitHub's search has not caught up with it", async (t) => {
   const p = project(t);
-  p.merge(60);
-  const head = p.merge(61);
+  p.patchState((s) => (s.searchLags = true));
+  p.merge(41);
+  p.merge(42);
+  assert.deepEqual((await p.next()).prs, [61, 62]);
+});
+
+test("a spec already closed, or whose tickets were closed with nothing merged, has no run due", async (t) => {
+  const closed = project(t);
+  closed.merge(41);
+  closed.merge(42);
+  closed.patchState((s) => (s.issues[0].state = "CLOSED"));
+  assert.equal((await closed.next()).action, "none");
+
+  const abandoned = project(t);
+  abandoned.patchState((s) => s.issues.slice(1).forEach((i) => (i.state = "CLOSED")));
+  assert.equal((await abandoned.next()).action, "none");
+});
+
+test("start makes a new worktree at the latest base head, with the agreed commands and the criteria that had QA off", async (t) => {
+  const p = project(t, { qaOn: [42] });
+  p.merge(41);
+  p.merge(42);
+  const head = p.push({ "later.js": "export {};\n" }, "later work");
   const started = await p.start();
   assert.equal(started.head, head);
   assert.equal(git(started.worktree, "rev-parse", "HEAD"), head);
@@ -192,122 +217,158 @@ test("start makes a fresh worktree at the latest base head, with the install, te
   assert.equal(started.model, "sonnet");
   assert.match(started.brief, /- Install: `npm ci`/);
   assert.match(started.brief, /- Test: `npm test`/);
+  assert.match(started.brief, /- Lint: `npm run lint`/);
   assert.match(started.brief, /- End-to-end: `npm run e2e`/);
-  assert.doesNotMatch(started.brief, /npm run lint|npm audit|- Build:/);
-  assert.match(started.brief, /#60[\s\S]*#61/);
+  assert.doesNotMatch(started.brief, /npm audit|- Build:/);
+  assert.deepEqual(started.criteria, ["41/C1", "41/C2"]);
+  assert.match(started.brief, /41\/C1: .*Ticket 41 exports a file\./);
+  assert.doesNotMatch(started.brief, /Ticket 42 exports/);
   assert.match(started.brief, /unset STRIPE_SECRET_KEY && /);
   const [agent] = p.status().agents;
-  assert.deepEqual([agent.name, agent.role, agent.head, agent.worktree], [started.name, "qa", head, started.worktree]);
+  assert.deepEqual([agent.name, agent.role, agent.spec, agent.worktree], [started.name, "qa", 39, started.worktree]);
   assert.equal((await p.next()).action, "running");
-  assert.equal((await p.run("start")).code, 4);
+  assert.equal((await p.run("start", "--spec", "39")).code, 4);
 
   await p.ok(p.run("copy", "--path", ".env.test"));
   assert.equal(existsSync(join(started.worktree, ".env.test")), true);
 });
 
-test("a passed run is recorded on each pull request it covers, names them, and the next run covers only later merges", async (t) => {
+test("a ticket with QA off that QA judged anyway leaves its criteria out of the run", async (t) => {
   const p = project(t);
-  p.merge(60);
-  p.merge(61);
+  p.merge(41);
+  const head = p.merge(42);
+  const data = Buffer.from(JSON.stringify({ head, result: "passed", criteria: [] })).toString("base64");
+  p.patchState((s) => s.prs[1].comments.push({ author: { login: "owner" }, viewerDidAuthor: true, url: "u", body: `<!-- cistack:qa ${data} -->\nQA.` }));
+  assert.deepEqual((await p.start()).criteria, ["41/C1", "41/C2"]);
+});
+
+test("a passed run is recorded on the spec with each verdict, and is not due again", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
   const posted = await p.post(await p.start());
   assert.equal(posted.result, "passed");
   assert.equal(posted.channel, undefined);
-  for (const number of [60, 61]) {
-    const [report] = p.comments(number);
-    assert.match(report, /^<!-- cistack:regression /);
-    assert.match(report, /passed/);
-    assert.match(report, /#60, #61/);
-  }
+  const [comment, ...more] = p.recorded();
+  assert.equal(more.length, 0);
+  assert.match(comment, /^<!-- cistack:regression /);
+  assert.match(comment, /regression run \*\*passed\*\*/);
+  assert.match(comment, /41\/C1\*\* passed/);
+  assert.match(comment, /End-to-end\*\* passed/);
   assert.equal(p.worktrees().length, 1);
   assert.deepEqual(p.status().agents, []);
   assert.equal((await p.next()).action, "none");
-
-  p.merge(62);
-  assert.deepEqual(numbers((await p.next()).prs), [62]);
 });
 
-test("merges that land during a run are covered by the next one", async (t) => {
+test("a fix ticket under the spec makes the run due again once it merges", async (t) => {
   const p = project(t);
-  p.merge(60);
+  p.merge(41);
+  p.merge(42);
+  await p.post(await p.start(), { "End-to-end": "failed" });
+  // A failed run is not started again by itself: nothing changed.
+  assert.equal((await p.next()).action, "none");
+  p.patchState((s) => s.issues.push({ number: 43, title: "Fix it", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: "" }));
+  assert.equal((await p.next()).action, "none");
+  p.merge(43);
+  assert.deepEqual((await p.next()).prs, [61, 62, 63]);
+});
+
+test("a merge that lands while the run is on leaves another run due", async (t) => {
+  const p = project(t, { tickets: [41] });
+  p.merge(41);
   const started = await p.start();
-  p.merge(61);
-  const posted = await p.post(started);
-  assert.equal(posted.again, true);
-  assert.deepEqual(p.comments(61), []);
-  assert.deepEqual(numbers((await p.next()).prs), [61]);
+  p.patchState((s) => s.issues.push({ number: 43, title: "More", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: "" }));
+  p.merge(43);
+  await p.post(started);
+  assert.deepEqual((await p.next()).prs, [61, 63]);
 });
 
-test("after a failed run its merges stay uncovered, and the next run covers them with the later ones", async (t) => {
-  const p = project(t);
-  p.merge(60);
-  const posted = await p.post(await p.start(), { "End-to-end": "failed" });
-  assert.equal(posted.result, "failed");
-  assert.equal(posted.again, false);
-  const waking = await p.next();
-  assert.equal(waking.action, "start");
-  assert.equal(waking.checked.result, "failed");
-  assert.deepEqual(numbers(waking.prs), [60]);
-
-  p.merge(61);
-  const later = await p.next();
-  assert.equal(later.checked, null);
-  assert.deepEqual(numbers(later.prs), [60, 61]);
-});
-
-test("a step that could not run is never reported as passed, and every step needs a verdict", async (t) => {
-  const p = project(t);
-  p.merge(60);
+test("every command and criterion needs a verdict, and one not exercised is never passed", async (t) => {
+  const p = project(t, { tickets: [41] });
+  p.merge(41);
   const started = await p.start();
-  const file = join(started.worktree, "report.json");
-  writeFileSync(file, JSON.stringify({ checks: [{ step: "Install", verdict: "passed", evidence: "added 1 package" }] }));
-  const short = await p.run("post", "--file", file);
-  assert.equal(short.code, 4, short.stderr);
-  assert.deepEqual(p.comments(60), []);
+  const file = p.report(started);
+  const full = JSON.parse(readFileSync(file, "utf8"));
+  for (const broken of [
+    { ...full, checks: full.checks.slice(1) },
+    { ...full, criteria: full.criteria.slice(1) },
+    { ...full, criteria: full.criteria.map((c) => ({ ...c, ran: "" })) },
+  ]) {
+    writeFileSync(file, JSON.stringify(broken));
+    const short = await p.run("post", "--file", file);
+    assert.equal(short.code, 4, short.stderr);
+  }
+  assert.deepEqual(p.recorded(), []);
 
-  const posted = await p.post(started, { "End-to-end": "unverified" });
+  const posted = await p.post(started, { "41/C2": "unverified" });
   assert.equal(posted.result, "unverified");
-  assert.match(p.comments(60)[0], /\*\*unverified\*\*/);
-  assert.equal((await p.next()).action, "start");
+  assert.match(p.recorded()[0], /regression run \*\*unverified\*\*/);
 });
 
-test("a failed or unverified run posts in the project channel with the merged pull requests and the checks concerned", async (t) => {
+test("a failed or unverified run posts in the project channel with the checks and criteria concerned", async (t) => {
   const discord = await startFakeDiscord();
   t.after(discord.close);
   for (const verdict of ["failed", "unverified"]) {
-    const p = project(t);
+    const p = project(t, { tickets: [41] });
     put(p.repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { qa: discord.hookUrl({ id: "2", token: "hook" }) } }));
-    const head = p.merge(60);
-    p.merge(61);
+    p.merge(41);
     const before = discord.requests.length;
-    const posted = await p.post(await p.start(), { "End-to-end": verdict });
+    const head = git(p.repo, "rev-parse", "HEAD");
+    const posted = await p.post(await p.start(), { "End-to-end": verdict, "41/C2": verdict });
     assert.equal(posted.channel, "posted");
     const [message, ...more] = discord.requests.slice(before);
     assert.equal(more.length, 0);
     assert.equal(message.query.thread_id, undefined);
     assert.match(message.body.content, new RegExp(`Regression run ${verdict}`));
-    assert.match(message.body.content, /\[#60\]\(<https:\/\/github\.com\/acme\/widgets\/pull\/60>\)/);
-    assert.match(message.body.content, /\[#61\]/);
+    assert.match(message.body.content, /\[#39\]\(<https:\/\/github\.com\/acme\/widgets\/issues\/39>\)/);
     assert.match(message.body.content, /End-to-end/);
-    assert.doesNotMatch(message.body.content, /- Test/);
+    assert.match(message.body.content, /41\/C2/);
+    assert.doesNotMatch(message.body.content, /- Test|41\/C1/);
     // Nothing is reverted.
-    assert.equal(git(p.repo, "ls-remote", "origin", "refs/heads/main").split("\t")[0], git(p.repo, "rev-parse", "HEAD"));
-    assert.ok(head);
+    assert.equal(git(p.repo, "ls-remote", "origin", "refs/heads/main").split("\t")[0], head);
   }
 });
 
 test("a run whose post in the project channel fails still records its result and gives the words to post", async (t) => {
-  const p = project(t);
-  p.merge(60);
+  const p = project(t, { tickets: [41] });
+  p.merge(41);
   const posted = await p.post(await p.start(), { Test: "failed" });
   assert.equal(posted.result, "failed");
   assert.ok(posted.channelError);
-  assert.match(posted.post, /Regression run failed[\s\S]*#60[\s\S]*Test/);
-  assert.equal(p.comments(60).length, 1);
+  assert.match(posted.post, /Regression run failed[\s\S]*#39[\s\S]*Test/);
+  assert.equal(p.recorded().length, 1);
+});
+
+test("the owner can ask for a run of a spec at any time", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  const started = await p.start();
+  assert.deepEqual(started.criteria, ["41/C1", "41/C2"]);
+  await p.post(started);
+  p.merge(42);
+  // It checked only what had merged, so the spec's run is still due.
+  assert.deepEqual((await p.next()).prs, [61, 62]);
+  await p.post(await p.start());
+  // And again, with nothing due.
+  await p.post(await p.start());
+  assert.equal(p.recorded().length, 3);
+  assert.equal((await p.run("start", "--spec", "41")).code, 4);
+});
+
+test("a run asked for with no spec runs the commands only, and is recorded on no spec", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  const started = await p.start(null);
+  assert.deepEqual(started.criteria, []);
+  assert.doesNotMatch(started.brief, /41\/C1/);
+  const posted = await p.post(started);
+  assert.equal(posted.result, "passed");
+  assert.deepEqual(p.recorded(), []);
 });
 
 test("done removes the worktree of a run that ended without reporting, and the run is due again", async (t) => {
-  const p = project(t);
-  p.merge(60);
+  const p = project(t, { tickets: [41] });
+  p.merge(41);
   await p.start();
   await p.ok(p.run("done"));
   assert.equal(p.worktrees().length, 1);
@@ -315,41 +376,73 @@ test("done removes the worktree of a run that ended without reporting, and the r
   assert.equal((await p.next()).action, "start");
 });
 
-test("a due run waits while a coder holds a shared resource, then covers everything merged so far", async (t) => {
-  const p = project(t, { shared: "- `database`: the local Postgres" });
-  p.merge(60);
-  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 41, resources: ["database"] }] });
+const dispatchable = (p) =>
+  p.patchState((s) =>
+    s.issues.push(
+      { number: 50, title: "Needs it", body: "## Shared resources\n\n- `database`\n", parent: null, blockedBy: [], closedBy: [] },
+      { number: 51, title: "Doesn't", body: "", parent: null, blockedBy: [], closedBy: [] },
+    ),
+  );
+const choose = (p) => put(p.repo, ".cistack/qa-choices.json", JSON.stringify({ 41: "off", 50: "on", 51: "on" }));
+const database = { shared: "- `database`: the local Postgres", tickets: [41] };
+
+test("a due run waits while an agent holds a shared resource, and no new coder that needs it starts meanwhile", async (t) => {
+  const p = project(t, database);
+  dispatchable(p);
+  choose(p);
+  p.merge(41);
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45, resources: ["database"] }] });
   const next = await p.next();
   assert.equal(next.action, "wait");
-  assert.deepEqual(next.waiting, [{ name: "coder-1", issue: 41, resources: ["database"] }]);
-  const started = await p.run("start");
-  assert.equal(started.code, 5, started.stderr);
+  assert.deepEqual(next.waiting, [{ name: "coder-1", issue: 45, resources: ["database"] }]);
+  assert.equal((await p.run("start", "--spec", "39")).code, 5);
   assert.equal(p.worktrees().length, 1);
 
-  p.merge(61);
-  p.setStatus({ agents: [] });
-  assert.deepEqual(numbers((await p.start()).prs), [60, 61]);
+  // The coder lets go, and another may not take its place before the run.
+  p.setStatus({ ...p.status(), agents: [] });
+  const held = await p.runScript(dispatchScript, ["check", "--issue", "50"]);
+  assert.equal(held.code, 5, held.stderr);
+  assert.match(held.stderr, /regression run is waiting/);
+  await p.ok(p.runScript(dispatchScript, ["check", "--issue", "51"]));
+
+  assert.equal((await p.next()).action, "start");
+  await p.start();
+  const running = await p.runScript(dispatchScript, ["check", "--issue", "50"]);
+  assert.equal(running.code, 5, running.stderr);
+  assert.match(running.stderr, /regression run/);
+  await p.ok(p.runScript(dispatchScript, ["check", "--issue", "51"]));
+});
+
+test("a run that stops being due no longer holds coders back", async (t) => {
+  const p = project(t, database);
+  dispatchable(p);
+  choose(p);
+  p.merge(41);
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45, resources: ["database"] }] });
+  assert.equal((await p.next()).action, "wait");
+  p.patchState((s) => s.issues.push({ number: 43, title: "More", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: "" }));
+  assert.equal((await p.next()).action, "none");
+  p.setStatus({ ...p.status(), agents: [] });
+  await p.ok(p.runScript(dispatchScript, ["check", "--issue", "50"]));
+});
+
+test("a run the owner asked for that had to wait is started once the resource is free", async (t) => {
+  const p = project(t, database);
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45, resources: ["database"] }] });
+  assert.equal((await p.run("start")).code, 5);
+  assert.equal((await p.next()).action, "wait");
+  p.setStatus({ ...p.status(), agents: [] });
+  const next = await p.next();
+  assert.deepEqual([next.action, next.spec], ["start", null]);
+  await p.start(null);
+  assert.equal((await p.next()).action, "running");
+  await p.ok(p.run("done"));
+  assert.equal((await p.next()).action, "none");
 });
 
 test("a coder with no shared resource doesn't hold a run back", async (t) => {
-  const p = project(t, { shared: "- `database`: the local Postgres" });
-  p.merge(60);
-  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 41 }] });
+  const p = project(t, database);
+  p.merge(41);
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45 }] });
   assert.equal((await p.next()).action, "start");
-});
-
-test("while a run is on, no coder that needs one of its resources is dispatched", async (t) => {
-  const p = project(t, { shared: "- `database`: the local Postgres" });
-  p.merge(60);
-  p.patchState((s) =>
-    s.issues.push(
-      { number: 41, title: "Needs it", body: "## Shared resources\n\n- `database`\n", parent: null, blockedBy: [], closedBy: [] },
-      { number: 42, title: "Doesn't", body: "", parent: null, blockedBy: [], closedBy: [] },
-    ),
-  );
-  await p.start();
-  const held = await p.runScript(dispatchScript, ["check", "--issue", "41"]);
-  assert.equal(held.code, 5, held.stderr);
-  assert.match(held.stderr, /regression run/);
-  await p.ok(p.runScript(dispatchScript, ["check", "--issue", "42"]));
 });

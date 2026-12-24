@@ -3,7 +3,7 @@
 ## 0.46.0
 
 - A failed regression run of a spec drafts a fix ticket (#29): the project channel shows it with the failing checks and criteria, and nothing is published until you say yes. On your yes it is created under that spec, on the board in Todo, and merging it makes the run due again. A later failure of the same checks drafts no second ticket while one is open.
-- A failed run holds no merge (#30). While a spec's last run has failed, each merge notice warns and links the run and its open fix ticket. An unverified run gives no warning.
+- A failed run holds no merge (#30). After a spec's run fails, each merge notice warns and links the run and its open fix ticket, until a later run of that spec passes. An unverified run neither starts nor stops the warning.
 - An approved fix ticket is dispatched before any other waiting ticket, also during a build that doesn't name it, and gets the next free coder place. No running agent is stopped for it.
 - Not yet confirmed live: the coordinator publishing a drafted fix ticket and dispatching it first in a session.
 

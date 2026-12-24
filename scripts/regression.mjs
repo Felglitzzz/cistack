@@ -24,8 +24,8 @@
 //     "problem"}] (optional)}. Works out the result, comments it on the spec, posts a failed
 //     or unverified one in the project channel and removes the worktree. Nothing is reverted.
 //     A failed run of a spec also drafts a fix ticket under it, for what no open fix ticket
-//     is for (`fixTicket`, scripts/lib/fix-ticket.mjs), and publishes nothing. While a spec's
-//     last run has failed, merge notices warn.
+//     is for (`fixTicket`, scripts/lib/fix-ticket.mjs), and publishes nothing. Merge notices
+//     warn from a failed run until a later run of the spec passes.
 //   node scripts/regression.mjs done
 //     For the coordinator: removes the worktree of a run that ended without reporting.
 //
@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { checkedNotes, die, noteLines, quoted, readInput, refuse, wait } from "./lib/cli.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
-import { draftFix, dropDrafts, openFixes, recordLastRun } from "./lib/fix-ticket.mjs";
+import { draftFix, dropDrafts, openFixes, recordRun } from "./lib/fix-ticket.mjs";
 import { setupFiles } from "./lib/docs.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
@@ -316,7 +316,7 @@ async function post(opts) {
   const result = verdicts.length ? resultOf(verdicts) : "unverified";
   const judged = criteria.map((c, i) => ({ ...c, ticket: run.criteria[i].ticket }));
   const url = spec === null ? null : record(run, reportComment(run, result, judged, checks, notes));
-  if (spec !== null) recordLastRun(spec, result, url);
+  if (spec !== null) recordRun(spec, result, url);
   const fix = draft(run, result, judged, checks, url);
   const told = result === "passed" ? {} : await tellChannel(channelMessage(run, result, judged, checks, fix));
 

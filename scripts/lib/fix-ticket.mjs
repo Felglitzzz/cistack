@@ -116,9 +116,11 @@ export function waitingFixes() {
     && !t.blockedBy.nodes.some(unmerged));
 }
 
-// Keeps the specs whose last regression run failed, in .cistack/status.json as
-// `regressionFailed`, for the warning at each merge.
-export function recordLastRun(spec, result, url) {
+// Keeps the specs with a failed regression run that no later run has passed, in
+// .cistack/status.json as `regressionFailed`, for the warning at each merge. An unverified
+// run shows nothing fixed, so it leaves the record as it is.
+export function recordRun(spec, result, url) {
+  if (result === "unverified") return;
   const state = readCistack("status.json");
   const failed = { ...state.regressionFailed };
   if (result === "failed") failed[spec] = { url };
@@ -128,14 +130,14 @@ export function recordLastRun(spec, result, url) {
   writeCistack("status.json", state);
 }
 
-// The lines a merge notice carries while a spec's last regression run has failed. It warns
-// only: nothing is held.
+// The lines a merge notice carries until a failed spec's later run passes. It warns only:
+// nothing is held.
 export function failedRunWarnings() {
   const failed = Object.entries(readCistack("status.json").regressionFailed ?? {});
   if (!failed.length) return [];
   const fixes = openFixTickets();
   return failed.map(([spec, { url }]) => {
     const links = fixes.filter((t) => t.parent.number === Number(spec)).map((t) => `#${t.number} <${t.url}>`);
-    return `Warning: the last regression run of spec #${spec} failed: <${url}>. ${links.length ? `Fix ticket: ${links.join(", ")}.` : "It has no open fix ticket."}`;
+    return `Warning: the regression run of spec #${spec} failed and no later run has passed: <${url}>. ${links.length ? `Fix ticket: ${links.join(", ")}.` : "It has no open fix ticket."}`;
   });
 }

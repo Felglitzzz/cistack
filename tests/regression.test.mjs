@@ -611,27 +611,32 @@ const notice = async (p) => {
   return (await p.ok(p.runScript(mergeScript, hook))).notice;
 };
 
-test("while a spec's last run has failed, the merge notice warns and links the run and its open fix ticket", async (t) => {
+test("after a spec's run fails, the merge notice warns and links the run and its open fix ticket", async (t) => {
   const p = project(t);
   p.merge(41);
   p.merge(42);
   assert.doesNotMatch(await notice(p), /Warning/);
   const failed = await failedRun(p, { Test: "failed" });
-  assert.match(await notice(p), new RegExp(`Warning: the last regression run of spec #39 failed: <${failed.url}>\\. It has no open fix ticket`));
+  assert.match(await notice(p), new RegExp(`Warning: the regression run of spec #39 failed and no later run has passed: <${failed.url}>\\. It has no open fix ticket`));
   const [{ number, url }] = (await publish(p, failed.fixTicket)).tickets;
   const warned = await notice(p);
   assert.ok(warned.includes(failed.url), warned);
   assert.ok(warned.includes(`Fix ticket: #${number} <${url}>`), warned);
 });
 
-test("an unverified run gives no warning, and a later passed run stops it", async (t) => {
+test("an unverified run starts no warning and stops none: only a later passed run does", async (t) => {
   const p = project(t);
   p.merge(41);
   p.merge(42);
   await failedRun(p, { Test: "unverified" });
   assert.doesNotMatch(await notice(p), /Warning/);
-  await failedRun(p, { Test: "failed" });
+  const failed = await failedRun(p, { Test: "failed" });
   assert.match(await notice(p), /Warning/);
+  // Unverified shows nothing fixed: the warning stays, with the failed run's link.
+  const unverified = await failedRun(p, { Test: "unverified" });
+  const warned = await notice(p);
+  assert.match(warned, /Warning/);
+  assert.ok(warned.includes(failed.url) && !warned.includes(unverified.url), warned);
   await failedRun(p);
   assert.doesNotMatch(await notice(p), /Warning/);
 });

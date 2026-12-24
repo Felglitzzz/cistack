@@ -64,7 +64,7 @@ test("a failed regression run holds no merge: what can merge stays the same, and
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
   const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
   assert.equal(json.merged, true);
-  assert.match(json.notice, /Warning: the last regression run of spec #39 failed/);
+  assert.match(json.notice, /Warning: the regression run of spec #39 failed/);
 
   const unreviewed = project(t, { reviewed: false });
   unreviewed.patchStatus(failed);

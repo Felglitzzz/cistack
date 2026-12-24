@@ -41,13 +41,18 @@
 //     its report on the head decides. Comments on the ticket and labels it `qa-waived`.
 //   node scripts/merge.mjs pending
 //     The tickets labelled `live-confirmation-pending`, open or closed, each with the
-//     pull request, the accepted items and the note that says how to confirm them live.
+//     pull request, the items still pending and the note that says how to confirm them live.
 //     A pull request merged under an acceptance with a note (`merge`, or `cleanup` of one
 //     merged by hand) puts that comment and label on its ticket, once.
-//   node scripts/merge.mjs confirm --issue <n> --evidence "<one line>"
-//     Only when the item was seen working live, or the owner said it was confirmed. Posts
-//     the evidence on the ticket and removes the label, so it leaves `pending`. Refused for
-//     a ticket without the label.
+//   node scripts/merge.mjs confirm --issue <n> --evidence "<one line>" [--items <id,...>]
+//     Only when the items were seen working live, or the owner said they were confirmed.
+//     Posts the evidence on the ticket, naming the items (all that are left, without
+//     --items), and removes the label once none is left. Refused for a ticket without the
+//     label, or an item that isn't pending on it.
+//   node scripts/merge.mjs close-unconfirmed --issue <n> --items <id,...> --reason "<one line>"
+//     Only on the owner's own word to the coordinator, as for `override`. Takes the items
+//     off the pending ones without confirming them: the ticket's comment says the owner
+//     closed them and they were never confirmed. They never count as evidence.
 //   node scripts/merge.mjs cleanup --pr <n> --owner <owner> --project <number>
 //     For a pull request that is merged, by `merge` or by hand: removes the coder's
 //     worktree and branch (unless they hold uncommitted work or commits the pull request
@@ -55,7 +60,8 @@
 //     `.cistack/review/` and any review worktree left in `.worktrees/` for it, and shows
 //     the ticket as Done.
 //
-// `merge` and `cleanup` also print `offerTeacher`: the walkthrough the coordinator offers the
+// `merge` and `cleanup` also print `pendingLive`, the pending live confirmations as
+// `pending` lists them, and `offerTeacher`: the walkthrough the coordinator offers the
 // owner after the merge, and what to do on a yes.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh or git failed,
@@ -68,21 +74,20 @@ import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
 import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, qaWaiver, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
+import { LIVE_LABEL, isPending, liveState, pendingConfirmations } from "./lib/live.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
-const LIVE_LABEL = "live-confirmation-pending";
-
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | waive-qa --issue <ticket> --reason <text> | pending | confirm --issue <n> --evidence <text> | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | waive-qa --issue <ticket> --reason <text> | pending | confirm --issue <n> --evidence <text> [--items <ids>] | close-unconfirmed --issue <n> --items <ids> --reason <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "waive-qa": ["issue", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "waive-qa": ["issue", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], "close-unconfirmed": ["issue", "items"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
   const numbers = ["pr", "project", "issue"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
@@ -317,28 +322,56 @@ function waiveQa(opts) {
   return { issue: opts.issue, title: ticket.title, url: ticket.url, reason };
 }
 
-// The tickets still waiting for a live confirmation: GitHub's label is the truth, and the
-// ticket's own record (posted when its pull request merged) says what to confirm and how.
-function pending() {
-  const tickets = ghJson(["issue", "list", "--label", LIVE_LABEL, "--state", "all", "--limit", "200", "--json", "number,title,url,comments"]);
-  return {
-    pending: tickets.map((ticket) => {
-      const record = records(ticket, "live-confirmation").at(-1);
-      return { issue: ticket.number, title: ticket.title, url: ticket.url, pr: record?.pr ?? null, items: record?.items ?? [], note: record?.note ?? null };
-    }),
-  };
+// The tickets still waiting for a live confirmation, each with the items left and the
+// record that says what to confirm and how.
+const pending = () => ({ pending: pendingConfirmations() });
+
+// The ticket a confirmation or closure is for.
+function pendingTicket(issue) {
+  const ticket = ghJson(["issue", "view", String(issue), "--json", "title,url,labels,comments"]);
+  if (!isPending(ticket)) refuse(`Ticket #${issue} isn't waiting for a live confirmation: it has no \`${LIVE_LABEL}\` label.`);
+  return ticket;
 }
 
-// The coordinator saw the item work live, or the owner said so: the evidence goes on the
-// ticket, and the ticket leaves the list.
+// Takes items off a ticket's pending ones: a comment that says how, and the label goes
+// with the last. Run again after the label failed to come off, it only takes the label off.
+function takeOff(opts, ticket, kind, data, heading, line) {
+  const { record, left } = liveState(ticket);
+  const named = opts.items === undefined ? left : [...new Set(itemsNamed(opts.items, left))];
+  const finishing = !left.length && named.every((item) => record?.items.includes(item));
+  const stray = finishing ? [] : named.filter((item) => !left.includes(item));
+  if (stray.length) refuse(`${stray.join(", ")} ${stray.length > 1 ? "aren't" : "isn't"} pending on ticket #${opts.issue}. Pending: ${left.join(", ") || "none"}.`);
+  const remaining = left.filter((item) => !named.includes(item));
+  // A ticket labelled by hand has no record, so no items to name: its one comment still goes on.
+  if (!finishing || !record) {
+    const lines = [
+      ...(record ? [marker(kind, { pr: record.pr, head: record.head, items: named, ...data })] : []),
+      `**cistack \`coordinator\`** · ${heading}${named.length ? ` · ${named.join(", ")}` : ""}`,
+      "",
+      line,
+      ...(remaining.length ? ["", `Still pending: ${remaining.join(", ")}.`] : []),
+    ];
+    gh(["issue", "comment", String(opts.issue), "--body-file", "-"], { input: lines.join("\n") });
+  }
+  if (!remaining.length) gh(["issue", "edit", String(opts.issue), "--remove-label", LIVE_LABEL]);
+  return { issue: opts.issue, title: ticket.title, url: ticket.url, items: named, left: remaining };
+}
+
+// The coordinator saw the items work live, or the owner said so: the evidence goes on the
+// ticket, and the items leave the list.
 function confirm(opts) {
   const evidence = text(opts.evidence, "the evidence that the item works live, in one line");
-  const ticket = ghJson(["issue", "view", String(opts.issue), "--json", "title,url,labels,comments"]);
-  if (!ticket.labels.some((label) => label.name === LIVE_LABEL)) refuse(`Ticket #${opts.issue} isn't waiting for a live confirmation: it has no \`${LIVE_LABEL}\` label.`);
-  const lines = [`**cistack \`coordinator\`** · live confirmation recorded`, "", `Evidence: ${evidence}`];
-  gh(["issue", "comment", String(opts.issue), "--body-file", "-"], { input: lines.join("\n") });
-  gh(["issue", "edit", String(opts.issue), "--remove-label", LIVE_LABEL]);
-  return { issue: opts.issue, title: ticket.title, url: ticket.url, evidence };
+  const ticket = pendingTicket(opts.issue);
+  return { ...takeOff(opts, ticket, "live-confirmed", { evidence }, "live confirmation recorded", `Evidence: ${evidence}`), evidence };
+}
+
+// The owner gives up on seeing the items work: they leave the list without counting as
+// confirmed.
+function closeUnconfirmed(opts) {
+  const reason = text(opts.reason, "the owner's reason, in one line");
+  const ticket = pendingTicket(opts.issue);
+  const line = `The owner closed this and it was never confirmed: ${reason}`;
+  return { ...takeOff(opts, ticket, "live-closed", { reason }, "live confirmation closed unconfirmed by owner", line), reason };
 }
 
 function merge(opts) {
@@ -472,6 +505,7 @@ function finish(pr, opts, root) {
     ...done,
     freed,
     liveConfirmation,
+    pendingLive: pendingConfirmations(),
     recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
     notice: `Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`,
@@ -486,4 +520,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "waive-qa": waiveQa, pending, confirm, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "waive-qa": waiveQa, pending, confirm, "close-unconfirmed": closeUnconfirmed, merge, cleanup }[opts.command](opts), null, 2));

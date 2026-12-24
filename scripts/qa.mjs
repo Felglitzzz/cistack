@@ -57,6 +57,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
 import { advisorOverride, marker, pullRequest, qaReport, qaPassed, qaWaiver, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { modelFor } from "./lib/settings.mjs";
+import { pendingConfirmations } from "./lib/live.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
 const USAGE = "usage: qa.mjs next --pr <n> | done --pr <n> | start --pr <n> --owner <owner> --project <number> | copy --pr <n> --path <setup file> | post --pr <n> --file <report.json>";
@@ -528,15 +529,17 @@ function next(opts) {
   if (!reviewPassed(pr)) return result("review");
   if (runOf(pr.number)) return result("running");
   const report = qaReport(pr);
+  // A run's result may be what a live confirmation was waiting to see.
+  const reported = (action, more) => result(action, { ...more, pendingLive: pendingConfirmations() });
   // The owner opted the ticket out of QA: the merge loop takes it from here.
   if (!report && qaWaiver(pr)) return result("passed", { waived: true, reason: qaWaiver(pr).reason });
   if (!report) return result("qa");
-  if (report.result === "passed") return result("passed", { url: report.url });
-  if (report.result === "failed") return result("fix", { url: report.url, message: fixMessage(pr, report) });
+  if (report.result === "passed") return reported("passed", { url: report.url });
+  if (report.result === "failed") return reported("fix", { url: report.url, message: fixMessage(pr, report) });
   const items = unverifiedItems(report);
   // The owner accepted every unverified item for this head: the merge loop takes it from here.
-  if (qaPassed(pr)) return result("passed", { url: report.url, accepted: true, items });
-  return result("owner", { url: report.url, unverified: report.unverified, items, ...(advisorOverride(pr) ? {} : { accept: acceptMessage(pr, items) }) });
+  if (qaPassed(pr)) return reported("passed", { url: report.url, accepted: true, items });
+  return reported("owner", { url: report.url, unverified: report.unverified, items, ...(advisorOverride(pr) ? {} : { accept: acceptMessage(pr, items) }) });
 }
 
 const opts = parseArgs(process.argv.slice(2));

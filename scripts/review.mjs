@@ -53,6 +53,7 @@ import { runningEngine } from "./lib/engine.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
+import { pendingConfirmations } from "./lib/live.mjs";
 import { waitIfAtLimit } from "./lib/usage.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
@@ -392,7 +393,7 @@ function waitForCoder(pr, state, opts) {
     action: "wait",
     coderRunning,
     message,
-    ...(latest ? { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] } : {}),
+    ...(latest ? { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [], pendingLive: pendingConfirmations() } : {}),
     ...(toAnswer ? { answerMessage: answerMessage(pr, latest) } : {}),
   };
 }
@@ -425,7 +426,8 @@ function next(opts) {
 
   const handler = capped ? "owner" : handlerOf(counted + (action === "review" ? 1 : 0));
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
-  if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [] });
+  // A round's result may be what a live confirmation was waiting to see.
+  if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [], pendingLive: pendingConfirmations() });
   if (action === "review") {
     const model = modelFor("reviewer");
     const worktree = createReviewWorktree(projectRoot(), pr, round);

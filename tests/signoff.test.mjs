@@ -151,3 +151,91 @@ test("a spec that is not signed off suggests no retro", (t) => {
   assert.equal(p.close().code, 4);
   assert.equal(p.ok(p.check()).suggestRetro, undefined);
 });
+
+// Ticket #41 merged with C1 and C2 unverified, accepted with a live-confirmation note, as
+// the merge left it.
+function acceptedLive(t) {
+  const p = merged(t, { qaPassed: false });
+  p.qaUnverified(["C1", "C2"]);
+  const data = Buffer.from(JSON.stringify({ pr: 60, head: p.head, items: ["C1", "C2"], note: "Export for real." })).toString("base64");
+  p.patchState((s) => {
+    s.issues[1].labels = ["live-confirmation-pending"];
+    s.issues[1].comments = [{ author: { login: "owner" }, viewerDidAuthor: true, url: "https://github.com/acme/widgets/issues/41#issuecomment-900", body: `<!-- cistack:live-confirmation ${data} -->\nPending.` }];
+  });
+  const merge = (...args) => p.ok(p.merge(...args, "--issue", "41"));
+  return {
+    ...p,
+    confirm: (items, evidence = "Exported it live.") => merge("confirm", "--items", items, "--evidence", evidence),
+    closeItem: (items) => merge("close-unconfirmed", "--items", items, "--reason", "No empty report exists."),
+  };
+}
+
+test("a recorded live confirmation is a criterion's evidence, with a link to it", (t) => {
+  const p = acceptedLive(t);
+  p.confirm("C1");
+  p.confirm("C2", "Exported an empty one.");
+  const json = p.ok(p.check());
+  assert.equal(json.complete, true);
+  const [c1] = json.tickets[0].criteria;
+  assert.deepEqual([c1.status, c1.source, c1.evidence], ["evidenced", "live", "Exported it live."]);
+  assert.match(c1.report, /issues\/41#issuecomment-\d+$/);
+  assert.ok(json.summary.includes(c1.report));
+  p.ok(p.close());
+  assert.equal(p.specState().state, "CLOSED");
+});
+
+test("a pending or closed-unconfirmed live confirmation is not evidence, and is listed as such", (t) => {
+  const p = acceptedLive(t);
+  p.closeItem("C2");
+  const json = p.ok(p.check());
+  assert.deepEqual(json.missing.map((m) => [m.id, m.live]), [["C1", "pending"], ["C2", "closed-unconfirmed"]]);
+  assert.match(json.summary, /C1 PENDING LIVE CONFIRMATION/);
+  assert.match(json.summary, /C2 CLOSED UNCONFIRMED.*No empty report exists\./);
+  assert.equal(p.close().code, 4);
+  assert.equal(p.specState().state, "OPEN");
+  for (const id of ["41/C1", "41/C2"]) {
+    const r = p.check(...p.evidence({ [id]: "Trust me." }));
+    assert.equal(r.code, 4, r.stderr);
+  }
+});
+
+test("with the owner's reason, close signs off a spec whose only gaps are live confirmations", (t) => {
+  const p = acceptedLive(t);
+  p.closeItem("C2");
+  const json = p.ok(p.close("--owner-reason", "Ship it; I will test C1 next week."));
+  assert.equal(json.closed, true);
+  assert.equal(p.specState().state, "CLOSED");
+  const [comment] = p.specState().comments;
+  assert.match(comment, /Ship it; I will test C1 next week\./);
+  assert.match(comment, /#41 C1 \(pending\)/);
+  assert.match(comment, /#41 C2 \(closed unconfirmed\)/);
+  assert.deepEqual(p.ok(p.merge("pending")).pending.map((x) => [x.issue, x.items]), [[41, ["C1"]]]);
+});
+
+test("any other missing evidence still blocks the close, with or without the owner's reason", (t) => {
+  const p = acceptedLive(t);
+  p.patchState((s) => (s.issues[1].body += "- [ ] A criterion added after QA.\n"));
+  for (const more of [[], ["--owner-reason", "Ship it."]]) {
+    const r = p.close(...more);
+    assert.equal(r.code, 4, r.stderr);
+    assert.match(r.stderr, /#41 C3/);
+  }
+  assert.equal(p.specState().state, "OPEN");
+
+  // Accepted with no note: nothing is pending, so it is plain missing.
+  const q = merged(t, { qaPassed: false });
+  q.qaUnverified(["C2"]);
+  assert.equal(q.close("--owner-reason", "Ship it.").code, 4);
+  assert.equal(q.specState().state, "OPEN");
+});
+
+test("a confirmation recorded before items were confirmed one by one counts for all of them", (t) => {
+  const p = acceptedLive(t);
+  p.patchState((s) => {
+    s.issues[1].labels = [];
+    s.issues[1].comments.push({ author: { login: "owner" }, viewerDidAuthor: true, url: "https://github.com/acme/widgets/issues/41#issuecomment-901", body: "**cistack `coordinator`** · live confirmation recorded\n\nEvidence: The export ran." });
+  });
+  const json = p.ok(p.check());
+  assert.equal(json.complete, true);
+  assert.deepEqual(json.tickets[0].criteria.map((c) => [c.source, c.evidence]), [["live", "The export ran."], ["live", "The export ran."]]);
+});

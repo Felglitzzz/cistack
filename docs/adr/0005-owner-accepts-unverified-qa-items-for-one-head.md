@@ -12,4 +12,5 @@ An item QA couldn't exercise, most often because it needs a live Claude Code ses
 
 - This amends ADR-0001: unverified is still never treated as passed, but it no longer always blocks the merge.
 - A new push or a rebase ends the acceptance, and a QA rerun that marks the same item unverified needs it again.
-- Pending live confirmations stay labelled on the closed ticket until they're confirmed, and a failed one leads to a fix ticket.
+- Pending live confirmations stay labelled on the closed ticket until each item is confirmed or closed unconfirmed, and a failed one leads to a fix ticket.
+- The owner, and only the owner, can close an item unconfirmed with a reason when it can't be made to happen. It leaves the pending list, the ticket records that it was never confirmed, and it never counts as evidence. They may sign off a spec whose only gaps are pending or closed-unconfirmed items.

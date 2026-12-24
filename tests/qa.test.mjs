@@ -664,7 +664,7 @@ test("next says what the pull request needs, from review to a QA pass", (t) => {
   const file = join(worktree, "cistack-qa-report.json");
   writeFileSync(file, JSON.stringify(goodReport()));
   const { url } = p.ok(p.run("post", "--pr", "60", "--file", file));
-  assert.deepEqual(p.next(), { pr: 60, issue: 41, head: p.head, action: "passed", url });
+  assert.deepEqual(p.next(), { pr: 60, issue: 41, head: p.head, action: "passed", url, pendingLive: [] });
 
   const again = p.start();
   assert.equal(again.code, 4);

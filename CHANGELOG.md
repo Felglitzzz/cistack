@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.0
+
+- `codex-usage.mjs` reads Codex's 5-hour and weekly usage and reset times from the app-server and saves them in `.cistack/codex-usage.json` (#88).
+- Claude's `.cistack/usage.json` gains the weekly usage and its reset time (#88). Run `node scripts/statusline.mjs install` again after updating, so the status line's copy in `.cistack/` is current.
+- `session.mjs check-hooks` says whether cistack's Codex hooks are approved at their current version, and names the ones that aren't (#89). The supervisor's startup check is the same one.
+
 ## 0.39.0
 
 - Remove Codex app-server helper sessions, per-role sandboxes and supervisor git operations (#120). Codex uses native subagents. Guards take the role only from the event’s `agent_type`.

@@ -62,7 +62,7 @@ test("merge refuses a head without both passes, and merges nothing", (t) => {
     const p = project(t, options);
     const r = p.merge("merge", "--pr", "60", ...p.boardFlags);
     assert.equal(r.code, 4, r.stderr);
-    assert.match(r.stderr, /pass/);
+    assert.match(r.stderr, /QA's pass unless the owner turned QA off for the ticket/);
     assert.equal(merged(p), false);
     assert.ok(!p.ghCalls().some((c) => c.startsWith("pr merge")));
   }

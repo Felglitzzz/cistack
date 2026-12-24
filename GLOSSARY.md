@@ -65,11 +65,11 @@ The check, when a spec's last ticket has merged, that every acceptance criterion
 _Avoid_: sign-off, acceptance test, release check
 
 **Owner override**:
-The owner's acceptance of a pull request that did not get a full review score, for one head commit; the score stays as it was and QA must still pass.
+The owner's acceptance of a pull request that did not get a full review score, for one head commit; the score stays as it was, and QA must still pass unless the QA choice is off.
 _Avoid_: waiver, bypass, force merge
 
 **Advisor override**:
-The advisor's acceptance of a pull request that did not get a full review score, after an escalation the owner left unanswered past the wait, for one head commit; never for a failing security item, and QA must still pass.
+The advisor's acceptance of a pull request that did not get a full review score, after an escalation the owner left unanswered past the wait, for one head commit; never for a failing security item, and QA must still pass unless the QA choice is off.
 _Avoid_: auto-override, bot override
 
 **Build**:

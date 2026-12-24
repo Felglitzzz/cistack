@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.1
+
+- Wording only (#140): the docs, the coordinator's instructions, the merge-loop skill and the merge guard's and merge script's messages say a merge needs the reviewer's pass, and QA's pass unless you turned QA off for the ticket (a QA report on the head still decides). What can merge is unchanged.
+
 ## 0.45.0
 
 - Regression runs (#27): once every ticket of a spec has merged, the coordinator runs the install, tests, lint, build and end-to-end commands on the latest base head, and judges the criteria of the tickets that had QA off (`scripts/regression.mjs`). The result is recorded on the spec, and a failed or unverified one is posted in the project channel. Nothing is reverted. You can ask for a run at any time.

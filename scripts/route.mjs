@@ -129,7 +129,7 @@ function advisorText({ from, chat, issue, channel, words, waited }) {
       quote(words),
       "",
       ...(waited.kind === "review-escalation"
-        ? ["Choose another review round or an advisor override accepting the current score. An advisor override requires a review of the current head and a passing security item. QA must still pass the head.", ""]
+        ? ["Choose another review round or an advisor override accepting the current score. An advisor override requires a review of the current head and a passing security item. QA must still pass the head unless the owner turned QA off for the ticket (a QA report on the head still decides).", ""]
         : []),
       `Answer the coordinator, in your reply, with what you chose and why, in a line or two each. The coordinator applies it, posts it in the ticket thread and on the issue as your decision, and the owner can reverse it. ${never}`,
     ].join("\n");

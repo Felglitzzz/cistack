@@ -47,6 +47,7 @@ test("the merge guard refuses a merge without both passes on the head, and logs 
   assert.equal(a.code, 2);
   assert.match(a.stderr, /#60/);
   assert.match(a.stderr, /no qa pass/);
+  assert.match(a.stderr, /QA's pass unless the owner turned QA off for the ticket/);
   assert.ok(a.stderr.includes(noQa.head));
 
   const noReview = project(t, { reviewed: false });

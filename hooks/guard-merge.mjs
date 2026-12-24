@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// PreToolUse guard for Bash: no merge without both passes on the head.
+// PreToolUse guard for Bash: no merge without the passes it needs on the head.
 //
 // Refuses `gh pr merge` and the API calls that merge a pull request unless the reviewer
-// and QA have both passed the pull request's current head (or the owner overrode the
-// review's score for that head, or turned QA off for its ticket). Also refuses every role but the coordinator running
+// has passed the pull request's current head (or the owner overrode the review's score
+// for that head), and QA has too unless the owner turned QA off for its ticket (a QA
+// report on the head still decides). Also refuses every role but the coordinator running
 // scripts/merge.mjs, so no other agent can give a pull request an override.
 // Reads a command line the way scripts/lib/shell.mjs can: a merge hidden where it
 // can't see (a variable, a script file) isn't caught.
@@ -37,7 +38,7 @@ function verdict(selector) {
   if (pr.state !== "OPEN") return null;
   const missing = missingPasses(pr);
   if (!missing.length) return null;
-  return `Pull request #${pr.number} has no ${missing.join(" and no ")} pass on its head ${pr.head}. A merge needs the reviewer's pass and QA's pass on the current head. Use the cistack:merge-loop skill: scripts/merge.mjs checks both and merges.`;
+  return `Pull request #${pr.number} has no ${missing.join(" and no ")} pass on its head ${pr.head}. A merge needs the reviewer's pass on the current head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides). Use the cistack:merge-loop skill: scripts/merge.mjs checks this and merges.`;
 }
 
 function decide(input) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// cistack's status line. Claude Code exposes the owner's 5-hour usage only to a status line, so
-// this saves what the coordinator needs from the input the status line gets: the 5-hour usage,
-// when it resets, and the coordinator's context size, in .cistack/usage.json. It is one file with no
+// cistack's status line. Claude Code exposes the owner's usage only to a status line, so this saves
+// what the coordinator needs from the input the status line gets: the 5-hour and weekly usage, when
+// each resets, and the coordinator's context size, in .cistack/usage.json. It is one file with no
 // imports of cistack's own, because onboarding copies it into the project's .cistack/ and Claude
 // Code runs that copy.
 //
@@ -20,8 +20,7 @@
 //     where the kept status line was found, or null. It never prints a command: one can hold a token.
 //
 // usage.json: {"fiveHour": {"usedPercentage": 23.5, "resetsAt": <epoch seconds>} | null,
-//              "contextTokens": <number>, "updatedAt": "<ISO time>"}
-// The weekly figure is left out on purpose: only the 5-hour limit pauses work.
+//              "weekly": the same | null, "contextTokens": <number>, "updatedAt": "<ISO time>"}
 //
 // Exit codes: 0 ok, 1 usage error or a settings file that isn't JSON (install; nothing written).
 
@@ -53,6 +52,15 @@ const readJson = (file) => {
 
 // ---- run ----
 
+// One usage window from the input, or what was saved before. Input has no figure before a session's first
+// reply, and Claude Code drops a window once it has reset, so a saved one stays only while it is running.
+function usageWindow(seen, before) {
+  if (typeof seen?.used_percentage === "number" && typeof seen?.resets_at === "number") {
+    return { usedPercentage: seen.used_percentage, resetsAt: seen.resets_at };
+  }
+  return before && before.resetsAt * 1000 > Date.now() ? before : null;
+}
+
 function save(folder, input) {
   const file = join(folder, "usage.json");
   let before = {};
@@ -61,22 +69,15 @@ function save(folder, input) {
   } catch {
     // An unreadable file is written afresh.
   }
-  const window = input.rate_limits?.five_hour;
-  let fiveHour;
-  if (typeof window?.used_percentage === "number" && typeof window?.resets_at === "number") {
-    fiveHour = { usedPercentage: window.used_percentage, resetsAt: window.resets_at };
-  } else {
-    // Input has no 5-hour figure before a session's first reply, and Claude Code drops a window once it
-    // has reset. What was saved stays only while its window is still running.
-    fiveHour = before.fiveHour && before.fiveHour.resetsAt * 1000 > Date.now() ? before.fiveHour : null;
-  }
+  const fiveHour = usageWindow(input.rate_limits?.five_hour, before.fiveHour);
+  const weekly = usageWindow(input.rate_limits?.seven_day, before.weekly);
   // Usage is the account's, so any session's input has it. The context size is the coordinator's: a
   // session named for another agent leaves it as it was.
   const tokens = input.context_window?.total_input_tokens;
   const mine = input.agent?.name === undefined || isCoordinator(input.agent.name);
   const contextTokens = mine && typeof tokens === "number" ? tokens : before.contextTokens;
   mkdirSync(folder, { recursive: true });
-  const next = { fiveHour, ...(contextTokens === undefined ? {} : { contextTokens }), updatedAt: new Date().toISOString() };
+  const next = { fiveHour, weekly, ...(contextTokens === undefined ? {} : { contextTokens }), updatedAt: new Date().toISOString() };
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(next, null, 2) + "\n");
   renameSync(temp, file);

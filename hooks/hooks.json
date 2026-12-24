@@ -1,10 +1,16 @@
 {
-  "description": "cistack's guards: no merge without both passes on the head, no push to the base branch, no writes outside a coder's or QA's worktree or a reviewer's `.cistack/review/` folder. And after a compaction, the coordinator reconciles with GitHub.",
+  "description": "cistack's guards: no merge without both passes on the head, no push to the base branch, no writes outside a coder's or QA's worktree or a reviewer's `.cistack/review/` folder. And after a compaction, the coordinator reconciles with GitHub. A turn that fails on the usage limit posts a notice.",
   "hooks": {
     "SessionStart": [
       {
         "matcher": "compact",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/after-compaction.mjs\"" }]
+      }
+    ],
+    "StopFailure": [
+      {
+        "matcher": "rate_limit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/usage-limit.mjs\"" }]
       }
     ],
     "PreToolUse": [

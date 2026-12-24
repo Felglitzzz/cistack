@@ -31,7 +31,8 @@ import { join } from "node:path";
 import { botStatus, initBot, moveBot } from "./lib/project-bot.mjs";
 import { cistackPath, writeCistack } from "./lib/project.mjs";
 
-const ROLES = ["reviewer", "qa", "coder", "advisor", "teacher"];
+// `cistack` is cistack's own profile, for what no agent says: a hit usage limit and an engine switch.
+const ROLES = ["reviewer", "qa", "coder", "advisor", "teacher", "cistack"];
 const LIMIT = 2000;
 const API = process.env.DISCORD_API_BASE ?? "https://discord.com/api/v10";
 
@@ -78,7 +79,7 @@ async function ensureWebhooks({ channel }) {
   const existing = await discord("GET", `${API}/channels/${channel}/webhooks`, { token });
   const webhooks = {};
   for (const role of ROLES) {
-    const name = `cistack-${role}`;
+    const name = role === "cistack" ? role : `cistack-${role}`;
     const hook = existing.find((w) => w.name === name && w.token) ?? (await discord("POST", `${API}/channels/${channel}/webhooks`, { token, body: { name } }));
     webhooks[role] = `${API}/webhooks/${hook.id}/${hook.token}`;
   }

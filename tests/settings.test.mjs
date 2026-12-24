@@ -235,3 +235,24 @@ test("a restart size that isn't a whole number of tokens, 1 or more, is refused 
   }
   assert.equal(existsSync(p.file), false);
 });
+
+test("the switch threshold is 90 percent until set --switch-at changes it", (t) => {
+  const p = project(t);
+  assert.equal(p.run("switch-at").stdout, "90\n");
+  assert.equal("switchAt" in p.run("show").json, false);
+  const set = p.run("set", "--switch-at", "75");
+  assert.equal(set.code, 0, set.stderr);
+  assert.equal(set.json.switchAt, 75);
+  assert.equal(p.run("switch-at").stdout, "75\n");
+  assert.equal(p.run("show").json.coderLimit, 2, "what else is set is kept");
+});
+
+test("a switch threshold that isn't a whole percentage from 1 to 100 is refused and nothing is written", (t) => {
+  const p = project(t);
+  for (const bad of ["0", "101", "-5", "89.5", "most", ""]) {
+    const run = p.run("set", "--switch-at", bad);
+    assert.equal(run.code, 1, bad);
+    assert.match(run.stderr, /switch threshold/);
+  }
+  assert.equal(existsSync(p.file), false);
+});

@@ -47,10 +47,21 @@ test("run saves the 5-hour usage, its reset time and the context size to a file 
   assert.equal(contextTokens, 15500);
 });
 
-test("run keeps the weekly figure out of the file: only the 5-hour limit pauses work", (t) => {
+test("run saves the weekly usage and its reset time beside the 5-hour ones", (t) => {
   const p = project(t);
   p.run(["run", "--state", p.state], JSON.stringify(input()));
-  assert.equal(JSON.stringify(p.usage()).includes("41.2"), false);
+  assert.deepEqual(p.usage().weekly, { usedPercentage: 41.2, resetsAt: 1738857600 });
+});
+
+test("a weekly window is kept while it runs, and dropped once its reset time has passed", (t) => {
+  const p = project(t);
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  p.run(["run", "--state", p.state], JSON.stringify(input({ rate_limits: { seven_day: { used_percentage: 70, resets_at: soon } } })));
+  p.run(["run", "--state", p.state], "{}");
+  assert.deepEqual(p.usage().weekly, { usedPercentage: 70, resetsAt: soon });
+  p.run(["run", "--state", p.state], JSON.stringify(input({ rate_limits: { seven_day: { used_percentage: 70, resets_at: 1738857600 } } })));
+  p.run(["run", "--state", p.state], "{}");
+  assert.equal(p.usage().weekly, null);
 });
 
 test("without its own status line to show, run prints the usage on one line", (t) => {

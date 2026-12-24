@@ -562,3 +562,20 @@ test("the coder's brief keeps it clear of the merge guard: its file, staging, co
   assert.ok(brief.includes(`in \`${worktree}/.cistack/\``), "the file goes where git ignores it, so `add -A` never stages it");
   assert.match(brief, /A shell command that names the merge script, or quotes a `gh pr merge`, is refused, even when it only edits, reads or commits/);
 });
+
+test("with the running engine's usage at or past the threshold, check and start say wait with the reason, and below it they go ahead", (t) => {
+  const p = project(t);
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const usage = (five, weekly) => put(p.repo, ".cistack/usage.json", JSON.stringify({ fiveHour: { usedPercentage: five, resetsAt: soon }, weekly: { usedPercentage: weekly, resetsAt: soon + 60 } }));
+  usage(89, 89);
+  assert.equal(p.check(41).code, 0);
+  for (const [five, weekly, window] of [[90, 10, /5-hour usage 90%/], [10, 93, /weekly usage 93%/]]) {
+    usage(five, weekly);
+    for (const result of [p.check(41), p.start(41)]) {
+      assert.equal(result.code, 5);
+      assert.match(result.stderr, window);
+      assert.match(result.stderr, /Claude/);
+    }
+  }
+  assert.equal(existsSync(join(p.repo, ".worktrees/ticket-41")), false);
+});

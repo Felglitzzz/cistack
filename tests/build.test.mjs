@@ -85,6 +85,15 @@ test("next lists every Todo ticket in the build's scope in number order, and nev
   assert.match(json.dispatch, /dispatch\.mjs check/);
 });
 
+test("a build lists every ticket in its scope that has no QA choice, to ask the owner for all at once", (t) => {
+  const p = board(t);
+  p.ok(p.merge("set-qa", "--issues", "43", "--qa", "off"));
+  // #52 is Done, and #41, #42 and #51 have no choice.
+  assert.deepEqual(numbers(p.ok(p.start("--everything")).noQaChoice), [41, 42, 51]);
+  p.ok(p.merge("set-qa", "--issues", "41,42,51", "--qa", "on"));
+  assert.deepEqual(p.ok(p.next()).noQaChoice, []);
+});
+
 test("a ticket outside the build's scope is not listed", (t) => {
   const spec = board(t);
   spec.ok(spec.start("--specs", "50"));

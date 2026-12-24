@@ -986,14 +986,15 @@ test("while a build runs, the recheck after a merge points to the build's ticket
   assert.match(json.recheck, /cistack:build/);
 });
 
-const waive = (p, ...more) => p.merge("waive-qa", "--issue", "41", "--reason", "Docs only: nothing to run.", ...more);
+const setQa = (p, qa, issues = "41") => p.merge("set-qa", "--issues", issues, "--qa", qa);
+const waive = (p) => setQa(p, "off");
 const qaNext = (p) => p.ok(p.runScript(join(scripts, "qa.mjs"), ["next", "--pr", "60"]));
 
-test("a QA waiver lets a reviewed pull request merge with no QA report, and qa next says so", (t) => {
+test("with QA off a reviewed pull request merges with no QA report, and qa next says so", (t) => {
   const p = project(t, { qaPassed: false });
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
-  assert.deepEqual(p.ok(waive(p)), { issue: 41, title: "Export button", url: "https://github.com/acme/widgets/issues/41", reason: "Docs only: nothing to run." });
-  assert.deepEqual(qaNext(p), { pr: 60, issue: 41, head: p.head, action: "passed", waived: true, reason: "Docs only: nothing to run." });
+  assert.deepEqual(p.ok(waive(p)), { qa: "off", tickets: [{ issue: 41, title: "Export button", url: "https://github.com/acme/widgets/issues/41", changed: true }] });
+  assert.deepEqual(qaNext(p), { pr: 60, issue: 41, head: p.head, action: "passed", waived: true });
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
   assert.equal(p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags)).merged, true);
 });
@@ -1041,7 +1042,7 @@ test("after a rebase a waived pull request needs only the reviewer's pass again,
   p.moveBase();
   p.rebaseOntoBase();
   assert.equal(p.ok(p.merge("rebase", "--pr", "60")).qaCarriesOver, true);
-  assert.match(p.comments().at(-1).body, /stays opted out of QA\. The reviewer checks the new head again/);
+  assert.match(p.comments().at(-1).body, /QA stays off for its ticket\. The reviewer checks the new head again/);
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
   p.review();
   assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
@@ -1063,28 +1064,95 @@ test("when QA runs on a waived ticket anyway, its report on the head decides", (
   assert.equal(qaNext(unverified).action, "owner");
 });
 
-test("a QA waiver comments on the ticket, labels it qa-waived and is kept on the owner's machine", (t) => {
-  const p = project(t, { qaPassed: false });
-  p.ok(waive(p));
-  const comment = p.ticketComments().at(-1);
-  assert.match(comment, /QA waived by owner/);
-  assert.match(comment, /Docs only: nothing to run\./);
-  assert.deepEqual(p.ticketLabels(), ["qa-waived"]);
-  assert.deepEqual(JSON.parse(readFileSync(join(p.repo, ".cistack/qa-waivers.json"), "utf8")), { 41: { reason: "Docs only: nothing to run." } });
+const secondTicket = (p) => p.patchState((s) => s.issues.push({ number: 42, title: "Quotes", state: "OPEN", parent: 39, blockedBy: [], closedBy: [] }));
+const ticketOn = (p, number) => p.state().issues.find((i) => i.number === number);
+const choices = (p) => JSON.parse(readFileSync(join(p.repo, ".cistack/qa-choices.json"), "utf8"));
+
+test("set-qa records the choice for several tickets at once, with no reason, and comments it on each", (t) => {
+  for (const qa of ["on", "off"]) {
+    const p = project(t, { qaPassed: false });
+    secondTicket(p);
+    const json = p.ok(setQa(p, qa, "41,42"));
+    assert.deepEqual(json.tickets.map((ticket) => [ticket.issue, ticket.changed]), [[41, true], [42, true]]);
+    for (const number of [41, 42]) {
+      assert.ok(ticketOn(p, number).comments.at(-1).body.includes(`QA ${qa}, chosen by the owner`));
+      assert.deepEqual(ticketOn(p, number).labels ?? [], qa === "off" ? ["qa-waived"] : []);
+    }
+    assert.deepEqual(choices(p), { 41: qa, 42: qa });
+  }
 });
 
-test("a QA waiver is refused a second time and without a reason, and a label alone counts for nothing", (t) => {
+test("set-qa comments once for each change of choice, not when it is run again", (t) => {
   const p = project(t, { qaPassed: false });
-  p.ok(waive(p));
-  const again = waive(p);
-  assert.equal(again.code, 4, again.stderr);
-  assert.match(again.stderr, /already opted out of QA/);
-  assert.equal(p.ticketComments().filter((c) => /QA waived/.test(c)).length, 1);
+  p.ok(setQa(p, "off"));
+  assert.equal(p.ok(setQa(p, "off")).tickets[0].changed, false);
+  assert.equal(p.ticketComments().length, 1);
+  p.ok(setQa(p, "on"));
+  assert.equal(p.ticketComments().length, 2);
+  assert.deepEqual(p.ticketLabels(), []);
+});
 
-  const noReason = project(t, { qaPassed: false });
-  assert.equal(noReason.merge("waive-qa", "--issue", "41").code, 1);
+test("set-qa writes nothing when a ticket can't be read, and takes only on or off", (t) => {
+  const p = project(t, { qaPassed: false });
+  assert.equal(setQa(p, "off", "41,99").code, 2);
+  assert.equal(p.ticketComments().length, 0);
+  assert.equal(existsSync(join(p.repo, ".cistack/qa-choices.json")), false);
+  for (const args of [["--issues", "41"], ["--issues", "41", "--qa", "maybe"], ["--qa", "off"], ["--issues", "41,x", "--qa", "off"]]) {
+    assert.equal(p.merge("set-qa", ...args).code, 1, args.join(" "));
+  }
+});
 
-  const labelOnly = project(t, { qaPassed: false });
-  labelOnly.patchState((s) => (s.issues.find((i) => i.number === 41).labels = ["qa-waived"]));
-  assert.deepEqual(labelOnly.ok(labelOnly.merge("next", "--pr", "60")).missing, ["qa"]);
+test("with QA on, or with no record, a QA pass on the head is required, and a label alone counts for nothing", (t) => {
+  const on = project(t, { qaPassed: false });
+  on.ok(setQa(on, "on"));
+  const none = project(t, { qaPassed: false });
+  none.patchState((s) => (s.issues.find((i) => i.number === 41).labels = ["qa-waived"]));
+  for (const p of [on, none]) {
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+    assert.equal(qaNext(p).action, "qa");
+    assert.equal(p.merge("merge", "--pr", "60", ...p.boardFlags).code, 4);
+    p.qa();
+    assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  }
+});
+
+test("switching QA from off to on requires a QA pass, also after a new push, and back to off removes it", (t) => {
+  const p = project(t, { qaPassed: false });
+  p.ok(setQa(p, "off"));
+  p.ok(setQa(p, "on"));
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.equal(qaNext(p).action, "qa");
+  const head = p.commit({ "more.js": "export {};\n" });
+  p.patchState((s) => (s.prs[0].head = head));
+  p.review();
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  p.ok(setQa(p, "off"));
+  assert.equal(qaNext(p).action, "passed");
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("switching QA off after a failed or unverified report leaves it deciding, until a new push", (t) => {
+  for (const report of [(p) => p.qa("failed", { failed: ["C1 failed: it broke"] }), (p) => p.qaUnverified(["C2"])]) {
+    const p = project(t, { qaPassed: false });
+    p.ok(setQa(p, "on"));
+    report(p);
+    p.ok(setQa(p, "off"));
+    assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+    const head = p.commit({ "more.js": "export {};\n" });
+    p.patchState((s) => (s.prs[0].head = head));
+    p.review();
+    assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  }
+});
+
+test("a ticket the owner opted out of QA before counts as QA off, until they switch it on", (t) => {
+  const p = project(t, { qaPassed: false });
+  // How an earlier version recorded the opt-out.
+  writeFileSync(join(p.repo, ".cistack/qa-waivers.json"), JSON.stringify({ 41: { reason: "Docs only." } }));
+  assert.deepEqual(qaNext(p), { pr: 60, issue: 41, head: p.head, action: "passed", waived: true, reason: "Docs only." });
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+  assert.equal(p.ok(setQa(p, "off")).tickets[0].changed, false);
+  p.ok(setQa(p, "on"));
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
+  assert.equal(qaNext(p).action, "qa");
 });

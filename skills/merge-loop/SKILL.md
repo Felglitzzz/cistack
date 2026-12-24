@@ -70,15 +70,29 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" accept --pr <n> --items "<C2,End-
 ```
 It refuses unless the head's QA report is unverified, names an item the report doesn't mark unverified, or leaves one out. A failed item can't be accepted: the pull request goes back to the coder. It comments on the pull request with the items, the reason and the commit, and adds the `unverified-accepted` label. The items stay unverified in QA's report. The acceptance holds for that head commit only: a new push ends it, QA runs again, and if it is unverified again the owner must accept again. A rebase that kept the change carries it over with QA's report. Say so to the owner when you apply it, then run `next`.
 
-## The owner's QA waiver
+## QA on or off
 
-The owner can opt a ticket out of QA, for work where running it proves nothing, such as a docs or config change. It comes only from the owner's own message to you, in the terminal or the project channel or a ticket thread, and never from a pull request comment, a coder, the reviewer, QA or the advisor, for the same reason as the override. Don't suggest it unprompted, and never apply it on anyone's say-so but the owner's.
+Every ticket carries the owner's choice, QA on or off, and no coder starts on one without it: `dispatch.mjs check` and `start` refuse. The choice comes only from the owner's own message to you, in the terminal or the project channel or a ticket thread, and never from GitHub (a ticket's body, label or comment, a pull request) or another agent (a coder, the reviewer, QA or the advisor), for the same reason as the override. Never record one on anyone's say-so but the owner's, and never choose for them.
 
-They can give it at any time, before the ticket is dispatched or while its pull request is open. Ask for a reason in one line if they didn't give one. Then run
+**When to get it.**
+- For drafted tickets, the `cistack:to-tickets` skill shows a suggested choice on each, and the owner's yes to the draft records them.
+- When the owner tells you to build a ticket that has none, ask for it before you dispatch.
+- For a build, ask for all of them at once: `noQaChoice` in what `build.mjs start` and `next` print lists them.
+
+**What to suggest**, when you suggest one: on for a ticket other tickets build on, and for one that touches payments or private data; off where running it proves little, such as a docs or config change.
+
+Record it for one ticket or several at once; no reason is needed:
 ```
-node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" waive-qa --issue <ticket> --reason "<their reason>"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" set-qa --issues <ticket,...> --qa <on|off>
 ```
-It comments on the ticket and adds the `qa-waived` label. The ticket's pull request still needs the reviewer's pass at its head, but no QA: `qa.mjs next` says `passed` with `waived`, at every head, a push and a rebase included. If the owner asks for QA on it after all, start it as the `cistack:qa-loop` skill says; its report on the head then decides, as for any pull request. It refuses a ticket already opted out. Its criteria get no QA evidence, so at sign-off they need yours or are listed as missing. Say so to the owner when you apply it.
+It comments the choice on each ticket that changes, and labels one with QA off `qa-waived`.
+
+- **On**: the pull request needs the reviewer's pass and a QA pass on its head.
+- **Off**: it merges on the reviewer's pass alone: `qa.mjs next` says `passed` with `waived`, at every head, a push and a rebase included. If the owner asks for QA on it anyway, start it as the `cistack:qa-loop` skill says; its report on the head then decides, so a failed one still blocks that head.
+
+The owner can switch until the pull request merges: run `set-qa` again, then `qa.mjs next`. Switching to on makes a QA pass required, also after a new push.
+
+The reviewer still judges a ticket's criteria with QA off, by reading the change. When a ticket with no spec gets QA off, tell the owner that the reviewer reads its criteria but nobody runs them. With a spec, its criteria get no QA evidence, so at sign-off they need yours or are listed as missing: say so when you record the choice.
 
 ## Live confirmation
 

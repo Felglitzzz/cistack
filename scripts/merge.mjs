@@ -3,7 +3,7 @@
 //
 // A pull request is merged only when the reviewer and QA have both passed its current
 // head (or the owner overrode the review's score for that head, accepted the
-// unverified items of QA's report for it, or opted its ticket out of QA), one at a time,
+// unverified items of QA's report for it, or turned QA off for its ticket), one at a time,
 // by squash.
 //
 // Usage:
@@ -34,11 +34,13 @@
 //     an item isn't unverified in it or an unverified one is left out. A failed item can't be
 //     accepted. The items stay unverified in the report. Comments on the pull request and
 //     labels it `unverified-accepted`.
-//   node scripts/merge.mjs waive-qa --issue <ticket> --reason "<one line>"
-//     Only on the owner's own word to the coordinator, as for `override`. Opts the ticket out
-//     of QA: its pull request merges on the reviewer's pass alone, at every head, and can be
-//     given before the pull request exists. QA runs on it only when the owner asks, and then
-//     its report on the head decides. Comments on the ticket and labels it `qa-waived`.
+//   node scripts/merge.mjs set-qa --issues <ticket,...> --qa <on|off>
+//     Only on the owner's own word to the coordinator, as for `override`. Records QA on or off
+//     for the tickets, which a coder needs before it starts on one (dispatch.mjs), and can be
+//     run again to switch until the pull request merges. With QA off, the pull request merges
+//     on the reviewer's pass alone, at every head; a QA report on the head, if one was run,
+//     decides. With QA on, or nothing recorded, it needs a QA pass on the head. Comments the
+//     choice on each ticket that changes, and labels one with QA off `qa-waived`.
 //   node scripts/merge.mjs pending
 //     The tickets labelled `live-confirmation-pending`, open or closed, each with the
 //     pull request, the items still pending and the note that says how to confirm them live.
@@ -72,24 +74,29 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
-import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, qaWaiver, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { qaChoice, qaOff, recordQaChoice } from "./lib/qa-choice.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { LIVE_LABEL, isPending, liveState, pendingConfirmations } from "./lib/live.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
+const QA_OFF_LABEL = "qa-waived";
+
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | waive-qa --issue <ticket> --reason <text> | pending | confirm --issue <n> --evidence <text> [--items <ids>] | close-unconfirmed --issue <n> --items <ids> --reason <text> | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | set-qa --issues <n,...> --qa <on|off> | pending | confirm --issue <n> --evidence <text> [--items <ids>] | close-unconfirmed --issue <n> --items <ids> --reason <text> | cleanup --pr <n> --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "waive-qa": ["issue", "reason"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], "close-unconfirmed": ["issue", "items"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "set-qa": ["issues", "qa"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], "close-unconfirmed": ["issue", "items"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
   const numbers = ["pr", "project", "issue"];
-  const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
+  const shapes = { issues: /^\d+(,\d+)*$/, qa: /^(on|off)$/ };
+  for (const name of numbers) shapes[name] = /^\d+$/;
+  const valid = (name) => (shapes[name] ? shapes[name].test(opts[name] ?? "") : opts[name]);
   if (!required?.every(valid)) die(USAGE);
   return { command, ...opts, pr: Number(opts.pr), issue: Number(opts.issue) };
 }
@@ -136,9 +143,9 @@ function rebase(opts) {
   if (head === pr.head) refuse(`GitHub left pull request #${pr.number}'s head at ${head}: nothing was rebased.`);
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
   const qaCarriesOver = patchId(root, pr.base, head) === before;
-  const waived = Boolean(qaWaiver(pr));
+  const waived = Boolean(qaOff(pr.issue));
   const words = qaCarriesOver
-    ? `Its change is the same, so ${waived ? "its ticket stays opted out of QA" : "QA's result carries over"}. The reviewer checks the new head again, against what the base gained.`
+    ? `Its change is the same, so ${waived ? "QA stays off for its ticket" : "QA's result carries over"}. The reviewer checks the new head again, against what the base gained.`
     : `Its change differs from before the rebase, so the new head needs a review${waived ? "" : " and QA"} again.`;
   const lines = [`**cistack \`coordinator\`** · rebased onto \`${pr.base}\``, "", `Commit \`${pr.head.slice(0, 7)}\` is now \`${head.slice(0, 7)}\`. ${words}`];
   // Only a rebase that kept the change lets QA's earlier result count for the new head.
@@ -301,25 +308,34 @@ function accept(opts) {
   return { pr: pr.number, head: pr.head, items, reason, note };
 }
 
-// The owner opts a ticket out of QA. Their word is kept on their machine, as an override's
-// is; the comment and label only show it.
-function waiveQa(opts) {
-  const reason = text(opts.reason, "the owner's reason, in one line");
-  const waivers = readCistack("qa-waivers.json");
-  if (waivers[opts.issue]) refuse(`Ticket #${opts.issue} is already opted out of QA: ${waivers[opts.issue].reason}`);
-  const ticket = ghJson(["issue", "view", String(opts.issue), "--json", "title,url,labels,comments"]);
-  const lines = [
-    "**cistack `coordinator`** · QA waived by owner",
-    "",
-    `The owner opted this ticket out of QA: ${reason}`,
-    "Its pull request merges on the reviewer's pass alone. If QA runs on it anyway, at the owner's request, its report decides.",
-  ];
-  gh(["issue", "comment", String(opts.issue), "--body-file", "-"], { input: lines.join("\n") });
-  gh(["label", "create", "qa-waived", "--force", "--description", "The owner opted this ticket out of QA", "--color", "C5DEF5"]);
-  gh(["issue", "edit", String(opts.issue), "--add-label", "qa-waived"]);
-  waivers[opts.issue] = { reason };
-  writeCistack("qa-waivers.json", waivers);
-  return { issue: opts.issue, title: ticket.title, url: ticket.url, reason };
+const QA_CHOICE_MEANS = {
+  on: "Its pull request needs a QA pass on its head to merge, as well as the reviewer's.",
+  off: "Its pull request merges on the reviewer's pass alone. If a QA run reports on the head anyway, its report decides.",
+};
+
+// The owner turns QA on or off for tickets. Their word is kept on their machine, as an
+// override's is; the comment and label only show it. A ticket that already has the choice is
+// left alone, so running this again after a failure finishes what is left.
+function setQa(opts) {
+  const issues = [...new Set(opts.issues.split(",").map(Number))];
+  // Every ticket is read before anything is written, so a wrong number changes nothing.
+  const tickets = issues.map((issue) => ({ issue, ...ghJson(["issue", "view", String(issue), "--json", "title,url,labels,comments"]) }));
+  const results = tickets.map(({ issue, title, url, labels }) => {
+    const changed = qaChoice(issue) !== opts.qa;
+    if (changed) {
+      const lines = [`**cistack \`coordinator\`** · QA ${opts.qa}, chosen by the owner`, "", QA_CHOICE_MEANS[opts.qa]];
+      gh(["issue", "comment", String(issue), "--body-file", "-"], { input: lines.join("\n") });
+      if (opts.qa === "off") {
+        gh(["label", "create", QA_OFF_LABEL, "--force", "--description", "The owner turned QA off for this ticket", "--color", "C5DEF5"]);
+        gh(["issue", "edit", String(issue), "--add-label", QA_OFF_LABEL]);
+      } else if (labels.some(({ name }) => name === QA_OFF_LABEL)) {
+        gh(["issue", "edit", String(issue), "--remove-label", QA_OFF_LABEL]);
+      }
+      recordQaChoice(issue, opts.qa);
+    }
+    return { issue, title, url, changed };
+  });
+  return { qa: opts.qa, tickets: results };
 }
 
 // The tickets still waiting for a live confirmation, each with the items left and the
@@ -520,4 +536,4 @@ function cleanup(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "waive-qa": waiveQa, pending, confirm, "close-unconfirmed": closeUnconfirmed, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "set-qa": setQa, pending, confirm, "close-unconfirmed": closeUnconfirmed, merge, cleanup }[opts.command](opts), null, 2));

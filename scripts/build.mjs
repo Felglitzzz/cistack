@@ -17,7 +17,8 @@
 //     The recorded build, or {"running": false}. Wake-up reports it.
 //   node scripts/build.mjs next --owner <owner> --project <number>
 //     Reads the board. `todo` lists the tickets in Todo within the scope, in number order: the
-//     coordinator runs dispatch.mjs check on each and dispatches the ones that pass. When every
+//     coordinator runs dispatch.mjs check on each and dispatches the ones that pass.
+//     `noQaChoice` lists the scope's unfinished tickets with no QA on or off recorded. When every
 //     ticket in the scope is Done it removes the build and prints `complete` with a `summary`
 //     to post. Without a running build it lists nothing.
 //   node scripts/build.mjs stop
@@ -35,6 +36,7 @@ import { boardItems, issueFacts } from "./lib/board.mjs";
 import { die, quoted, refuse, text } from "./lib/cli.mjs";
 import { ghJson } from "./lib/gh.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
+import { qaChoice } from "./lib/qa-choice.mjs";
 
 const USAGE = "usage: build.mjs start --owner <owner> --project <number> (--everything | --specs <n,...> | --tickets <n,...>) | show | next --owner <owner> --project <number> | stop | line --issue <n> --move <dispatched|blocked> [--by <coder>] [--reason <text>]";
 const MOVES = { dispatched: "by", blocked: "reason" };
@@ -124,6 +126,8 @@ function report(build, tickets) {
     tickets: tickets.map(({ number, title, status }) => ({ number, title, status })),
     todo: todo.map(({ number, title }) => ({ number, title })),
     dispatch: DISPATCH,
+    // A ticket can't be dispatched without the owner's choice, asked for all at once.
+    noQaChoice: tickets.filter((t) => !isDone(t) && !qaChoice(t.number)).sort((a, b) => a.number - b.number).map(({ number, title }) => ({ number, title })),
     resume: unattended(tickets),
     resumeHow: RESUME,
   };

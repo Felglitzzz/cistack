@@ -38,7 +38,7 @@ function put(root, path, text) {
 const commandsDoc = (setup) => `# Commands\n\n| Step | Command |\n|---|---|\n| Test | npm test |\n\n## Worktree setup\n\nCopy these gitignored files.\n\n${setup}\n`;
 
 // An onboarded target project cloned from an "origin" repository, and a fake gh.
-function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {}, gitignore = ".cistack/\n.env.local\nlocal/\n" } = {}) {
+function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.", ignored = {}, docs = true, discord = true, gh = {}, gitignore = ".cistack/\n.env.local\nlocal/\n", choices = Object.fromEntries(issues.map((i) => [i.number, "on"])) } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-dispatch-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git");
@@ -55,7 +55,9 @@ function project(t, { issues = [mergedBlocker, ticket(), spec], setup = "None.",
   git(repo, "commit", "-q", "-m", "init");
   git(repo, "push", "-q", "origin", "HEAD:main");
   for (const [path, text] of Object.entries(ignored)) put(repo, path, text);
-  if (discord) put(repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { coder: "https://example.invalid/hook" } }));
+  // The owner's choice for every ticket, which a coder needs before it starts.
+  if (choices) put(repo, ".cistack/qa-choices.json", JSON.stringify(choices));
+  if (discord) put(repo, ".cistack/discord.json",JSON.stringify({ channelId: "1", webhooks: { coder: "https://example.invalid/hook" } }));
 
   const statePath = join(root, "gh.json");
   writeFileSync(statePath, JSON.stringify({ projects: [board()], calls: [], repo: "acme/widgets", defaultBranch: "main", issues, ...gh }));
@@ -111,6 +113,33 @@ for (const [name, blocker, reason] of [
     }
     assert.equal(worktrees(p.repo), 1);
     assert.equal(p.column(41), null);
+  });
+}
+
+test("check and start refuse a ticket with no QA choice, and say how to record one", (t) => {
+  const p = project(t, { choices: null });
+  for (const result of [p.check(41), p.start(41)]) {
+    assert.equal(result.code, 4, result.stderr);
+    assert.match(result.stderr, /#41 has no QA choice/);
+    assert.match(result.stderr, /set-qa --issues 41 --qa <on\|off>/);
+    assert.match(result.stderr, /owner's own message/);
+  }
+  assert.equal(worktrees(p.repo), 1);
+  assert.equal(p.column(41), null);
+});
+
+for (const [name, file, record] of [
+  ["QA on", "qa-choices.json", "on"],
+  ["QA off", "qa-choices.json", "off"],
+  ["a QA waiver from before", "qa-waivers.json", { reason: "Docs only." }],
+]) {
+  test(`check and start go ahead for a ticket with ${name} recorded`, (t) => {
+    const p = project(t, { choices: null });
+    put(p.repo, `.cistack/${file}`, JSON.stringify({ 41: record }));
+    assert.equal(p.check(41).code, 0);
+    const { code, stderr } = p.start(41);
+    assert.equal(code, 0, stderr);
+    assert.equal(p.column(41), "In progress");
   });
 }
 

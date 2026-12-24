@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.0
+
+- You choose QA on or off for every ticket (#28). `dispatch.mjs check` and `start` refuse a ticket with no choice. Record it with `merge.mjs set-qa --issues <n,...> --qa <on|off>`, which needs no reason and comments the choice on each ticket. It replaces `merge.mjs waive-qa`.
+- Tickets you had already opted out of QA count as off. Every other ticket, one already under way included, needs a choice before its next dispatch.
+- With QA off a pull request merges on the reviewer's pass; with QA on, or nothing recorded, it needs a QA pass. A QA report on the head still decides.
+- The coordinator suggests a choice on each drafted ticket, and `build.mjs start` and `next` list the tickets with none (`noQaChoice`).
+
 ## 0.43.0
 
 - The coordinator closes off live checks as a session goes (#130): `review.mjs next` and `qa.mjs next` with a result, and `merge` and `cleanup`, print the pending live confirmations (`pendingLive`). It confirms item by item (`confirm --items`), and asks you about the ones it can't see, one at a time, with the steps to test each. "Not now" holds until the next wake-up.

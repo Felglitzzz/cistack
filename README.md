@@ -140,7 +140,7 @@ The coordinator squash-merges a pull request once the reviewer and QA have both 
 
 You can accept a pull request that didn't get a full review score. Tell the coordinator, with a one-line reason and, for a failing security item, each finding you accept. It covers that head commit only, the score stays as it was, and QA must still pass.
 
-You can opt a ticket out of QA, for work where running it proves nothing, such as a docs or config change. Tell the coordinator the ticket and a one-line reason, before or after its pull request opens. Its pull request then merges on the reviewer's pass alone, through review fixes and rebases. If you ask for QA on it after all, QA's report decides.
+You choose QA on or off for every ticket before a coder starts on it. The coordinator suggests a choice on each drafted ticket, so one yes settles a whole spec, and it asks for any that is missing when you tell it to build. With QA off, the pull request merges on the reviewer's pass alone, through review fixes and rebases; the reviewer still reads the ticket's criteria, but nobody runs them. With QA on, it also needs a QA pass. You can switch until it merges, and a QA report on the head still decides.
 
 Hooks enforce the hard rules even when an agent ignores its instructions: no merge without both passes on the head, no push to the base branch, and no write outside a coder's or QA's worktree, or a reviewer's outside `.cistack/review/`. Each refusal is logged in `.cistack/refusals.log`. See [what they can and can't see](docs/limitations.md#the-guard-hooks-catch-what-they-can-read).
 

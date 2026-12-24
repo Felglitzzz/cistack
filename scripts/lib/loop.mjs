@@ -21,8 +21,8 @@ import { otherEngine, pauseNotice, switchLine, takeoverProblem } from "./engine-
 import { ENGINES } from "./engine.mjs";
 import { takeBack } from "./inbox.mjs";
 import { appendCistack, cistackFolder, projectRoot, readCistack, writeCistack } from "./project.mjs";
-import { clearRestartRequest, forgetSupervisor, LIMIT_HIT, recordSupervisor, restartRequested, runningSupervisor, SWITCH_REQUEST, switchSignalled, takeSignal } from "./supervisor-state.mjs";
-import { forgetHits, hitOf, limitOf, recordHit } from "./usage.mjs";
+import { clearRestartRequest, dropWanted, forgetSupervisor, LIMIT_HIT, recordSupervisor, restartRequested, runningSupervisor, SWITCH_REQUEST, switchSignalled, takeSignal } from "./supervisor-state.mjs";
+import { ENGINE_NAMES, forgetHits, hitOf, limitOf, recordHit } from "./usage.mjs";
 
 const POLL_MS = 250;
 // How often Codex's usage is read while it runs, and a paused supervisor looks for an engine to carry on.
@@ -165,6 +165,7 @@ export async function runSupervisor(engine, launch) {
   clearRestartRequest();
   takeSignal(SWITCH_REQUEST);
   takeSignal(LIMIT_HIT);
+  dropWanted();
   forgetHits();
 
   let stopping = false;
@@ -223,10 +224,13 @@ export async function runSupervisor(engine, launch) {
             break;
           }
           engine = next;
+        } else if (ended.due.hand) {
+          await announce(`Not switched to ${ENGINE_NAMES[ended.due.to]}, ${ENGINE_NAMES[engine]} carries on. ${problem}`);
         }
         // What the ended session left behind says nothing about the next one.
         takeSignal(LIMIT_HIT);
         takeSignal(SWITCH_REQUEST);
+        dropWanted();
       }
       code = 0;
     }

@@ -36,8 +36,8 @@ export async function takeoverProblem(engine, root) {
 }
 
 // The one line posted at a switch: which engine ran out and why, which took over, and when the first resets.
-export const switchLine = ({ from, to, ...limit }) =>
-  `${ENGINE_NAMES[from]} ran out (${describeLimit(limit)}). ${ENGINE_NAMES[to]} takes over. ${ENGINE_NAMES[from]} resets ${resetTime(limit.resetsAt)}.`;
+export const switchLine = ({ from, to, hand, ...limit }) =>
+  hand ? `Switched by hand: ${ENGINE_NAMES[to]} takes over from ${ENGINE_NAMES[from]}.` : `${ENGINE_NAMES[from]} ran out (${describeLimit(limit)}). ${ENGINE_NAMES[to]} takes over. ${ENGINE_NAMES[from]} resets ${resetTime(limit.resetsAt)}.`;
 
 // The one notice posted when the engine that ran out has nothing to hand over to (`problem`, from
 // takeoverProblem): why, what to do about it, and when each engine resets.

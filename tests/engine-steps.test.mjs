@@ -70,3 +70,9 @@ test("at wake-up the coordinator reminds the owner to approve Codex's hooks agai
   assert.match(wakeUp, /session\.mjs" remind-hooks/);
   assert.match(wakeUp, /project channel/);
 });
+
+test("the coordinator takes the owner's \"switch to\" message from the project channel", () => {
+  const coordinator = read("agents/coordinator.md");
+  assert.match(coordinator, /"switch to codex" or "switch to claude"/);
+  assert.match(coordinator, /switch\.mjs" ask --to/);
+});

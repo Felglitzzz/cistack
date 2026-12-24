@@ -20,6 +20,7 @@ const window = (percent, resetsAt = soon) => ({ usedPercent: percent, resetsAt }
 //   "exit"   end, as when the owner ends the session
 //   "stay"   run until signalled
 //   "hit"    fail a turn on the usage limit (hooks/usage-limit.mjs's signal), and stay
+//   "hand"   leave the request of a switch the owner asked for, and stay
 //   "switch" do what the coordinator does at the threshold: run switch.mjs request, and stay
 async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon, claudeReset = soon, models = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-supervisor-switch-")));
@@ -45,6 +46,7 @@ const step = ${JSON.stringify(plan)}[launches.length] ?? "exit";
 if (step === "exit") process.exit(0);
 process.on("SIGTERM", () => process.exit(0));
 if (step === "hit") writeFileSync(".cistack/limit-hit", JSON.stringify({ engine }));
+if (step === "hand") writeFileSync(".cistack/switch-request", JSON.stringify({ from: engine, to: engine === "claude" ? "codex" : "claude", hand: true }));
 if (step === "switch") execFileSync(process.execPath, [${JSON.stringify(join(checkout, "scripts/switch.mjs"))}, "request"]);
 // A supervisor killed by a failing test leaves no coordinator behind to keep the test run open.
 setInterval(() => process.ppid === 1 && process.exit(1), 1000);
@@ -267,3 +269,20 @@ for (const signal of ["SIGINT", "SIGHUP"]) {
     assert.throws(() => p.read("supervisor.json"));
   });
 }
+
+test("a switch the owner asked for starts the other engine and posts one line saying so", async (t) => {
+  const p = await project(t, ["hand", "exit"], { claude: [10, 10] });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "codex"]);
+  assert.deepEqual(p.posts().map((post) => post.content), ["Switched by hand: Codex takes over from Claude."]);
+});
+
+test("a hand switch whose engine can no longer take over starts the running engine again, and says why", async (t) => {
+  const p = await project(t, ["hand", "exit"], { claude: [10, 10], approved: false });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "claude"]);
+  assert.equal(p.posts().length, 1);
+  assert.match(p.posts()[0].content, /^Not switched to Codex, Claude carries on\. Not approved yet/);
+});

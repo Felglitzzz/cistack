@@ -52,7 +52,7 @@ Read the pending live confirmations too: `node "${CLAUDE_PLUGIN_ROOT}/scripts/me
 
 ## 5. Report
 
-Post one short message to the project channel with the `reply` tool, or print it if Discord isn't connected:
+Post one short report to the project channel with the `reply` tool, or print it if Discord isn't connected. Lay it out as your instructions' "Talking on Discord" says, with one heading for each group below that you list, each item on its own bullet with its link, and what waits on the owner as numbered questions:
 
 - open specs, and their tickets by status: todo, in progress, in review, in QA, blocked;
 - each open pull request's review: its round and score, or that it passed, and then where its QA stands;

@@ -12,7 +12,7 @@ const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fakeCodex = join(checkout, "tests/fakes/codex.mjs");
 const ROLES = ["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"];
 const soon = Math.floor(Date.UTC(2099, 0, 2, 9, 30) / 1000);
-const window = (percent) => ({ usedPercent: percent, resetsAt: soon });
+const window = (percent, resetsAt = soon) => ({ usedPercent: percent, resetsAt });
 
 // A project with Codex set up and approved, a cistack webhook on the fake Discord, and stand-ins for
 // both engines' coordinators. Each launch is logged with its engine and arguments, then does what the
@@ -22,7 +22,7 @@ const window = (percent) => ({ usedPercent: percent, resetsAt: soon });
 //   "stay"   run until signalled
 //   "hit"    fail a turn on the usage limit (hooks/usage-limit.mjs's signal), and stay
 //   "switch" do what the coordinator does at the threshold: run switch.mjs request, and stay
-async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {} } = {}) {
+async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-supervisor-switch-")));
   const children = [];
   t.after(() => {
@@ -55,10 +55,11 @@ if (step === "hit-then-exit") {
 }
 if (step === "hit") writeFileSync(".cistack/limit-hit", JSON.stringify({ engine }));
 if (step === "switch") execFileSync(process.execPath, [${JSON.stringify(join(checkout, "scripts/switch.mjs"))}, "request"]);
-setInterval(() => {}, 1000);
+// A supervisor killed by a failing test leaves no coordinator behind to keep the test run open.
+setInterval(() => process.ppid === 1 && process.exit(1), 1000);
 `);
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec "${process.execPath}" "${standin}" claude "$@"\n`);
-  writeFileSync(join(bin, "codex"), `#!/bin/sh\n[ "$1" = app-server ] && exec "${process.execPath}" "${fakeCodex}" "$@"\n[ "$1" = queue ] && exit 0\nexec "${process.execPath}" "${standin}" codex "$@"\n`);
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\n[ "$1" = app-server ] && exec "${process.execPath}" "${fakeCodex}" "$@"\n[ "$1" = queue ] && { echo "$@" >> "${join(root, "queued.log")}"; exit 0; }\nexec "${process.execPath}" "${standin}" codex "$@"\n`);
   chmodSync(join(bin, "claude"), 0o755);
   chmodSync(join(bin, "codex"), 0o755);
 
@@ -69,7 +70,7 @@ setInterval(() => {}, 1000);
     PATH: `${bin}:${process.env.PATH}`,
     TZ: "UTC",
     FAKE_CODEX_TRUST: join(root, "trust.json"),
-    FAKE_CODEX_RATE_LIMITS: JSON.stringify({ rateLimits: { primary: window(codex[0]), secondary: window(codex[1]) } }),
+    FAKE_CODEX_RATE_LIMITS: JSON.stringify({ rateLimits: { primary: window(codex[0], codexReset), secondary: window(codex[1], codexReset) } }),
     CISTACK_USAGE_POLL_MS: "200",
   };
   delete env.DISCORD_STATE_DIR;
@@ -77,7 +78,7 @@ setInterval(() => {}, 1000);
   mkdirSync(join(repo, ".cistack"));
   put("discord.json", { channelId: "1", webhooks: { cistack: discord.hookUrl({ id: "9", token: "t9" }) } });
   put("settings.json", { codexModels: Object.fromEntries(ROLES.map((role) => [role, "big"])) });
-  put("usage.json", { fiveHour: { usedPercentage: claude[0], resetsAt: soon }, weekly: { usedPercentage: claude[1], resetsAt: soon } });
+  put("usage.json", { fiveHour: { usedPercentage: claude[0], resetsAt: soon }, weekly: { usedPercentage: claude[1], resetsAt: weeklyReset } });
   put("status.json", status);
   const setup = (args) => assert.equal(spawnSync(process.execPath, args, { cwd: repo, env }).status, 0);
   setup([join(checkout, "scripts/session.mjs"), "install-hooks"]);
@@ -103,7 +104,8 @@ setInterval(() => {}, 1000);
     }
     assert.fail(`Waited for ${what}. Launches: ${JSON.stringify(launches())}`);
   };
-  return { repo, start, startScript, launches, posts, read, until };
+  const queued = () => (existsSync(join(root, "queued.log")) ? readFileSync(join(root, "queued.log"), "utf8") : "");
+  return { repo, queued, start, startScript, launches, posts, read, until };
 }
 
 const CLAUDE_ARGS = ["/cistack:wake-up", "--agent", "cistack:coordinator"];
@@ -126,12 +128,20 @@ test("on a switch request the supervisor starts Codex's coordinator with wake-up
 });
 
 test("a hit limit stops the session and switches at once", async (t) => {
-  const p = await project(t, ["hit", "exit"], { claude: [40, 10] });
+  const p = await project(t, ["hit", "exit"], { claude: [95, 10] });
   const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
   assert.equal(code, 0, stderr);
   assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "codex"]);
   assert.equal(p.posts().length, 1);
-  assert.match(p.posts()[0].content, /^Claude ran out \(hit its limit, 5-hour usage last read 40%\)\. Codex takes over\./);
+  assert.match(p.posts()[0].content, /^Claude ran out \(hit its limit, 5-hour usage last read 95%\)\. Codex takes over\./);
+});
+
+test("a hit that no saved window explains holds the engine no longer than the 5-hour window, not until the weekly reset", async (t) => {
+  const p = await project(t, ["hit", "exit"], { claude: [40, 70], weeklyReset: soon + 5 * 24 * 60 * 60 });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.equal(p.read("engine.json").hit.claude.until, soon);
+  assert.match(p.posts()[0].content, /^Claude ran out \(hit its usage limit\)\. Codex takes over\. Claude resets an unknown time\.$/);
 });
 
 test("a hit limit switches nothing while Codex's hooks aren't approved: the session is left running", async (t) => {
@@ -176,4 +186,19 @@ test("start.sh hands the supervisor the Claude coordinator's flags when it start
   assert.equal(code, 0, stderr);
   const { args } = p.launches()[1];
   for (const flag of ["/cistack:wake-up", "cistack:coordinator", "--remote-control", "--permission-mode", "--plugin-dir"]) assert.ok(args.includes(flag), flag);
+});
+
+test("an idle Codex coordinator that had to wait is told when the limit has reset, with no engine to take over", async (t) => {
+  const p = await project(t, ["stay"], { codex: [95, 10], claude: [95, 10], codexReset: Math.floor(Date.now() / 1000) + 4 });
+  const { child, done } = p.start("codex", ...CLAUDE_ARGS);
+  await p.until(() => p.launches().length === 1, "the coordinator");
+  // What the SessionStart hook records.
+  writeFileSync(join(p.repo, ".cistack/codex-coordinator.json"), JSON.stringify({ session_id: "s-1" }));
+  assert.equal(p.queued(), "");
+  await p.until(() => p.queued().includes("Codex's limit has reset"), "the message");
+  assert.match(p.queued(), /--thread s-1/);
+  assert.equal(p.queued().match(/has reset/g).length, 1);
+  assert.equal(p.launches().length, 1);
+  child.kill("SIGTERM");
+  await done;
 });

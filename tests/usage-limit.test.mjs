@@ -58,6 +58,13 @@ test("the reset time is that of the window that is used up, the weekly one inclu
   assert.match(p.posts()[0].content, /6 Jan.*18:00 UTC/);
 });
 
+test("a window below the switch threshold isn't taken for the one that was hit: no reset time is given for it", async (t) => {
+  // The status line lags: it last saw both windows with room left, and the 5-hour one has since run out.
+  const p = await project(t, { usage: { fiveHour: { usedPercentage: 40, resetsAt: soon }, weekly: { usedPercentage: 70, resetsAt: later } } });
+  await p.run();
+  assert.equal(p.posts()[0].content, "Usage limit hit, resets at an unknown time");
+});
+
 test("with no saved usage, the notice says the reset time isn't known", async (t) => {
   const p = await project(t, { usage: null });
   await p.run();

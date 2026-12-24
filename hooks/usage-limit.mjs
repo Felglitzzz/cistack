@@ -10,16 +10,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rootOf } from "../scripts/lib/hook.mjs";
 import { appendCistack, cistackPath, readCistack, writeCistack } from "../scripts/lib/project.mjs";
-import { resetTime } from "../scripts/lib/usage.mjs";
+import { hitWindow, resetTime } from "../scripts/lib/usage.mjs";
 
 const discord = join(dirname(fileURLToPath(import.meta.url)), "../scripts/discord.mjs");
-
-// The reset time of the window that is used up: the fullest running one in the saved usage.
-function savedReset() {
-  const { fiveHour, weekly } = readCistack("usage.json");
-  const running = [fiveHour, weekly].filter((w) => w?.resetsAt * 1000 > Date.now());
-  return running.sort((a, b) => b.usedPercentage - a.usedPercentage || b.resetsAt - a.resetsAt)[0]?.resetsAt ?? null;
-}
 
 try {
   const event = JSON.parse(readFileSync(0, "utf8"));
@@ -28,7 +21,7 @@ try {
     process.chdir(root);
     // First, so the supervisor switches even when the post fails.
     writeCistack("limit-hit", { engine: "claude", at: new Date().toISOString() });
-    const resetsAt = savedReset();
+    const resetsAt = hitWindow("claude")?.resetsAt ?? null;
     const last = readCistack("limit-notice.json");
     const posted = resetsAt ? last.resetsAt === resetsAt : Date.now() - (last.at ?? 0) < 60 * 60 * 1000;
     if (!posted && readCistack("discord.json").webhooks?.cistack) {

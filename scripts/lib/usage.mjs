@@ -12,7 +12,7 @@ export const USAGE_FILES = { claude: "usage.json", codex: "codex-usage.json" };
 export const ENGINE_NAMES = { claude: "Claude", codex: "Codex" };
 
 const WINDOWS = [["fiveHour", "5-hour"], ["weekly", "weekly"]];
-// How long a hit counts when nothing saved says when it resets: the shorter window's length.
+// How long a hit counts when nothing saved says when its window resets: the shorter window's length.
 const UNKNOWN_HIT_SECONDS = 5 * 60 * 60;
 const now = () => Date.now() / 1000;
 
@@ -40,10 +40,21 @@ export function hitOf(engine) {
   return hit && hit.until > now() ? { ...hit, hit: true } : null;
 }
 
+// The window a hit used up, as far as the saved figures show: the fullest of those at or past the switch
+// threshold. One below it isn't taken for the one that ran out: the saved figures lag, and its reset could
+// be days away.
+export function hitWindow(engine) {
+  const threshold = switchAtNow();
+  return fullest(runningWindows(engine).filter((w) => w.usedPercentage >= threshold));
+}
+
 export function recordHit(engine) {
-  const seen = fullest(runningWindows(engine));
+  const seen = hitWindow(engine);
+  // With neither shown as used up, the engine is held no longer than the 5-hour window lasts. A weekly
+  // limit that was the one hit is hit again, and recorded again.
+  const fiveHour = runningWindows(engine).find((w) => w.window === "5-hour");
   const state = readCistack("engine.json");
-  const hit = { window: seen?.window ?? null, usedPercentage: seen?.usedPercentage ?? null, resetsAt: seen?.resetsAt ?? null, until: seen?.resetsAt ?? Math.ceil(now() + UNKNOWN_HIT_SECONDS) };
+  const hit = { window: seen?.window ?? null, usedPercentage: seen?.usedPercentage ?? null, resetsAt: seen?.resetsAt ?? null, until: seen?.resetsAt ?? fiveHour?.resetsAt ?? Math.ceil(now() + UNKNOWN_HIT_SECONDS) };
   writeCistack("engine.json", { ...state, hit: { ...state.hit, [engine]: hit } });
   return { ...hit, hit: true };
 }

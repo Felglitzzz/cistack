@@ -111,3 +111,17 @@ test("on Codex, a switch back to Claude is due when Codex is at the threshold an
   assert.equal(run.code, 0, run.stderr);
   assert.deepEqual([p.requested().from, p.requested().to], ["codex", "claude"]);
 });
+
+test("until returns once the running engine's limit has reset, so a waiting coordinator carries on", (t) => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3;
+  const p = project(t, { claude: { fiveHour: { usedPercentage: 95, resetsAt }, weekly: null }, models: false });
+  const run = p.run("until");
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(run.json, { due: true, engine: "claude" });
+  assert.ok(Date.now() / 1000 >= resetsAt, "not before the reset");
+});
+
+test("until returns at once when nothing holds the running engine", (t) => {
+  const p = project(t, { claude: usage(10, 10) });
+  assert.deepEqual(p.run("until").json, { due: true, engine: "claude" });
+});

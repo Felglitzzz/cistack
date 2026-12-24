@@ -9,11 +9,16 @@
 //     reviewer or QA run is recorded, no merge is in progress, the other engine can take over, and a
 //     supervisor is there to start it. Coders keep their entry until their ticket merges, so it is
 //     the coordinator who knows none of them is mid-step. `why` lists what stops it, in words.
+//   node scripts/switch.mjs until
+//     Returns, as {"due": true, "engine"}, when the running engine's limit has reset: at once when it
+//     is under its limit. Run it in the background when the other engine can't take over, so that
+//     work carries on after the reset.
 //   node scripts/switch.mjs request
 //     When `check` says due, leaves a switch request in .cistack/. The supervisor then ends this
 //     session, posts the switch and starts the other engine's coordinator with wake-up. Exit codes:
 //     0 requested, 4 refused (no supervisor: the coordinator was started some other way), 5 not now.
 
+import { setTimeout as sleep } from "node:timers/promises";
 import { die, refuse, wait } from "./lib/cli.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { otherEngine, takeoverProblem } from "./lib/engine-switch.mjs";
@@ -21,11 +26,21 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { alive, runningSupervisor, SWITCH_REQUEST } from "./lib/supervisor-state.mjs";
 import { ENGINE_NAMES, limitOf } from "./lib/usage.mjs";
 
-const USAGE = "usage: switch.mjs check | request";
+const USAGE = "usage: switch.mjs check | until | request";
 const [command, ...rest] = process.argv.slice(2);
-if (rest.length || !["check", "request"].includes(command)) die(USAGE);
+if (rest.length || !["check", "until", "request"].includes(command)) die(USAGE);
 
 const engine = runningEngine();
+
+if (command === "until") {
+  // Read again each half minute at most: newer figures, or a changed threshold, can end it sooner.
+  for (let limit = limitOf(engine); limit; limit = limitOf(engine)) {
+    await sleep(Math.min(Math.max((limit.until ?? limit.resetsAt) * 1000 - Date.now(), 100), 30_000));
+  }
+  console.log(JSON.stringify({ due: true, engine }));
+  process.exit(0);
+}
+
 const to = otherEngine(engine);
 const limit = limitOf(engine);
 const status = readCistack("status.json");

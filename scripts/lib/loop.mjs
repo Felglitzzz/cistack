@@ -20,7 +20,7 @@ import { otherEngine, switchLine, takeoverProblem } from "./engine-switch.mjs";
 import { takeBack } from "./inbox.mjs";
 import { appendCistack, cistackFolder, projectRoot, readCistack, writeCistack } from "./project.mjs";
 import { clearRestartRequest, forgetSupervisor, LIMIT_HIT, recordSupervisor, restartRequested, runningSupervisor, SWITCH_REQUEST, switchSignalled, takeSignal } from "./supervisor-state.mjs";
-import { forgetHits, hitOf, recordHit } from "./usage.mjs";
+import { forgetHits, hitOf, limitOf, recordHit } from "./usage.mjs";
 
 const POLL_MS = 250;
 // How often Codex's usage is read while it runs, and a switch that couldn't happen is tried again.
@@ -32,12 +32,26 @@ const discordScript = join(dirname(fileURLToPath(import.meta.url)), "../discord.
 // The terminal belongs to the coordinator's screen, so what goes wrong while it runs goes to a file.
 const log = (message) => appendCistack("supervisor.log", `${new Date().toISOString()} ${message}`);
 
+// Queues a message to the Codex coordinator. Resolves with whether it got there.
+async function tellCodex(message) {
+  try {
+    const { session_id: id } = readCistack("codex-coordinator.json");
+    if (!id) return false;
+    await promisify(execFile)("codex", ["queue", "--thread", id, "--message", message], { timeout: 10_000 });
+    return true;
+  } catch (error) {
+    log(`The coordinator couldn't be told: ${error.message}`);
+    return false;
+  }
+}
+
 // Watches for a reason to switch from `engine`: resolves with {from, to, window, usedPercentage, resetsAt, hit}
 // when there is one and the other engine can take over, else null.
 function switchWatch(engine, root) {
   let readAt = 0;
   let triedAt = 0;
   let refused = null;
+  let held = false;
   const able = async (to) => {
     const problem = await takeoverProblem(to, root);
     if (problem && problem !== refused) log(`No switch from ${engine}. ${problem}`);
@@ -58,6 +72,11 @@ function switchWatch(engine, root) {
       } catch (error) {
         log(`Codex's usage can't be read: ${error.message}`);
       }
+      // A Codex coordinator that had to wait is idle, and nothing of its own wakes it at the reset.
+      const limited = Boolean(limitOf(engine));
+      // Still held until the message gets there.
+      if (held && !limited) held = !(await tellCodex("Codex's limit has reset. Carry on with what had to wait."));
+      else held = limited;
     }
     const request = takeSignal(SWITCH_REQUEST);
     if (request?.from === engine && (await able(request.to))) return { ...request, requested: true };

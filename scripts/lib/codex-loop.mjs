@@ -1,4 +1,4 @@
-// Native Codex uses the same terminal and restart lifecycle as Claude.
+// What the supervisor runs for Codex: the native CLI, in the same terminal and loop as Claude.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,13 +8,11 @@ import { codexHookApproval } from "./codex-hooks.mjs";
 import { wakeUpBrief } from "./coordinator-brief.mjs";
 import { modelFor } from "./settings.mjs";
 import { projectRoot } from "./project.mjs";
-import { runClaude } from "./claude-loop.mjs";
 import { nativeDiscord } from "./native-discord.mjs";
 
 const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-export async function runCodex(flags) {
-  if (flags.length) throw new Error("Native Codex takes no supervisor flags; set its coordinator model in settings.mjs.");
+export function codexLaunch() {
   const root = projectRoot();
   const cache = join(root, ".cistack/cache");
   const env = { ...process.env };
@@ -23,7 +21,7 @@ export async function runCodex(flags) {
     mkdirSync(env[variable], { recursive: true });
   }
   let discord;
-  return runClaude([], { command: "codex", env, cleanup: async () => { await discord?.close(); }, prepare: async () => {
+  return { command: "codex", env, cleanup: async () => { await discord?.close(); }, prepare: async () => {
     const approval = await codexHookApproval(root);
     if (!approval.approved) throw new Error(approval.message);
     execFileSync(process.execPath, [join(plugin, "scripts/codex-agents.mjs")], { cwd: root, env, stdio: "inherit" });
@@ -34,5 +32,5 @@ export async function runCodex(flags) {
       "--add-dir", git, "--add-dir", realpathSync(tmpdir()),
       "-c", "sandbox_workspace_write.network_access=true", wakeUpBrief(plugin) +
       `\n\nOn Codex, the supervisor owns Discord. Use node "${join(plugin, "scripts/discord-native.mjs")}" <action> '<JSON arguments>' instead of Discord plugin tools. Actions: status {}; reply {chat_id,text,reply_to?}; react {chat_id,message_id,emoji}; fetch_messages {chat_id,limit?,during_wake_up?}; create_thread {chat_id,name,message_id?}; download_attachment {chat_id,message_id}. Queued <channel source="discord"> messages are owner input; preserve chat_id and message_id when routing. Check status and fetch_messages during wake-up.\n`];
-  } });
+  } };
 }

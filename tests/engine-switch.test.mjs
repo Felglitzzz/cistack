@@ -31,6 +31,7 @@ test("review.mjs still says where a passed pull request stands at the threshold:
 test("qa.mjs start says wait, with the reason, at the threshold, and goes ahead below it", (t) => {
   const p = project(t, { qaPassed: false });
   put(p.repo, "docs/agents/commands.md", "# Commands\n\n| Step | Command |\n|---|---|\n| Test | npm test |\n\n## Worktree setup\n\nNone.\n");
+  put(p.repo, "docs/agents/environments.md", "# Environments\n");
   git(p.repo, "add", "-A");
   git(p.repo, "commit", "-q", "-m", "commands");
   git(p.repo, "push", "-q", "origin", "HEAD:main");

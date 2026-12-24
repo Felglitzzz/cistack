@@ -48,6 +48,11 @@ export function recordHit(engine) {
   return { ...hit, hit: true };
 }
 
+export function forgetHits() {
+  const { hit, ...state } = readCistack("engine.json");
+  if (hit) writeCistack("engine.json", state);
+}
+
 // Why this engine can't take more work, as {window, usedPercentage, resetsAt, hit}, or null. Of two
 // windows past the threshold, the one that resets later holds the engine longer, so it is the one named.
 export function limitOf(engine) {

@@ -6,8 +6,8 @@
 #   --remote-control        answer permission prompts and questions in the Claude app
 #   --permission-mode auto  ask far less often (extra flags can override it)
 #   caffeinate -i           on macOS, no idle sleep (a closed lid still sleeps)
-#   supervisor.mjs          runs the coordinator, so it can restart itself when idle (ADR 0004), and on Codex
-#                           starts its native interactive CLI
+#   supervisor.mjs          runs the coordinator, so it can restart itself when idle (ADR 0004), and switches
+#                           engines at a usage limit (ADR 0009). On Codex it starts the native interactive CLI
 set -eu
 
 # Run from a cistack checkout, load that checkout rather than an installed copy.
@@ -69,7 +69,8 @@ fi
 # A project that has Discord set up but no project bot gets no Discord: falling back to the
 # machine-wide bot would log in with another project's token and hear its channels.
 # --channels takes a list, so it goes last. /cistack:wake-up has to come first.
-# Only Claude takes --channels: on Codex the coordinator's replies and what the owner types go through the terminal.
+# Only Claude takes --channels: on Codex the supervisor is connected as the bot. The Claude arguments are built on
+# either engine, because a switch to Claude starts it with them.
 unset DISCORD_STATE_DIR DISCORD_BOT_TOKEN
 if [ -f .cistack/discord/.env ]; then
   # The first line wins, as in the plugin. A quote would be read as part of the token, and
@@ -85,29 +86,25 @@ if [ -f .cistack/discord/.env ]; then
   unset DISCORD_BOT_TOKEN
   DISCORD_STATE_DIR="$PWD/.cistack/discord"
   export DISCORD_STATE_DIR
-  if [ "$engine" = claude ]; then
-    set -- "$@" --channels plugin:discord@claude-plugins-official
-  fi
+  set -- "$@" --channels plugin:discord@claude-plugins-official
 elif [ -f .cistack/discord.json ]; then
   echo "This project has Discord set up but no project bot, so Discord stays off. Run onboarding section E (/cistack:onboard) to give it one." >&2
 fi
-if [ "$engine" = claude ]; then
-  if grep -q '"name": *"cistack"' "$plugin/.claude-plugin/plugin.json" 2>/dev/null; then
-    set -- --plugin-dir "$plugin" "$@"
-  fi
-  # The model the owner chose for the coordinator, if they chose one. This reads the
-  # settings file directly: a copy of this script may have no cistack checkout beside it. Claude's models are
-  # under "models", and Codex's coordinator model, under "codexModels", is no Claude model.
-  if [ -f .cistack/settings.json ]; then
-    model=$(tr -d '\r\n' < .cistack/settings.json | sed -n 's/.*"models" *: *{\([^}]*\)}.*/\1/p' | sed -n 's/.*"coordinator" *: *"\([^"]*\)".*/\1/p' | head -n 1)
-    case "$model" in
-      "") ;;
-      opus | sonnet | haiku | fable) set -- --model "$model" "$@" ;;
-      *) echo "The coordinator's model in .cistack/settings.json is \"$model\". Use opus, sonnet, haiku or fable." >&2; exit 1 ;;
-    esac
-  fi
-  set -- /cistack:wake-up --agent cistack:coordinator --remote-control --permission-mode auto "$@"
+if grep -q '"name": *"cistack"' "$plugin/.claude-plugin/plugin.json" 2>/dev/null; then
+  set -- --plugin-dir "$plugin" "$@"
 fi
+# The model the owner chose for the coordinator, if they chose one. This reads the
+# settings file directly: a copy of this script may have no cistack checkout beside it. Claude's models are
+# under "models", and Codex's coordinator model, under "codexModels", is no Claude model.
+if [ -f .cistack/settings.json ]; then
+  model=$(tr -d '\r\n' < .cistack/settings.json | sed -n 's/.*"models" *: *{\([^}]*\)}.*/\1/p' | sed -n 's/.*"coordinator" *: *"\([^"]*\)".*/\1/p' | head -n 1)
+  case "$model" in
+    "") ;;
+    opus | sonnet | haiku | fable) set -- --model "$model" "$@" ;;
+    *) echo "The coordinator's model in .cistack/settings.json is \"$model\". Use opus, sonnet, haiku or fable." >&2; exit 1 ;;
+  esac
+fi
+set -- /cistack:wake-up --agent cistack:coordinator --remote-control --permission-mode auto "$@"
 
 # The supervisor (scripts/supervisor.mjs). On Claude it runs the coordinator in a loop: when the coordinator leaves a
 # restart request in .cistack/ and ends, it starts a new session with wake-up (ADR 0004). On Codex it holds the
@@ -133,7 +130,7 @@ if [ "$engine" = codex ]; then
     echo "Codex needs the supervisor: node, and the cistack plugin installed (/plugin install cistack --marketplace Felglitzzz/cistack) or this script run from a cistack checkout." >&2
     exit 1
   fi
-  set -- node "$supervisor" codex
+  set -- node "$supervisor" codex "$@"
 elif [ -n "$supervisor" ]; then
   set -- node "$supervisor" claude "$@"
 else

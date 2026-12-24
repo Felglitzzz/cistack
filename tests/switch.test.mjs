@@ -1,0 +1,113 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const fakeCodex = join(checkout, "tests/fakes/codex.mjs");
+const ROLES = ["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"];
+const soon = Math.floor(Date.now() / 1000) + 3600;
+const usage = (five, weekly) => ({ fiveHour: { usedPercentage: five, resetsAt: soon }, weekly: { usedPercentage: weekly, resetsAt: soon } });
+
+// A project running on Claude under a supervisor (this test's process), with Codex set up: a model for
+// each role, and cistack's hooks installed and approved in a stand-in `codex`.
+function project(t, { claude = usage(91, 10), codex = [5, 20], models = true, approved = true, supervisor = "claude", status = {}, reached = null } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-switch-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  execFileSync("git", ["init", "-q", repo]);
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/codex"), `#!/bin/sh\nexec "${process.execPath}" "${fakeCodex}" "$@"\n`);
+  chmodSync(join(root, "bin/codex"), 0o755);
+  const window = (percent) => ({ usedPercent: percent, resetsAt: soon });
+  const env = {
+    ...process.env,
+    PATH: `${join(root, "bin")}:${process.env.PATH}`,
+    FAKE_CODEX_TRUST: join(root, "trust.json"),
+    FAKE_CODEX_RATE_LIMITS: JSON.stringify({ rateLimits: { primary: window(codex[0]), secondary: window(codex[1]), rateLimitReachedType: reached } }),
+  };
+  const node = (args) => spawnSync(process.execPath, args, { cwd: repo, env, encoding: "utf8", timeout: 30000 });
+  const put = (file, value) => writeFileSync(join(repo, ".cistack", file), JSON.stringify(value));
+  mkdirSync(join(repo, ".cistack"));
+  put("usage.json", claude);
+  put("status.json", status);
+  if (models) put("settings.json", { codexModels: Object.fromEntries(ROLES.map((role) => [role, "big"])) });
+  if (supervisor) put("supervisor.json", { pid: process.pid, engine: supervisor });
+  assert.equal(node([join(checkout, "scripts/session.mjs"), "install-hooks"]).status, 0);
+  if (approved) assert.equal(node([fakeCodex, "approve"]).status, 0);
+  const run = (command) => {
+    const r = node([join(checkout, "scripts/switch.mjs"), command]);
+    return { code: r.status, stderr: r.stderr, json: r.status === 0 && r.stdout.startsWith("{") ? JSON.parse(r.stdout) : null };
+  };
+  const request = join(repo, ".cistack/switch-request");
+  return { repo, run, put, request, requested: () => JSON.parse(readFileSync(request, "utf8")) };
+}
+
+test("at the threshold with no agent running, check says a switch is due and request leaves the switch request", (t) => {
+  const p = project(t, { status: { agents: [{ name: "coder-1", role: "coder", issue: 4 }, { name: "advisor", role: "advisor" }] } });
+  const check = p.run("check");
+  assert.equal(check.code, 0, check.stderr);
+  assert.equal(check.json.due, true);
+  assert.deepEqual([check.json.engine, check.json.to], ["claude", "codex"]);
+  assert.equal(existsSync(p.request), false);
+
+  const run = p.run("request");
+  assert.equal(run.code, 0, run.stderr);
+  const { from, to, window, usedPercentage, resetsAt } = p.requested();
+  assert.deepEqual({ from, to, window, usedPercentage, resetsAt }, { from: "claude", to: "codex", window: "5-hour", usedPercentage: 91, resetsAt: soon });
+});
+
+test("below the threshold no switch is due", (t) => {
+  const p = project(t, { claude: usage(89, 89) });
+  assert.equal(p.run("check").json.due, false);
+  assert.equal(p.run("request").code, 5);
+  assert.equal(existsSync(p.request), false);
+});
+
+for (const [name, status, why] of [
+  ["a reviewer runs", { agents: [{ name: "reviewer-1", role: "reviewer", issue: 4 }] }, /reviewer-1/],
+  ["a QA run is going", { agents: [{ name: "qa-1", role: "qa", pr: 9 }] }, /qa-1/],
+  ["a merge is in progress", { merging: { pid: process.pid, pr: 9 } }, /merge/],
+]) {
+  test(`while ${name}, the switch waits`, (t) => {
+    const p = project(t, { status });
+    const run = p.run("request");
+    assert.equal(run.code, 5);
+    assert.match(run.stderr, why);
+    assert.equal(existsSync(p.request), false);
+  });
+}
+
+for (const [name, options, why] of [
+  ["Codex is past the threshold too", { codex: [5, 95] }, /Codex.*weekly usage 95%/],
+  ["Codex's hooks aren't approved", { approved: false }, /guard-merge/],
+  ["Codex isn't set up", { models: false }, /isn't set up/],
+  ["Codex says its limit is reached though neither window shows it", { reached: "workspace_member_credits_depleted" }, /limit is reached/],
+]) {
+  test(`when ${name}, there is no switch`, (t) => {
+    const p = project(t, options);
+    const run = p.run("request");
+    assert.equal(run.code, 5);
+    assert.match(run.stderr, why);
+    assert.equal(existsSync(p.request), false);
+  });
+}
+
+test("without a supervisor nothing could start the other engine, so the request is refused", (t) => {
+  const p = project(t, { supervisor: null });
+  const run = p.run("request");
+  assert.equal(run.code, 4);
+  assert.match(run.stderr, /start script/);
+});
+
+test("on Codex, a switch back to Claude is due when Codex is at the threshold and Claude isn't", (t) => {
+  const p = project(t, { claude: usage(10, 10), supervisor: "codex" });
+  p.put("engine.json", { engine: "codex" });
+  p.put("codex-usage.json", usage(10, 92));
+  const run = p.run("request");
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual([p.requested().from, p.requested().to], ["codex", "claude"]);
+});

@@ -106,6 +106,10 @@ Run a retro with the `cistack:retro` skill when the owner types `/cistack:retro`
 
 Agents never load lessons. Don't read `.cistack/lessons.json` yourself, and put no lesson in a brief, a message to an agent or a steering file. Only `scripts/lessons.mjs` and a retro read it. A lesson about cistack itself leaves the machine only as a draft issue the owner has read and approved, in the owner's own words.
 
+## Switching engines
+
+The team runs on one engine at a time, Claude Code or Codex (ADR 0009). When a script says to wait because the running engine is at its limit (exit code 5), and at the end of each turn in which you have started nothing, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/switch.mjs" check`. Start no coder, reviewer or QA run while it names a limit, and let the ones running finish their step. When `due` is true and none of your coders is mid-step (each has reported since you last sent it work), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/switch.mjs" request` and end your turn. The supervisor ends this session, clears `agents`, posts the switch through the `cistack` webhook (so you post nothing about it) and starts the other engine's coordinator with wake-up. When `due` is false because the other engine can't take over, tell the owner once what `why` says and keep answering them: work carries on after the reset. A limit that is hit before you can ask is the supervisor's to handle: it ends the session and switches by itself.
+
 ## Restarting when idle
 
 Your context grows all session, which spends the owner's usage faster on every turn and blurs older details (ADR 0004). While agents run you rely on Claude Code's own compaction. At the end of a turn in which you have started nothing, after answering the owner, merging a pull request or finishing a step, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/restart.mjs" check`. It prints `due: true` only when no agent is running, no merge is in progress and your context is past the restart size (300K tokens unless the owner set another with `settings.mjs set --restart-size`), and you were started through the start script. Then:
@@ -148,9 +152,10 @@ What the agent answers, it posts in the thread itself. When a ticket merges whil
 - `docs/agents/issue-tracker.md`: the board, its IDs, and how to read and move issues. `docs/agents/commands.md`, `environments.md` and `domain.md` hold the agreed commands, the environment slots and the domain-doc rules.
 - `.cistack/discord.json` (gitignored): the project's Discord channel and the other roles' webhooks.
 - `.cistack/discord/` (gitignored): the project bot's token (`.env`) and access list (`access.json`). Never open, read or print the `.env`.
-- `.cistack/settings.json` (gitignored): the owner's model per role for each engine (Claude's under `models`, Codex's under `codexModels`) and coder limit. Change it only with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set`, and only when the owner asks. A change applies from the next dispatch.
+- `.cistack/settings.json` (gitignored): the owner's model per role for each engine (Claude's under `models`, Codex's under `codexModels`) coder limit and switch threshold (`switchAt`, 90% unless set). Change it only with `node "${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs" set`, and only when the owner asks. A change applies from the next dispatch.
 - `.cistack/usage.json` (gitignored): the 5-hour and weekly usage, their reset times and your own context size, saved by the status line onboarding sets (`scripts/statusline.mjs`). Only read it; a missing file means no status line has run yet.
-- `.cistack/supervisor.json` and `.cistack/restart-request` (gitignored): the supervisor's own file while it runs, and your request to be restarted. Only `scripts/restart.mjs` writes the request.
+- `.cistack/codex-usage.json` (gitignored): the same two windows for Codex, saved while Codex runs or when a switch to it is judged.
+- `.cistack/supervisor.json` and `.cistack/restart-request` (gitignored): the supervisor's own file while it runs, and your request to be restarted. Only `scripts/restart.mjs` writes the request. `scripts/switch.mjs` writes `.cistack/switch-request` the same way.
 - `.cistack/lessons.json` (gitignored): the lessons and the drafts for the cistack repository. Only `scripts/lessons.mjs` reads it.
 - `.cistack/status.json` (gitignored): your working state, described below. `.cistack/overrides.json` holds the owner's overrides and `.cistack/refusals.log` the hooks' refusals.
 - GitHub (issues, pull requests, board) is the source of truth. When the status file disagrees with GitHub, GitHub wins.

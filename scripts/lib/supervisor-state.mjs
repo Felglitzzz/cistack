@@ -3,6 +3,9 @@
 //   supervisor.json     {pid, engine, startedAt}: there while a supervisor runs.
 //   restart-request     {requestedAt, contextTokens}: the coordinator's request to be restarted. The
 //                       supervisor removes it when it starts the new session.
+//   switch-request      {from, to, window, usedPercentage, resetsAt}: the coordinator's request to be
+//                       switched to the other engine (scripts/switch.mjs). The supervisor removes it.
+//   limit-hit           {engine, at}: a turn failed on the usage limit (hooks/usage-limit.mjs).
 
 import { existsSync, rmSync } from "node:fs";
 import { recordEngine } from "./engine.mjs";
@@ -42,3 +45,22 @@ export const restartRequested =() => existsSync(cistackPath(RESTART_REQUEST));
 export function clearRestartRequest() {
   rmSync(cistackPath(RESTART_REQUEST), { force: true });
 }
+
+export const SWITCH_REQUEST = "switch-request";
+export const LIMIT_HIT = "limit-hit";
+
+// Reads one of the signals above and removes it; null when there is none, or it can't be read.
+export function takeSignal(file) {
+  if (!existsSync(cistackPath(file))) return null;
+  let signal = null;
+  try {
+    signal = readCistack(file);
+  } catch {
+    // Half written or damaged: it is spent all the same.
+  }
+  rmSync(cistackPath(file), { force: true });
+  return signal;
+}
+
+// Whether a signal to switch is waiting.
+export const switchSignalled = () => [SWITCH_REQUEST, LIMIT_HIT].some((file) => existsSync(cistackPath(file)));

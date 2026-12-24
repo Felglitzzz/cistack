@@ -5,6 +5,8 @@
 - `codex-usage.mjs` reads Codex's 5-hour and weekly usage and reset times from the app-server and saves them in `.cistack/codex-usage.json` (#88).
 - Claude's `.cistack/usage.json` gains the weekly usage and its reset time (#88). Run `node scripts/statusline.mjs install` again after updating, so the status line's copy in `.cistack/` is current.
 - `session.mjs check-hooks` says whether cistack's Codex hooks are approved at their current version, and names the ones that aren't (#89). The supervisor's startup check is the same one.
+- A turn that fails on Claude Code's rate limit posts "Usage limit hit, resets at <time>" through a new `cistack` webhook (#50). Run `discord.mjs webhooks ensure` again to create it.
+- The engine switch (#96). At the switch threshold (90%, `settings.mjs set --switch-at`) of either window, the dispatch, review and QA scripts say wait, and the coordinator asks to be switched with `switch.mjs request`. A limit hit first switches at once. The supervisor starts the other engine's coordinator with wake-up, clears `agents` and posts one line through the `cistack` webhook. Copy `.cistack/start.sh` again after updating.
 
 ## 0.39.0
 

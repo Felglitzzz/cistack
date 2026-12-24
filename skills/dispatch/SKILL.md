@@ -9,6 +9,10 @@ One coder per ticket, and several coders at once, up to the owner's limit (`code
 
 The board's owner and number are in `docs/agents/issue-tracker.md`. A build the owner asked for (`cistack:build`) calls this skill for each ticket in its scope; while one is running, also post the one line its skill says for a ticket dispatched or blocked.
 
+## A fix ticket goes first
+
+A fix ticket the owner approved (published after a failed regression run, `cistack:qa-loop`) goes before any other waiting ticket, a running build's included. Dispatch it at once, before you start other tickets, and stop no running agent for it. `check` enforces this: for another ticket it exits 5 and names the fix ticket while that one can start, and keeps its shared resources and a coder place for it while it can't. Check and dispatch the fix ticket first; when no place is free it gets the next one.
+
 ## 1. Check the ticket
 
 When the owner names a spec, or no ticket, take the tickets in Todo in number order, and dispatch each one that passes this check, until the check says to wait.

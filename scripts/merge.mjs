@@ -74,6 +74,7 @@
 
 import { randomUUID } from "node:crypto";
 import { die, refuse, text } from "./lib/cli.mjs";
+import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardStatus } from "./lib/board.mjs";
@@ -441,11 +442,13 @@ function unmergedWork(root, pr, worktree, tip) {
 function recheck(pr, freed, opts) {
   const free = freed ? ` ${freed.coder}'s place${freed.resources.length ? ` and ${freed.resources.map((r) => `\`${r}\``).join(", ")}` : ""} ${freed.resources.length ? "are" : "is"} free, and` : "";
   const merged = `the merge of #${pr.issue} may have unblocked tickets`;
+  const fixes = waitingFixes().map((t) => `#${t.number}`).join(", ");
+  const first = fixes ? `An approved fix ticket goes first: run dispatch.mjs check for ${fixes} and dispatch it at once, before any other ticket. Stop no running agent for it. ` : "";
   // A running build chains: its scope, not what happened to be waiting, says which tickets to check.
   if (readCistack("status.json").build) {
-    return `A build is running, so work through it:${free} ${merged}. Follow the cistack:build skill: run \`build.mjs next --owner ${opts.owner} --project ${opts.project}\`, run dispatch.mjs check for each ticket in its \`todo\`, in order, and dispatch those that pass. When it says the build is complete, post its summary.`;
+    return `${first}A build is running, so work through it:${free} ${merged}. Follow the cistack:build skill: run \`build.mjs next --owner ${opts.owner} --project ${opts.project}\`, run dispatch.mjs check for each ticket in its \`todo\`, in order, and dispatch those that pass. When it says the build is complete, post its summary.`;
   }
-  return `Check the tickets that were waiting again:${free} ${merged}. Run dispatch.mjs check for each ticket in Todo that waited on the coder limit, a shared resource or this ticket, and dispatch those that pass.`;
+  return `${first}Check the tickets that were waiting again:${free} ${merged}. Run dispatch.mjs check for each ticket in Todo that waited on the coder limit, a shared resource or this ticket, and dispatch those that pass.`;
 }
 
 // The coordinator's offer of the teacher's walkthrough, made once per merge. Only a yes
@@ -527,7 +530,7 @@ function finish(pr, opts, root) {
     pendingLive: pendingConfirmations(),
     recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
-    notice: `Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`,
+    notice: [`Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`, ...failedRunWarnings()].join("\n"),
   };
 }
 

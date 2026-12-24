@@ -111,6 +111,21 @@ if (group === "api" && command === "graphql") {
     );
     out({ data: { repository: issues } });
   }
+  // Every open issue with what a fix ticket is told from.
+  if (query.startsWith("query OpenTickets")) {
+    const prs = (issue, includeClosed) => ({ nodes: (issue.closedBy ?? []).filter((pr) => includeClosed || pr.state !== "CLOSED").map(({ number, state }) => ({ number, state })) });
+    const nodes = (state.issues ?? [])
+      .filter((i) => (i.state ?? "OPEN") === "OPEN")
+      .map((i) => ({
+        number: i.number,
+        url: `https://github.com/acme/widgets/issues/${i.number}`,
+        body: i.body ?? "",
+        parent: i.parent ? { number: i.parent } : null,
+        blockedBy: { nodes: (i.blockedBy ?? []).map((n) => { const b = state.issues.find((x) => x.number === n); return { number: n, state: b.state ?? "OPEN", closedByPullRequestsReferences: prs(b, true) }; }) },
+        closedByPullRequestsReferences: prs(i, false),
+      }));
+    out({ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
+  }
   // Every open issue with how many of its sub-issues are closed, a page at a time.
   if (query.includes("subIssuesSummary")) {
     const nodes = state.issues
@@ -145,7 +160,7 @@ if (group === "api" && command === "graphql") {
     const find = (number) => state.issues.find((i) => i.number === number);
     const issue = find(variables.number);
     if (!issue || `${variables.owner}/${variables.name}` !== state.repo) die("GraphQL: Could not resolve to an Issue");
-    const references = ({ closedBy }, includeClosed) => ({ nodes: closedBy.filter((pr) => includeClosed || pr.state !== "CLOSED") });
+    const references = ({ closedBy = [] }, includeClosed) => ({ nodes: closedBy.filter((pr) => includeClosed || pr.state !== "CLOSED") });
     out({
       data: {
         repository: {

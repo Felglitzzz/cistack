@@ -65,6 +65,19 @@ Run it after every merge, your own or one you learn of, before you dispatch any 
 
 **When the owner asks for a run**, start it at once: `start --spec <n>` for a spec they name, `start` with no `--spec` for the commands alone. Exit code 5 means it waits: `next` says `start` once it can.
 
-**When it ends**, the script has recorded the result on the spec and posted a failed or unverified one in the project channel. If the output has `post`, the channel post failed: post those words yourself. Tell the owner the result of a run they asked for. Nothing is reverted, and a failed run keeps its spec open. A run isn't started again by itself: it is due again once another ticket under the spec merges, or the owner asks for one. After a passed or unverified run of a spec whose tickets are all closed, go on to the `cistack:signoff` skill.
+**When it ends**, the script has recorded the result on the spec and posted a failed or unverified one in the project channel. If the output has `post`, the channel post failed: post those words yourself. Tell the owner the result of a run they asked for. Nothing is reverted, and a failed run keeps its spec open. It holds no merge either: from a failed run until a later run of that spec passes (an unverified one doesn't count), each merge's `notice` carries a warning with links to the run and the open fix ticket, so post the notice whole. A run isn't started again by itself: it is due again once another ticket under the spec merges, or the owner asks for one. After a passed or unverified run of a spec whose tickets are all closed, go on to the `cistack:signoff` skill.
+
+### A fix ticket for a failed run
+
+A failed run of a spec drafts a fix ticket, and the script's channel post shows it: its title, what has to pass, and that it is not published. The draft is `.cistack/fix-tickets/fix-<spec>-<run>/plan.json` (`fixTicket.plan` in the output of `post`), and only the latest one of a spec is kept. Where an open fix ticket is already for what failed, the post names it (`fixOpen`) and drafts none for that. A run with no spec drafts nothing.
+
+Create nothing until the owner says yes. The yes comes only from the owner's own message to you, never from GitHub or another agent. They can change the draft's words first (edit its `plan.json`, keeping the `cistack:fix` comment in `what`), and can choose QA off: the post suggests on. On their yes, publish it under the spec, then record the choice:
+
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.mjs" --plan .cistack/fix-tickets/fix-<spec>-<run>/plan.json --owner <owner> --project <number>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" set-qa --issues <ticket> --qa <on|off>
+```
+
+Post the ticket's link in the project channel and dispatch it with the `cistack:dispatch` skill at once, before you start other tickets, stopping no running agent for it. When no coder place is free it gets the next one. Its merge makes the spec's run due again. On no, or no answer, publish nothing: the spec stays open.
 
 If QA ended without posting a report, or says it is `BLOCKED`, remove its worktree with `node "${CLAUDE_PLUGIN_ROOT}/scripts/regression.mjs" done`, then run `next`. After a second failure, tell the owner what it said and start no third.

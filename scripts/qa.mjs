@@ -28,7 +28,7 @@
 //     inside the worktree>"] or "noVideo": "<why>", and, for a ticket under a spec,
 //     "endToEnd": ["<which end-to-end tests you ran, and what happened>"] (empty when
 //     none). The full suite is then no agreed command of this run: it is the regression
-//     run's (scripts/regression.mjs). A ticket with no spec gets the full suite. Works out the result (passed,
+//     run's (scripts/regression.mjs). A fix for tests that failed in one is told to run them. A ticket with no spec gets the full suite. Works out the result (passed,
 //     failed or unverified), uploads the videos (to R2 when .cistack/r2.json is set up,
 //     else into the ticket thread), deletes the local files, posts the report on the
 //     pull request with their links and removes the worktree. A video that couldn't be
@@ -47,6 +47,7 @@ import { boardStatus } from "./lib/board.mjs";
 import { checkedNotes, die, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { isEndToEnd, setupFiles } from "./lib/docs.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
+import { covered } from "./lib/fix-ticket.mjs";
 import { readerRules } from "./lib/guard-notes.mjs";
 import { git } from "./lib/git.mjs";
 import { runningEngine } from "./lib/engine.mjs";
@@ -91,7 +92,10 @@ const LOCKFILES = new Set([
 function qaCommands(root, base, ticket) {
   const docs = agreed(root, base);
   const left = ticket.parent ? docs.steps.filter(isEndToEnd) : [];
-  return { ...docs, suite: left.map(({ command }) => command), steps: docs.steps.filter((row) => !left.includes(row)) };
+  // A fix for tests that failed there: they cover it, so QA is to run them.
+  const failed = left.length ? covered(ticket) : [];
+  const fixed = left.filter(({ step }) => failed.includes(step)).map(({ command }) => command);
+  return { ...docs, suite: left.map(({ command }) => command), fixed, steps: docs.steps.filter((row) => !left.includes(row)) };
 }
 
 const ticketOf = (pr) => ghJson(["issue", "view", String(pr.issue), "--json", "title,body,url,parent"]);
@@ -132,12 +136,15 @@ function videoBrief(issue) {
 
 const postCommand = (pr, worktree) => `node "${qaScript}" post --pr ${pr.number} --file ${join(worktree, REPORT_FILE)}`;
 
-function suiteLines(suite) {
+function suiteLines(suite, fixed) {
   if (!suite.length) return [];
+  const run = fixed.length
+    ? `The full end-to-end suite is left for the spec's regression run, but this ticket fixes tests that failed in one. Run the tests that failed, which its criteria name; where they can't be run apart from the suite, run ${ticked(fixed)}.`
+    : `The full end-to-end suite is left for the spec's regression run. Don't run the full suite, ${ticked(suite)}, and don't count leaving it out against the result. You may run the end-to-end tests that cover the ticket.`;
   return [
     "## End-to-end",
     "",
-    `The full end-to-end suite is left for the spec's regression run. Don't run the full suite, ${ticked(suite)}, and don't count leaving it out against the result. You may run the end-to-end tests that cover the ticket. List each one you ran, with what happened, in \`endToEnd\` in your report, or give \`[]\` when you ran none.`,
+    `${run} List each one you ran, with what happened, in \`endToEnd\` in your report, or give \`[]\` when you ran none.`,
     "",
   ];
 }
@@ -168,7 +175,7 @@ function brief({ pr, ticket, run, docs, list, files }) {
     "",
     auditLine(run.lockfiles, docs.audit),
     "",
-    ...suiteLines(docs.suite),
+    ...suiteLines(docs.suite, docs.fixed),
     ...environmentLines(docs.environment),
     "",
     ...videoBrief(pr.issue),

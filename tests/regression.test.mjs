@@ -11,7 +11,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../scripts/regression.mjs");
 const signoffScript = resolve(here, "../scripts/signoff.mjs");
 const dispatchScript = resolve(here, "../scripts/dispatch.mjs");
+const publishScript = resolve(here, "../scripts/publish.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
+const buildScript = resolve(here, "../scripts/build.mjs");
+const mergeScript = resolve(here, "../scripts/merge.mjs");
 
 const commandsDoc = [
   "# Commands",
@@ -120,7 +123,7 @@ function project(t, { shared = "none", tickets = [41, 42], qaOn = [] } = {}) {
       s.prs.push({ number, title: `Change ${number}`, state: "MERGED", url, base: "main", head: sha, headRefName: `ticket/${ticket}-x`, closes: [ticket], comments: [] });
       const issue = s.issues.find((i) => i.number === ticket);
       issue.state = "CLOSED";
-      issue.closedBy.push({ number, state: "MERGED", url });
+      (issue.closedBy ??= []).push({ number, state: "MERGED", url });
     });
     return sha;
   };
@@ -456,4 +459,245 @@ test("a coder with no shared resource doesn't hold a run back", async (t) => {
   p.merge(41);
   p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45 }] });
   assert.equal((await p.next()).action, "start");
+});
+
+const channel = async (t, p) => {
+  const discord = await startFakeDiscord();
+  t.after(discord.close);
+  put(p.repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { qa: discord.hookUrl({ id: "2", token: "hook" }) } }));
+  // Everything posted since the last call, as one text.
+  let read = 0;
+  return () => {
+    const posted = discord.requests.slice(read).map((r) => r.body.content).join("\n");
+    read = discord.requests.length;
+    return posted;
+  };
+};
+
+test("a failed run shows a drafted fix ticket in the project channel, naming what failed, and creates no issue", async (t) => {
+  const p = project(t);
+  const said = await channel(t, p);
+  p.merge(41);
+  p.merge(42);
+  const posted = await p.post(await p.start(), { "End-to-end": "failed", "41/C2": "failed", "Lint": "unverified" });
+  const message = said();
+  const draft = message.slice(message.indexOf("**Drafted fix ticket**"));
+  assert.match(draft, /not published/);
+  assert.match(draft, /spec #39/);
+  assert.match(draft, /End-to-end/);
+  assert.match(draft, /41\/C2/);
+  assert.match(draft, /Ticket 41 names it\./);
+  // Only what failed goes in the ticket.
+  assert.doesNotMatch(draft, /Lint|41\/C1/);
+  assert.match(posted.fixTicket.title, /#39.*End-to-end.*41\/C2/);
+  assert.equal(existsSync(posted.fixTicket.plan), true);
+  assert.equal(p.state().issues.length, 3);
+  assert.equal(p.state().calls.filter((c) => c.args[0] === "issue" && c.args[1] === "create").length, 0);
+});
+
+const board = () => ({
+  owner: "acme",
+  number: 7,
+  id: "PVT_7",
+  title: "widgets",
+  url: "https://github.com/users/acme/projects/7",
+  status: { id: "PVTSSF_7", options: ["Todo", "In Progress", "Done"].map((name, i) => ({ id: `opt${i}`, name })) },
+});
+
+// What the coordinator runs on the owner's yes.
+const publish = (p, fixTicket) => {
+  p.patchState((s) => s.projects.length || s.projects.push(board()));
+  return p.ok(p.runScript(publishScript, ["--plan", fixTicket.plan, "--owner", "acme", "--project", "7"]));
+};
+
+const failedRun = async (p, verdicts) => p.post(await p.start(), verdicts);
+
+test("on the owner's yes the draft is published under the failed spec, on the board in Todo, and can be dispatched", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  const { fixTicket } = await failedRun(p, { "End-to-end": "failed" });
+  const published = await publish(p, fixTicket);
+  const [{ number }] = published.tickets;
+  const issue = p.state().issues.find((i) => i.number === number);
+  assert.equal(issue.parent, 39);
+  assert.equal(issue.title, fixTicket.title);
+  // QA on the fix judges the tests that failed, not the full suite, so they are what is asked for.
+  assert.match(issue.body, /- \[ \] The tests that failed in the agreed End-to-end command pass: End-to-end output/);
+  assert.match(issue.body, /End-to-end output/);
+  assert.deepEqual(p.state().projects[0].items.map((i) => [i.url.split("/").at(-1), i.status]), [[String(number), "Todo"]]);
+  // The spec is not made again: the only issue created is the ticket.
+  assert.equal(p.state().issues.length, 4);
+
+  await p.ok(p.runScript(mergeScript, ["set-qa", "--issues", String(number), "--qa", "on"]));
+  await p.ok(p.runScript(dispatchScript, ["check", "--issue", String(number)]));
+  // Publishing again finds the same ticket.
+  await publish(p, fixTicket);
+  assert.equal(p.state().issues.length, 4);
+});
+
+test("merging the published fix makes the spec's run due again", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  const { fixTicket } = await failedRun(p, { "41/C1": "failed" });
+  const [{ number }] = (await publish(p, fixTicket)).tickets;
+  assert.equal((await p.next()).action, "none");
+  p.merge(number);
+  const next = await p.next();
+  assert.deepEqual([next.action, next.spec, next.prs], ["start", 39, [61, 62, number + 20]]);
+});
+
+test("a later failure of the same checks drafts no second ticket while one is open", async (t) => {
+  const p = project(t);
+  const said = await channel(t, p);
+  p.merge(41);
+  p.merge(42);
+  const first = await failedRun(p, { "End-to-end": "failed", "41/C1": "failed" });
+  const [{ number }] = (await publish(p, first.fixTicket)).tickets;
+  said();
+
+  const again = await failedRun(p, { "End-to-end": "failed" });
+  assert.equal(again.fixTicket, undefined);
+  assert.deepEqual(again.fixOpen, [number]);
+  const message = said();
+  assert.match(message, new RegExp(`Already open for this: #${number}`));
+  assert.doesNotMatch(message, /Drafted fix ticket/);
+
+  // Something new failing is drafted, without what the open ticket is for.
+  const more = await failedRun(p, { "End-to-end": "failed", Test: "failed" });
+  assert.deepEqual(more.fixOpen, [number]);
+  assert.match(more.fixTicket.title, /Test/);
+  assert.doesNotMatch(more.fixTicket.title, /End-to-end/);
+
+  // Once the ticket is closed, the same failure is drafted again.
+  p.patchState((s) => (s.issues.find((i) => i.number === number).state = "CLOSED"));
+  assert.match((await failedRun(p, { "End-to-end": "failed" })).fixTicket.title, /End-to-end/);
+});
+
+test("only the latest draft of a spec is kept, and a passed run drops it", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  const first = await failedRun(p, { Test: "failed" });
+  const second = await failedRun(p, { Lint: "failed" });
+  assert.equal(existsSync(first.fixTicket.plan), false);
+  assert.equal(existsSync(second.fixTicket.plan), true);
+  // An unverified run shows nothing fixed, so the draft stays.
+  await failedRun(p, { Lint: "unverified" });
+  assert.equal(existsSync(second.fixTicket.plan), true);
+  await failedRun(p);
+  assert.equal(existsSync(second.fixTicket.plan), false);
+});
+
+test("a failed run with no spec drafts no fix ticket", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  const posted = await p.post(await p.start(null), { Test: "failed" });
+  assert.equal(posted.fixTicket, undefined);
+  assert.doesNotMatch(posted.post, /fix ticket/i);
+});
+
+test("a fix ticket takes the shared resources the run needed", async (t) => {
+  const p = project(t, database);
+  p.merge(41);
+  const { fixTicket } = await failedRun(p, { Test: "failed" });
+  const [{ number }] = (await publish(p, fixTicket)).tickets;
+  assert.match(p.state().issues.find((i) => i.number === number).body, /## Shared resources\n\n- `database`/);
+});
+
+const hook = ["cleanup", "--pr", "61", "--owner", "acme", "--project", "7"];
+const notice = async (p) => {
+  p.patchState((s) => s.projects.length || s.projects.push(board()));
+  return (await p.ok(p.runScript(mergeScript, hook))).notice;
+};
+
+test("after a spec's run fails, the merge notice warns and links the run and its open fix ticket", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  assert.doesNotMatch(await notice(p), /Warning/);
+  const failed = await failedRun(p, { Test: "failed" });
+  assert.match(await notice(p), new RegExp(`Warning: the regression run of spec #39 failed and no later run has passed: <${failed.url}>\\. It has no open fix ticket`));
+  const [{ number, url }] = (await publish(p, failed.fixTicket)).tickets;
+  const warned = await notice(p);
+  assert.ok(warned.includes(failed.url), warned);
+  assert.ok(warned.includes(`Fix ticket: #${number} <${url}>`), warned);
+});
+
+test("an unverified run starts no warning and stops none: only a later passed run does", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  await failedRun(p, { Test: "unverified" });
+  assert.doesNotMatch(await notice(p), /Warning/);
+  const failed = await failedRun(p, { Test: "failed" });
+  assert.match(await notice(p), /Warning/);
+  // Unverified shows nothing fixed: the warning stays, with the failed run's link.
+  const unverified = await failedRun(p, { Test: "unverified" });
+  const warned = await notice(p);
+  assert.match(warned, /Warning/);
+  assert.ok(warned.includes(failed.url) && !warned.includes(unverified.url), warned);
+  await failedRun(p);
+  assert.doesNotMatch(await notice(p), /Warning/);
+});
+
+// A spec with a failed run, its published fix ticket, and two other tickets waiting.
+async function withFix(t, options, verdicts = { Test: "failed" }) {
+  const p = project(t, options);
+  p.merge(41);
+  const { fixTicket } = await failedRun(p, verdicts);
+  const [{ number }] = (await publish(p, fixTicket)).tickets;
+  dispatchable(p);
+  put(p.repo, ".cistack/qa-choices.json", JSON.stringify({ 41: "off", [number]: "on", 50: "on", 51: "on" }));
+  const check = (issue) => p.runScript(dispatchScript, ["check", "--issue", String(issue)]);
+  return { ...p, fix: number, check };
+}
+
+test("an approved fix ticket is dispatched before any other waiting ticket, and gets the next free place", async (t) => {
+  const p = await withFix(t, { tickets: [41] });
+  const held = await p.check(51);
+  assert.equal(held.code, 5, held.stderr);
+  assert.match(held.stderr, new RegExp(`#${p.fix} is an approved fix ticket`));
+  await p.ok(p.check(p.fix));
+
+  // No place is free: the others wait behind the fix, and the fix for a place.
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45 }, { name: "coder-2", role: "coder", issue: 46 }] });
+  assert.match((await p.check(51)).stderr, /approved fix ticket/);
+  assert.match((await p.check(p.fix)).stderr, /coder limit/);
+
+  // Once it has a coder, the others go again.
+  p.setStatus({ agents: [{ name: "coder-3", role: "coder", issue: p.fix }] });
+  await p.ok(p.check(51));
+});
+
+test("a fix ticket waiting for a shared resource keeps what it needs, and a coder place, and holds no other ticket", async (t) => {
+  const p = await withFix(t, { shared: "- `database`: the local Postgres\n- `browser`: the one browser", tickets: [41] });
+  p.patchState((s) => s.issues.push({ number: 52, title: "Browses", body: "## Shared resources\n\n- `browser`\n", parent: null, blockedBy: [], closedBy: [] }));
+  put(p.repo, ".cistack/qa-choices.json", JSON.stringify({ 41: "off", [p.fix]: "on", 50: "on", 51: "on", 52: "on" }));
+  p.setStatus({ agents: [{ name: "coder-1", role: "coder", issue: 45, resources: ["database"] }] });
+  // One place left, which is the fix's.
+  const held = await p.check(51);
+  assert.equal(held.code, 5, held.stderr);
+  assert.match(held.stderr, new RegExp(`next coder place is for the fix ticket #${p.fix}`));
+  p.setStatus({ agents: [] });
+  assert.match((await p.check(51)).stderr, /approved fix ticket/);
+  p.setStatus({ agents: [{ name: "qa-9", role: "qa", issue: 45, resources: ["database"] }] });
+  await p.ok(p.check(51));
+  // The resource the fix still waits for, and the free one it needs too.
+  assert.match((await p.check(50)).stderr, /needs `database`, which qa-9 has/);
+  assert.match((await p.check(52)).stderr, new RegExp(`needs \`browser\`, which the fix ticket #${p.fix} is waiting for`));
+});
+
+test("a running build that doesn't name the fix ticket lists it first", async (t) => {
+  const p = await withFix(t, { tickets: [41] });
+  p.patchState((s) => {
+    s.issues.find((i) => i.number === 51).parent = 39;
+    s.projects[0].items.push({ id: "PVTI_51", url: "https://github.com/acme/widgets/issues/51", status: "Todo" });
+  });
+  const flags = ["--owner", "acme", "--project", "7"];
+  const build = await p.ok(p.runScript(buildScript, ["start", ...flags, "--tickets", "51"]));
+  assert.deepEqual(build.todo.map((x) => [x.number, x.fix === true]), [[p.fix, true], [51, false]]);
+  assert.match(await notice(p), /Merged pull request #61/);
+  assert.match((await p.ok(p.runScript(mergeScript, hook))).recheck, new RegExp(`fix ticket goes first.*#${p.fix}`));
 });

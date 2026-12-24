@@ -23,6 +23,9 @@
 //     unverified), "evidence"}] (one per criterion in the brief), "notes": [{"where",
 //     "problem"}] (optional)}. Works out the result, comments it on the spec, posts a failed
 //     or unverified one in the project channel and removes the worktree. Nothing is reverted.
+//     A failed run of a spec also drafts a fix ticket under it, for what no open fix ticket
+//     is for (`fixTicket`, scripts/lib/fix-ticket.mjs), and publishes nothing. Merge notices
+//     warn from a failed run until a later run of the spec passes.
 //   node scripts/regression.mjs done
 //     For the coordinator: removes the worktree of a run that ended without reporting.
 //
@@ -36,6 +39,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { checkedNotes, die, noteLines, quoted, readInput, refuse, wait } from "./lib/cli.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
+import { draftFix, dropDrafts, openFixes, recordRun } from "./lib/fix-ticket.mjs";
 import { setupFiles } from "./lib/docs.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
@@ -234,7 +238,7 @@ function reportComment({ name, head, base, prs }, result, criteria, checks, note
 }
 
 // For the project channel, on a phone: links without previews, and only what didn't pass.
-function channelMessage({ head, base, spec, url }, result, criteria, checks) {
+function channelMessage({ head, base, spec, url }, result, criteria, checks, fix) {
   const failing = (entries) => entries.filter((e) => e.verdict !== "passed");
   const section = (title, lines) => (lines.length ? [`**${title}**`, ...lines, ""] : []);
   return [
@@ -244,7 +248,43 @@ function channelMessage({ head, base, spec, url }, result, criteria, checks) {
     ...section("Criteria", failing(criteria).map((c) => `- ${c.id} ${c.verdict}: ${quoted(c.criterion)}`)),
     ...(checks.length || criteria.length ? [] : ["No command is agreed, so nothing was checked.", ""]),
     "Nothing was reverted.",
+    ...fixLines(spec, fix),
   ].join("\n");
+}
+
+function fixLines(spec, { fixTicket, fixOpen = [] }) {
+  const open = fixOpen.map((n) => `#${n}`).join(", ");
+  return [
+    ...(fixOpen.length ? ["", `Already open for this: ${open}.`] : []),
+    ...(fixTicket
+      ? ["", `**Drafted fix ticket** under spec #${spec}, not published`, fixTicket.title, ...fixTicket.criteria.map((c) => `- ${c}`), "Suggested: QA on. Say yes to publish it."]
+      : []),
+  ];
+}
+
+// After a failed run of a spec, drafts a fix ticket for what no open one is for. Publishes
+// nothing: that takes the owner's yes.
+function draft(run, result, criteria, checks, report) {
+  const { spec } = run;
+  if (spec === null) return {};
+  if (result !== "failed") {
+    if (result === "passed") dropDrafts(spec);
+    return {};
+  }
+  const failed = { checks: checks.filter((c) => c.verdict === "failed"), criteria: criteria.filter((c) => c.verdict === "failed") };
+  const { open, uncovered } = openFixes(specIssue(spec), [...failed.checks.map((c) => c.step), ...failed.criteria.map((c) => c.id)]);
+  const fixOpen = open.length ? { fixOpen: open } : {};
+  if (!uncovered.length) {
+    dropDrafts(spec);
+    return fixOpen;
+  }
+  const fixTicket = draftFix({
+    run,
+    report,
+    checks: failed.checks.filter((c) => uncovered.includes(c.step)),
+    criteria: failed.criteria.filter((c) => uncovered.includes(c.id)),
+  });
+  return { fixTicket, ...fixOpen };
 }
 
 async function tellChannel(post) {
@@ -276,12 +316,14 @@ async function post(opts) {
   const result = verdicts.length ? resultOf(verdicts) : "unverified";
   const judged = criteria.map((c, i) => ({ ...c, ticket: run.criteria[i].ticket }));
   const url = spec === null ? null : record(run, reportComment(run, result, judged, checks, notes));
-  const told = result === "passed" ? {} : await tellChannel(channelMessage(run, result, judged, checks));
+  if (spec !== null) recordRun(spec, result, url);
+  const fix = draft(run, result, judged, checks, url);
+  const told = result === "passed" ? {} : await tellChannel(channelMessage(run, result, judged, checks, fix));
 
   if (existsSync(opts.file)) unlinkSync(opts.file);
   const worktreeRemoved = removeWorktree(root, run.worktree);
   if (worktreeRemoved) forget();
-  return { spec, head, result, url, ...told, worktreeRemoved };
+  return { spec, head, result, url, ...fix, ...told, worktreeRemoved };
 }
 
 function forget() {

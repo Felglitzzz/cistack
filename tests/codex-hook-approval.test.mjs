@@ -27,6 +27,14 @@ function project(t) {
     install: () => assert.equal(node([join(checkout, "scripts/session.mjs"), "install-hooks"]).status, 0),
     // What the owner does on Codex's /hooks screen: trust every hook as it is now.
     approve: () => assert.equal(node([fakeCodex, "approve"]).status, 0),
+    remind: (extra) => node([join(checkout, "scripts/session.mjs"), "remind-hooks"], extra),
+    // Codex set up in this project: a model for each role.
+    setUp: () => {
+      mkdirSync(join(repo, ".cistack"), { recursive: true });
+      const codexModels = Object.fromEntries(["coordinator", "coder", "reviewer", "qa", "advisor", "teacher"].map((role) => [role, "big"]));
+      writeFileSync(join(repo, ".cistack/settings.json"), JSON.stringify({ codexModels }));
+    },
+    read: () => readFileSync(file, "utf8"),
     check: (extra) => node([join(checkout, "scripts/session.mjs"), "check-hooks"], extra),
     // Rewrites the installed hooks.json.
     edit: (change) => {
@@ -123,4 +131,40 @@ test("installed hooks in a project Codex doesn't trust are reported as not loade
   assert.equal(run.status, 4, run.stderr);
   assert.match(run.stdout, /trust the project/i);
   assert.doesNotMatch(run.stdout, /No cistack hooks are installed/);
+});
+
+test("in a project with no Codex set up, or with its hooks approved, there is nothing to remind the owner of", (t) => {
+  const p = project(t);
+  assert.deepEqual([p.remind().status, p.remind().stdout], [0, ""]);
+  p.setUp();
+  p.install();
+  p.approve();
+  assert.deepEqual([p.remind().status, p.remind().stdout], [0, ""]);
+});
+
+test("after a cistack update changes a hook, the reminder installs the new one and says to approve it again", (t) => {
+  const p = project(t);
+  p.setUp();
+  p.install();
+  // What an older version of cistack installed, and the owner approved.
+  p.edit((hooks) => { hooks.PreToolUse[1].hooks[0].command = 'node "/cache/cistack/0.1.0/hooks/guard-push.mjs"'; });
+  p.approve();
+  const run = p.remind();
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /approving again.*guard-push/);
+  assert.match(run.stdout, /run `codex` in .*repo.* open \/hooks/);
+  assert.deepEqual(named(run.stdout), ["guard-push"]);
+  assert.doesNotMatch(p.read(), /0\.1\.0/);
+});
+
+test("installing the hooks keeps the owner's own, and installing again changes nothing", (t) => {
+  const p = project(t);
+  p.write({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo mine" }] }], Stop: [{ hooks: [{ type: "command", command: "echo done" }] }] } });
+  p.install();
+  const first = p.read();
+  assert.match(first, /echo mine/);
+  assert.match(first, /echo done/);
+  assert.match(first, /guard-merge/);
+  p.install();
+  assert.equal(p.read(), first);
 });

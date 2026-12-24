@@ -19,6 +19,8 @@ You are starting a session as the coordinator, with no memory of earlier ones. W
 
   Otherwise report Discord as not connected, say what is missing, then carry on, reporting in the terminal only. Post nothing to Discord, not even through a webhook. To change who can reach the project bot, the owner edits `.cistack/discord/access.json`, not `/discord:access`.
 
+Then, where Codex is set up, check its hooks: `node "${CLAUDE_PLUGIN_ROOT}/scripts/session.mjs" remind-hooks`. It prints nothing when there is nothing to do, including in a project with no Codex set up. When it prints a message (a cistack update changed a hook, say), the owner has to approve the hooks in Codex again: put the message in step 5's report, word for word, so it reaches them in the project channel. If it fails, say so in the report and carry on.
+
 ## 2. Reconcile with GitHub
 
 Read `.cistack/status.json`; a missing file means an empty state. Then read GitHub:
@@ -66,7 +68,7 @@ Leave out anything empty. A quiet project gets a one-line "Nothing in progress. 
 
 Write the reconciled `.cistack/status.json`.
 
-**Messages from the gap.** You may have been restarted (by the start script's supervisor when your context grew large, or by the owner with `/clear`), and the owner's messages sent in between never reached you. When Discord is connected, read the project channel and each ticket thread in the status file's `threads` and `grilling` with the Discord plugin's `fetch_messages` (the latest 20 of each is enough). The owner's messages after the last message anyone else posted there (you, a role's webhook) were never answered. A notice from the `cistack` webhook (a hit usage limit, an engine switch) answers nothing: skip it when you look for the last one. Once the report is posted, handle each one, oldest first, as if it had just arrived: the routing, the grilling and the advisor's wait in your instructions all apply. Then say in one line which you answered. Say nothing when there are none. A message that an agent's thread reply already answered is not one: the last post there is not the owner's.
+**Messages from the gap.** You may have been restarted (by the start script's supervisor when your context grew large, or by the owner with `/clear`), and the owner's messages sent in between never reached you. When Discord is connected, read the project channel and each ticket thread in the status file's `threads` and `grilling` with the Discord plugin's `fetch_messages` (the latest 20 of each is enough). The owner's messages after the last message anyone else posted there (you, a role's webhook) were never answered. A notice from the `cistack` webhook (a hit usage limit, an engine switch, paused work) answers nothing: skip it when you look for the last one. Once the report is posted, handle each one, oldest first, as if it had just arrived: the routing, the grilling and the advisor's wait in your instructions all apply. Then say in one line which you answered. Say nothing when there are none. A message that an agent's thread reply already answered is not one: the last post there is not the owner's.
 
 ## 6. Start with a first spec
 

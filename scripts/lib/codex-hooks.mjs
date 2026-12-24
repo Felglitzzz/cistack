@@ -3,7 +3,7 @@
 // event carries its role in agent_type. A hook's command names the plugin by its absolute path: Codex
 // gives a project hook no ${CLAUDE_PLUGIN_ROOT}.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { askAppServer } from "./codex-rpc.mjs";
@@ -30,6 +30,23 @@ export function codexHooks() {
   };
 }
 
+// Writes cistack's hooks into the project's .codex/hooks.json, in place of any it put there before and after
+// the owner's own, which stay. Returns the file.
+export function installCodexHooks(root) {
+  const file = join(root, ".codex", "hooks.json");
+  const saved = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  const ours = codexHooks().hooks;
+  const names = new Set(expectedHooks().map((hook) => hook.name));
+  const hooks = { ...saved.hooks };
+  for (const event of Object.keys(hooks)) {
+    hooks[event] = hooks[event].map((group) => ({ ...group, hooks: group.hooks.filter((hook) => !names.has(hook.statusMessage)) })).filter((group) => group.hooks.length);
+  }
+  for (const [event, groups] of Object.entries(ours)) hooks[event] = [...(hooks[event] ?? []), ...groups];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...saved, hooks }, null, 2) + "\n");
+  return file;
+}
+
 // cistack's hooks as Codex lists them: the event in camel case, the matcher a string.
 const expectedHooks = () =>
   Object.entries(codexHooks().hooks).flatMap(([event, groups]) =>
@@ -45,7 +62,8 @@ function namesCistackHooks(file, names) {
   }
 }
 
-// Whether Codex trusts cistack's hooks at their current version, as {approved, message}. It asks Codex for
+// Whether Codex trusts cistack's hooks at their current version, as {approved, message}, with `stale` true when
+// an older version of them is installed. It asks Codex for
 // its own trust decisions (what its /hooks screen shows) through a short-lived app-server: no thread is
 // started and no hook runs. Codex trusts a hook's definition (event, matcher, command), so a hook needs
 // approving again when that changes. A definition that isn't the current one isn't approved, however trusted.
@@ -78,5 +96,5 @@ export async function codexHookApproval(root) {
     [problems.untrusted, (which) => `Not approved yet in Codex /hooks: ${which}.`],
     [problems.disabled, (which) => `Turned off in Codex /hooks: ${which}.`],
   ].filter(([which]) => which.length).map(([which, line]) => line(which.join(", ")));
-  return lines.length ? no(...lines) : { approved: true, message: "cistack's Codex hooks are approved." };
+  return lines.length ? { ...no(...lines), stale: problems.stale.length > 0 } : { approved: true, message: "cistack's Codex hooks are approved." };
 }

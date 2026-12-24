@@ -579,3 +579,12 @@ test("with the running engine's usage at or past the threshold, check and start 
   }
   assert.equal(existsSync(join(p.repo, ".worktrees/ticket-41")), false);
 });
+
+test("while a switch the owner asked for is waiting, no new coder starts", (t) => {
+  const p = project(t);
+  put(p.repo, ".cistack/switch-wanted", JSON.stringify({ from: "claude", to: "codex" }));
+  const { code, stderr } = p.start(41);
+  assert.equal(code, 5);
+  assert.match(stderr, /asked to switch to Codex/);
+  assert.equal(worktrees(p.repo), 1);
+});

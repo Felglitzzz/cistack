@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.41.0
+
+- Both engines out (#97). When the engine that runs out has nothing to hand over to (the other is at its limit, isn't set up or its Codex hooks aren't approved), the supervisor ends the session, posts one notice with the reason and the reset times, and starts a coordinator with wake-up as soon as either engine can carry on. `switch.mjs check` is now due in that case too.
+- At wake-up the coordinator runs `session.mjs remind-hooks` and tells the owner when cistack's Codex hooks need approving again (#97). `session.mjs install-hooks` keeps the owner's own hooks in `.codex/hooks.json`.
+- "switch to codex" and "switch to claude" in the project channel switch engines by hand, once nothing is running (#98): `switch.mjs ask --to <engine>`.
+- Onboarding has a Codex section (#99), with `codex-setup.mjs check | install | models`.
+- Approve cistack's hooks again in Codex `/hooks` after updating.
+
 ## 0.40.0
 
 - `codex-usage.mjs` reads Codex's 5-hour and weekly usage and reset times from the app-server and saves them in `.cistack/codex-usage.json` (#88).

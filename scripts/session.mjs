@@ -1,28 +1,33 @@
 #!/usr/bin/env node
 // Inspect the running engine, install native Codex hooks and tell whether Codex trusts them.
 //
-// Usage: node session.mjs engine | hooks | install-hooks | check-hooks
+// Usage: node session.mjs engine | hooks | install-hooks | check-hooks | remind-hooks
 //
 // check-hooks prints whether cistack's Codex hooks are approved at their current version, and which aren't.
+// remind-hooks is for the coordinator: in a project with Codex set up (a Codex model is set) whose hooks need
+// approving, say after a cistack update, it installs the current ones and prints what to tell the owner. It
+// prints nothing otherwise.
 //
 // Exit codes: 0 ok (check-hooks: approved), 1 usage or setup error, 2 Codex didn't answer, 4 not approved.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { die } from "./lib/cli.mjs";
-import { codexHookApproval, codexHooks } from "./lib/codex-hooks.mjs";
+import { codexHookApproval, codexHooks, installCodexHooks } from "./lib/codex-hooks.mjs";
 import { runningEngine } from "./lib/engine.mjs";
 import { projectRoot } from "./lib/project.mjs";
+import { readSettings } from "./lib/settings.mjs";
 
-const USAGE = "usage: session.mjs engine | hooks | install-hooks | check-hooks";
+const USAGE = "usage: session.mjs engine | hooks | install-hooks | check-hooks | remind-hooks";
 const [command, ...args] = process.argv.slice(2);
 if (command === "engine" && !args.length) {
   console.log(runningEngine());
 } else if (command === "hooks" && !args.length) {
   console.log(JSON.stringify(codexHooks(), null, 2));
 } else if (command === "install-hooks" && !args.length) {
-  const file = join(projectRoot(), ".codex", "hooks.json");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(codexHooks(), null, 2) + "\n");
+  let file;
+  try {
+    file = installCodexHooks(projectRoot());
+  } catch (error) {
+    die(`Codex's hooks weren't installed, and .codex/hooks.json is unchanged: ${error.message}`);
+  }
   console.log(file);
   console.log(
     [
@@ -43,6 +48,22 @@ if (command === "engine" && !args.length) {
   }
   console.log(approval.message);
   process.exitCode = approval.approved ? 0 : 4;
+} else if (command === "remind-hooks" && !args.length) {
+  if (!readSettings().codexModels) process.exit(0);
+  const root = projectRoot();
+  let approval;
+  try {
+    approval = await codexHookApproval(root);
+    if (approval.stale) {
+      installCodexHooks(root);
+      approval = await codexHookApproval(root);
+    }
+  } catch (error) {
+    die(`Codex's hook approvals can't be read: ${error.message}`, 2);
+  }
+  if (!approval.approved) {
+    console.log(`cistack's Codex hooks need your approval, or Codex can't start or take over.\n${approval.message}\nTo approve, run \`codex\` in ${root} and open /hooks.`);
+  }
 } else {
   die(USAGE);
 }

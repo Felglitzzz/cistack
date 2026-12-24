@@ -7,6 +7,7 @@ import { wait } from "./cli.mjs";
 import { runningEngine } from "./engine.mjs";
 import { readCistack, writeCistack } from "./project.mjs";
 import { switchAtNow } from "./settings.mjs";
+import { wantedFrom } from "./supervisor-state.mjs";
 
 export const USAGE_FILES = { claude: "usage.json", codex: "codex-usage.json" };
 export const ENGINE_NAMES = { claude: "Claude", codex: "Codex" };
@@ -78,11 +79,16 @@ export const describeLimit = ({ window, usedPercentage, hit }) => {
   return usedPercentage === null ? "hit its usage limit" : `hit its limit, ${window} usage last read ${usedPercentage}%`;
 };
 
-// Stops a script that is about to start an agent when the running engine is at its limit (exit 5).
+// Stops a script that is about to start an agent when the running engine is at its limit, or a switch the
+// owner asked for is waiting for the agents to end (exit 5).
 export function waitIfAtLimit(what) {
   const engine = runningEngine();
   const limit = limitOf(engine);
-  if (!limit) return;
+  if (!limit) {
+    const to = wantedFrom(engine);
+    if (to) wait(`The owner asked to switch to ${ENGINE_NAMES[to]}, so no new ${what} starts until then. Let running agents finish their step, then run \`switch.mjs check\`.`);
+    return;
+  }
   const name = ENGINE_NAMES[engine];
   wait(`${name} is at its limit (${describeLimit(limit)}; resets ${resetTime(limit.resetsAt)}), so no new ${what} starts on ${name}. Let running agents finish their step, then run \`switch.mjs check\`.`);
 }

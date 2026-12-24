@@ -64,3 +64,15 @@ test("the coordinator's instructions send the advisor and the teacher through th
   assert.ok(coordinator.includes("docs/engine-steps.md"));
   assert.match(coordinator, /On Codex the teacher posts a GitHub comment/);
 });
+
+test("at wake-up the coordinator reminds the owner to approve Codex's hooks again", () => {
+  const wakeUp = read("skills/wake-up/SKILL.md");
+  assert.match(wakeUp, /session\.mjs" remind-hooks/);
+  assert.match(wakeUp, /project channel/);
+});
+
+test("the coordinator takes the owner's \"switch to\" message from the project channel", () => {
+  const coordinator = read("agents/coordinator.md");
+  assert.match(coordinator, /"switch to codex" or "switch to claude"/);
+  assert.match(coordinator, /switch\.mjs" ask --to/);
+});

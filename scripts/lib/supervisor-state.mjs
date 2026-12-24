@@ -5,6 +5,8 @@
 //                       supervisor removes it when it starts the new session.
 //   switch-request      {from, to, window, usedPercentage, resetsAt}: the coordinator's request to be
 //                       switched to the other engine (scripts/switch.mjs). The supervisor removes it.
+//   switch-wanted       {from, to}: a switch the owner asked for, waiting until nothing runs. While it is there
+//                       no coder, reviewer or QA run starts. The supervisor removes it when it switches.
 //   limit-hit           {engine, at}: a turn failed on the usage limit (hooks/usage-limit.mjs).
 
 import { existsSync, rmSync } from "node:fs";
@@ -48,6 +50,7 @@ export function clearRestartRequest() {
 
 export const SWITCH_REQUEST = "switch-request";
 export const LIMIT_HIT = "limit-hit";
+export const SWITCH_WANTED = "switch-wanted";
 
 // Reads one of the signals above and removes it; null when there is none, or it can't be read.
 export function takeSignal(file) {
@@ -64,3 +67,11 @@ export function takeSignal(file) {
 
 // Whether a signal to switch is waiting.
 export const switchSignalled = () => [SWITCH_REQUEST, LIMIT_HIT].some((file) => existsSync(cistackPath(file)));
+
+export const dropWanted = () => rmSync(cistackPath(SWITCH_WANTED), { force: true });
+
+// The engine a hand switch from `engine` waits to go to, or null.
+export const wantedFrom = (engine) => {
+  const { from, to } = readCistack(SWITCH_WANTED);
+  return from === engine ? to : null;
+};

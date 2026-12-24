@@ -18,11 +18,11 @@ const window = (percent, resetsAt = soon) => ({ usedPercent: percent, resetsAt }
 // both engines' coordinators. Each launch is logged with its engine and arguments, then does what the
 // next entry of `plan` says:
 //   "exit"   end, as when the owner ends the session
-//   "hit-then-exit"  hit the limit, and a second later end
 //   "stay"   run until signalled
 //   "hit"    fail a turn on the usage limit (hooks/usage-limit.mjs's signal), and stay
+//   "hand"   leave the request of a switch the owner asked for, and stay
 //   "switch" do what the coordinator does at the threshold: run switch.mjs request, and stay
-async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon } = {}) {
+async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon, claudeReset = soon, models = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-supervisor-switch-")));
   const children = [];
   t.after(() => {
@@ -45,15 +45,8 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ engine, args }) + "\\n")
 const step = ${JSON.stringify(plan)}[launches.length] ?? "exit";
 if (step === "exit") process.exit(0);
 process.on("SIGTERM", () => process.exit(0));
-if (step === "hit-then-exit") {
-  writeFileSync(".cistack/limit-hit", JSON.stringify({ engine }));
-  // By the time the owner ends it, Codex could take over.
-  setTimeout(() => {
-    execFileSync(process.execPath, [${JSON.stringify(fakeCodex)}, "approve"]);
-    process.exit(0);
-  }, 1000);
-}
 if (step === "hit") writeFileSync(".cistack/limit-hit", JSON.stringify({ engine }));
+if (step === "hand") writeFileSync(".cistack/switch-request", JSON.stringify({ from: engine, to: engine === "claude" ? "codex" : "claude", hand: true }));
 if (step === "switch") execFileSync(process.execPath, [${JSON.stringify(join(checkout, "scripts/switch.mjs"))}, "request"]);
 // A supervisor killed by a failing test leaves no coordinator behind to keep the test run open.
 setInterval(() => process.ppid === 1 && process.exit(1), 1000);
@@ -77,8 +70,8 @@ setInterval(() => process.ppid === 1 && process.exit(1), 1000);
   const put = (file, value) => writeFileSync(join(repo, ".cistack", file), JSON.stringify(value));
   mkdirSync(join(repo, ".cistack"));
   put("discord.json", { channelId: "1", webhooks: { cistack: discord.hookUrl({ id: "9", token: "t9" }) } });
-  put("settings.json", { codexModels: Object.fromEntries(ROLES.map((role) => [role, "big"])) });
-  put("usage.json", { fiveHour: { usedPercentage: claude[0], resetsAt: soon }, weekly: { usedPercentage: claude[1], resetsAt: weeklyReset } });
+  if (models) put("settings.json", { codexModels: Object.fromEntries(ROLES.map((role) => [role, "big"])) });
+  put("usage.json", { fiveHour: { usedPercentage: claude[0], resetsAt: claudeReset }, weekly: { usedPercentage: claude[1], resetsAt: weeklyReset } });
   put("status.json", status);
   const setup = (args) => assert.equal(spawnSync(process.execPath, args, { cwd: repo, env }).status, 0);
   setup([join(checkout, "scripts/session.mjs"), "install-hooks"]);
@@ -105,7 +98,8 @@ setInterval(() => process.ppid === 1 && process.exit(1), 1000);
     assert.fail(`Waited for ${what}. Launches: ${JSON.stringify(launches())}`);
   };
   const queued = () => (existsSync(join(root, "queued.log")) ? readFileSync(join(root, "queued.log"), "utf8") : "");
-  return { repo, queued, start, startScript, launches, posts, read, until };
+  const approve = () => setup([fakeCodex, "approve"]);
+  return { repo, approve, queued, start, startScript, launches, posts, read, until };
 }
 
 const CLAUDE_ARGS = ["/cistack:wake-up", "--agent", "cistack:coordinator"];
@@ -146,18 +140,6 @@ for (const [five, weekly] of [[70, 20], [40, 70]]) {
   });
 }
 
-test("a hit limit switches nothing while Codex's hooks aren't approved: the session is left running", async (t) => {
-  const p = await project(t, ["hit"], { approved: false });
-  const { child, done } = p.start("claude", ...CLAUDE_ARGS);
-  await p.until(() => p.launches().length === 1, "the coordinator");
-  await sleep(1500);
-  assert.equal(child.exitCode, null);
-  assert.deepEqual(p.launches().map((l) => l.engine), ["claude"]);
-  assert.equal(p.posts().length, 0);
-  child.kill("SIGTERM");
-  await done;
-});
-
 test("while Codex runs, a limit it reports reached switches to Claude, with the flags Claude was to start with", async (t) => {
   const p = await project(t, ["stay", "exit"], { codex: [3, 100], claude: [10, 10] });
   const { code, stderr } = await p.start("codex", ...CLAUDE_ARGS, "--model", "opus").done;
@@ -173,13 +155,6 @@ test("an older start script that hands Codex's supervisor no Claude flags still 
   const { code, stderr } = await p.start("codex").done;
   assert.equal(code, 0, stderr);
   assert.deepEqual(p.launches()[1].args.slice(0, 3), CLAUDE_ARGS);
-});
-
-test("an owner ending the session after a hit that couldn't switch ends the supervisor: nothing is switched behind them", async (t) => {
-  const p = await project(t, ["hit-then-exit"], { approved: false });
-  const { code } = await p.start("claude", ...CLAUDE_ARGS).done;
-  assert.equal(code, 0);
-  assert.equal(p.launches().length, 1);
 });
 
 test("start.sh hands the supervisor the Claude coordinator's flags when it starts on Codex, for the switch", async (t) => {
@@ -203,4 +178,111 @@ test("an idle Codex coordinator that had to wait is told when the limit has rese
   assert.equal(p.launches().length, 1);
   child.kill("SIGTERM");
   await done;
+});
+
+const inSeconds = (seconds) => Math.floor(Date.now() / 1000) + seconds;
+
+// A paused supervisor: the first coordinator has ended, the notice is posted, and none has started since.
+async function paused(p, t) {
+  const run = p.start("claude", ...CLAUDE_ARGS);
+  await p.until(() => p.posts().length === 1, "the notice");
+  await sleep(800);
+  assert.equal(run.child.exitCode, null, "the supervisor keeps running");
+  assert.equal(p.launches().length, 1, "no coordinator starts");
+  return run;
+}
+async function stop({ child, done }) {
+  child.kill("SIGTERM");
+  return done;
+}
+
+test("with both engines at the threshold the supervisor posts one notice with both reset times and starts no coordinator", async (t) => {
+  const p = await project(t, ["switch"], { codex: [5, 95], codexReset: Date.UTC(2099, 0, 3, 7, 15) / 1000, status: { agents: [{ name: "advisor", role: "advisor" }] } });
+  const run = await paused(p, t);
+  const [{ username, content }] = p.posts();
+  assert.equal(username, "cistack");
+  assert.match(content, /Work is paused/);
+  assert.match(content, /Claude ran out \(5-hour usage 91%, switching at 90%\)/);
+  assert.match(content, /Claude resets .*2 Jan.*09:30 UTC/);
+  assert.match(content, /Codex is at its limit .*weekly usage 95%.*resets .*3 Jan.*07:15 UTC/);
+  assert.deepEqual(p.read("status.json").agents, []);
+  assert.equal((await stop(run)).code, 0);
+});
+
+for (const [first, options] of [
+  ["codex", { codex: [95, 10], codexReset: () => inSeconds(4) }],
+  ["claude", { codex: [95, 10], claudeReset: () => inSeconds(4) }],
+]) {
+  test(`when ${first} resets first, its coordinator starts with wake-up then, and not before`, async (t) => {
+    const reset = inSeconds(5);
+    const p = await project(t, ["switch", "exit"], { ...options, ...(first === "codex" ? { codexReset: reset } : { claudeReset: reset }) });
+    const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+    assert.equal(code, 0, stderr);
+    assert.ok(Date.now() / 1000 >= reset, "not before the reset");
+    const launches = p.launches();
+    assert.deepEqual(launches.map((l) => l.engine), ["claude", first]);
+    assert.match(launches[1].args.join(" "), first === "claude" ? /\/cistack:wake-up/ : /# Wake up/);
+    assert.equal(p.read("engine.json").engine, first);
+    assert.equal(p.posts().length, 1);
+  });
+}
+
+test("with Claude out and Codex's hooks not approved, nothing switches, the notice says what to approve and how, and approving resumes on Codex", async (t) => {
+  const p = await project(t, ["hit", "exit"], { approved: false, claude: [95, 10] });
+  const run = await paused(p, t);
+  const [{ content }] = p.posts();
+  assert.match(content, /Not approved yet in Codex \/hooks: .*guard-merge/);
+  assert.match(content, /run `codex` in .*repo.* open \/hooks/);
+  assert.match(content, /Claude resets .*2 Jan.*09:30 UTC/);
+  p.approve();
+  const { code, stderr } = await run.done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "codex"]);
+  assert.equal(p.posts().length, 1);
+});
+
+test("with Claude out and Codex's hooks not approved, work resumes on Claude when it resets", async (t) => {
+  const p = await project(t, ["hit", "exit"], { approved: false, claude: [95, 10], claudeReset: inSeconds(4) });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "claude"]);
+});
+
+test("in a project with no Codex set up, the threshold pauses Claude, the notice says so, and Claude resumes at its reset", async (t) => {
+  const p = await project(t, ["switch", "exit"], { models: false, approved: false, claudeReset: inSeconds(4) });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "claude"]);
+  assert.equal(p.posts().length, 1);
+  assert.match(p.posts()[0].content, /Codex isn't set up/);
+  assert.match(p.posts()[0].content, /Claude resets /);
+});
+
+for (const signal of ["SIGINT", "SIGHUP"]) {
+  test(`${signal} ends a paused supervisor, as no coordinator is there to take it`, async (t) => {
+    const p = await project(t, ["switch"], { codex: [95, 10] });
+    const run = await paused(p, t);
+    run.child.kill(signal);
+    const { code, stderr } = await run.done;
+    assert.equal(code, 0, stderr);
+    assert.equal(p.launches().length, 1);
+    assert.throws(() => p.read("supervisor.json"));
+  });
+}
+
+test("a switch the owner asked for starts the other engine and posts one line saying so", async (t) => {
+  const p = await project(t, ["hand", "exit"], { claude: [10, 10] });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "codex"]);
+  assert.deepEqual(p.posts().map((post) => post.content), ["Switched by hand: Codex takes over from Claude."]);
+});
+
+test("a hand switch whose engine can no longer take over starts the running engine again, and says why", async (t) => {
+  const p = await project(t, ["hand", "exit"], { claude: [10, 10], approved: false });
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(p.launches().map((l) => l.engine), ["claude", "claude"]);
+  assert.equal(p.posts().length, 1);
+  assert.match(p.posts()[0].content, /^Not switched to Codex, Claude carries on\. Not approved yet/);
 });

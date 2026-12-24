@@ -8,6 +8,8 @@
 //   FAKE_CODEX_TRUST    a file of the hooks the owner approved. With it, hooks/list reads the project's
 //                       .codex/hooks.json as Codex does, and `codex.mjs approve` approves what is there.
 //                       FAKE_CODEX_DISABLED names a hook turned off, FAKE_CODEX_UNTRUSTED_PROJECT loads none
+//   FAKE_CODEX_LOGGED_OUT   `codex login status` says so and fails
+//   FAKE_CODEX_MODELS   the models model/list answers with, one a page
 //   FAKE_CODEX_REPLY    the text of each turn's final message (default "ok")
 //   FAKE_CODEX_STATUS   the status each turn completes with (default "completed")
 //   FAKE_CODEX_SLOW     a thread id whose turns take 400 ms instead of 20
@@ -45,6 +47,11 @@ function listed() {
 if (process.argv[2] === "approve") {
   writeFileSync(process.env.FAKE_CODEX_TRUST, JSON.stringify({ ...approvals(), ...Object.fromEntries(installed().map((hook) => [hook.key, hook.currentHash])) }));
   process.exit(0);
+}
+
+if (process.argv[2] === "login" && process.argv[3] === "status") {
+  console.log(process.env.FAKE_CODEX_LOGGED_OUT ? "Not logged in" : "Logged in using ChatGPT");
+  process.exit(process.env.FAKE_CODEX_LOGGED_OUT ? 1 : 0);
 }
 
 if (process.argv[2] !== "app-server") {
@@ -87,6 +94,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "hooks/list" && process.env.FAKE_CODEX_TRUST) return reply(id, { data: [{ cwd: process.cwd(), errors: [], warnings: [], hooks: listed() }] });
   if (method === "hooks/list") return reply(id, { data: [{ cwd: process.cwd(), errors: [], hooks: Object.entries(codexHooks().hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.map(hook => ({ ...hook, eventName: event[0].toLowerCase() + event.slice(1), sourcePath: process.cwd() + "/.codex/hooks.json", matcher: group.matcher, enabled: true, trustStatus: "trusted" })))) }] });
   if (method === "account/rateLimits/read" && process.env.FAKE_CODEX_RATE_LIMITS) return reply(id, JSON.parse(process.env.FAKE_CODEX_RATE_LIMITS));
+  if (method === "model/list" && process.env.FAKE_CODEX_MODELS) {
+    const models = JSON.parse(process.env.FAKE_CODEX_MODELS);
+    const at = Number(params.cursor ?? 0);
+    return reply(id, { data: models.slice(at, at + 1), nextCursor: at + 1 < models.length ? String(at + 1) : null });
+  }
   if (method === "thread/start") {
     const threadId = `thr_${++threads}`;
     reply(id, { thread: { id: threadId, sessionId: threadId, ephemeral: false }, model: params.model, cwd: params.cwd });

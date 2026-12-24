@@ -14,6 +14,9 @@
 //   node scripts/settings.mjs restart-size
 //     Prints the coordinator's context size, in tokens, past which it restarts itself when idle
 //     (ADR 0004): 300000 until `set --restart-size <tokens>` changes it. `show` lists it once set.
+//   node scripts/settings.mjs switch-at
+//     Prints the percentage of either usage window at which the team switches engines (ADR 0009):
+//     90 until `set --switch-at <percent>` changes it. `show` lists it once set.
 //   node scripts/settings.mjs suggest --codex-models <name>,<name>,...
 //     Prints a Codex model for each role that follows the Claude choice, from the installed
 //     Codex models, the most capable first. Saves nothing.
@@ -24,9 +27,9 @@
 
 import { die } from "./lib/cli.mjs";
 import { ENGINES, engineProblem } from "./lib/engine.mjs";
-import { MODELS, ROLES, modelFor, readSettings, restartSizeNow, saveSettings, suggestCodexModels } from "./lib/settings.mjs";
+import { MODELS, ROLES, modelFor, readSettings, restartSizeNow, saveSettings, switchAtNow, suggestCodexModels } from "./lib/settings.mjs";
 
-const USAGE = `usage: settings.mjs show | model <role> [--engine <engine>] | restart-size | set [--engine <engine>] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>] [--restart-size <tokens>] | suggest --codex-models <name>,<name>,...
+const USAGE = `usage: settings.mjs show | model <role> [--engine <engine>] | restart-size | switch-at | set [--engine <engine>] [--model <role>=<model>]... [--coder-limit <n>] [--advisor-wait <minutes>] [--restart-size <tokens>] [--switch-at <percent>] | suggest --codex-models <name>,<name>,...
 roles: ${ROLES.join(", ")}; Claude models: ${MODELS.join(", ")}; engines: ${ENGINES.join(", ")}`;
 
 function parseSet(args) {
@@ -35,6 +38,7 @@ function parseSet(args) {
   let coderLimit;
   let advisorWait;
   let restartSize;
+  let switchAt;
   for (let i = 0; i < args.length; i += 2) {
     const value = args[i + 1];
     if (args[i] === "--model") {
@@ -51,12 +55,14 @@ function parseSet(args) {
       advisorWait = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
     } else if (args[i] === "--restart-size") {
       restartSize = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
+    } else if (args[i] === "--switch-at") {
+      switchAt = /^\d+$/.test(value ?? "") ? Number(value) : NaN;
     } else {
       die(USAGE);
     }
   }
   const chosen = Object.fromEntries(models);
-  return { ...(engine === "codex" ? { codexModels: chosen } : { models: chosen }), coderLimit, advisorWait, restartSize };
+  return { ...(engine === "codex" ? { codexModels: chosen } : { models: chosen }), coderLimit, advisorWait, restartSize, switchAt };
 }
 
 const [command, ...args] = process.argv.slice(2);
@@ -67,6 +73,8 @@ if (command === "show") {
   console.log(modelFor(args[0], args[2]));
 } else if (command === "restart-size" && args.length === 0) {
   console.log(restartSizeNow());
+} else if (command === "switch-at" && args.length === 0) {
+  console.log(switchAtNow());
 } else if (command === "set") {
   const changes = parseSet(args);
   saveSettings(changes);

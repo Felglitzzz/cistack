@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { startFakeDiscord } from "./fakes/discord.mjs";
 
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "../scripts/discord.mjs");
-const ROLES = ["reviewer", "qa", "coder", "advisor", "teacher"];
+const ROLES = ["reviewer", "qa", "coder", "advisor", "teacher", "cistack"];
 const CHANNEL = "111222333";
 
 function git(cwd, ...args) {
@@ -60,7 +60,7 @@ test("webhooks ensure creates one webhook per role, keeps existing ones, and rec
   const first = await run(repo, ["webhooks", "ensure", "--channel", CHANNEL], env);
   assert.equal(first.code, 0, first.stderr);
   const created = discord.requests.filter((r) => r.method === "POST").map((r) => r.body.name);
-  assert.deepEqual(created.sort(), ["cistack-advisor", "cistack-coder", "cistack-reviewer", "cistack-teacher"]);
+  assert.deepEqual(created.sort(), ["cistack", "cistack-advisor", "cistack-coder", "cistack-reviewer", "cistack-teacher"]);
   const saved = config(repo);
   assert.equal(saved.channelId, CHANNEL);
   assert.deepEqual(Object.keys(saved.webhooks).sort(), [...ROLES].sort());
@@ -68,7 +68,7 @@ test("webhooks ensure creates one webhook per role, keeps existing ones, and rec
 
   const second = await run(repo, ["webhooks", "ensure", "--channel", CHANNEL], env);
   assert.equal(second.code, 0, second.stderr);
-  assert.equal(discord.requests.filter((r) => r.method === "POST").length, 4, "a second run creates nothing");
+  assert.equal(discord.requests.filter((r) => r.method === "POST").length, 5, "a second run creates nothing");
 });
 
 test("webhooks ensure keeps the webhook URLs out of git even before .gitignore lists .cistack", async (t) => {

@@ -19,6 +19,8 @@ const DEFAULT_CODER_LIMIT = 2;
 const DEFAULT_ADVISOR_WAIT = 15;
 // The coordinator's context size, in tokens, past which it restarts itself when idle (ADR 0004).
 export const DEFAULT_RESTART_SIZE = 300_000;
+// The percentage of either usage window at which the team switches engines (ADR 0009).
+export const DEFAULT_SWITCH_AT = 90;
 
 const roleProblem = (role) => (ROLES.includes(role) ? null : `Unknown role "${role}". The roles are ${ROLES.join(", ")}.`);
 
@@ -39,13 +41,17 @@ const waitProblem = (minutes) =>
 const restartSizeProblem = (size) =>
   Number.isInteger(size) && size >= 1 ? null : `The restart size must be a whole number of tokens, 1 or more. Got ${size}.`;
 
-function check({ models, codexModels = {}, coderLimit, advisorWait, restartSize = DEFAULT_RESTART_SIZE }, where) {
+const switchAtProblem = (percent) =>
+  Number.isInteger(percent) && percent >= 1 && percent <= 100 ? null : `The switch threshold must be a whole percentage, 1 to 100. Got ${percent}.`;
+
+function check({ switchAt = DEFAULT_SWITCH_AT, models, codexModels = {}, coderLimit, advisorWait, restartSize = DEFAULT_RESTART_SIZE }, where) {
   const problems = [
     ...Object.entries(models).map(([role, model]) => modelProblem(role, model)),
     ...Object.entries(codexModels).map(([role, model]) => codexModelProblem(role, model)),
     limitProblem(coderLimit),
     waitProblem(advisorWait),
     restartSizeProblem(restartSize),
+    switchAtProblem(switchAt),
   ].filter(Boolean);
   if (problems.length) die(`${where}${problems.join(" ")}`);
 }
@@ -62,6 +68,7 @@ export function readSettings() {
     advisorWait: saved.advisorWait ?? DEFAULT_ADVISOR_WAIT,
     // Like `codexModels`, only once the owner has set it. `restartSize()` has the default.
     ...(saved.restartSize === undefined ? {} : { restartSize: saved.restartSize }),
+    ...(saved.switchAt === undefined ? {} : { switchAt: saved.switchAt }),
   };
   check(settings, `${cistackPath("settings.json")} has a bad value. `);
   return settings;
@@ -70,8 +77,11 @@ export function readSettings() {
 // The size, in tokens, of the coordinator's context past which it restarts itself when idle.
 export const restartSizeNow = () => readSettings().restartSize ?? DEFAULT_RESTART_SIZE;
 
+// The percentage of a usage window at which the team switches engines.
+export const switchAtNow = () => readSettings().switchAt ?? DEFAULT_SWITCH_AT;
+
 // Writes what changed. The file holds only the owner's own choices.
-export function saveSettings({ models = {}, codexModels = {}, coderLimit, advisorWait, restartSize }) {
+export function saveSettings({ models = {}, codexModels = {}, coderLimit, advisorWait, restartSize, switchAt }) {
   const saved = readCistack("settings.json");
   const next = {
     ...saved,
@@ -80,8 +90,9 @@ export function saveSettings({ models = {}, codexModels = {}, coderLimit, adviso
     ...(coderLimit === undefined ? {} : { coderLimit }),
     ...(advisorWait === undefined ? {} : { advisorWait }),
     ...(restartSize === undefined ? {} : { restartSize }),
+    ...(switchAt === undefined ? {} : { switchAt }),
   };
-  check({ models: next.models, codexModels: next.codexModels, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT, restartSize: next.restartSize }, "");
+  check({ models: next.models, codexModels: next.codexModels, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT, restartSize: next.restartSize, switchAt: next.switchAt }, "");
   writeCistack("settings.json", next);
 }
 

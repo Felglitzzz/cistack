@@ -136,13 +136,15 @@ test("a hit limit stops the session and switches at once", async (t) => {
   assert.match(p.posts()[0].content, /^Claude ran out \(hit its limit, 5-hour usage last read 95%\)\. Codex takes over\./);
 });
 
-test("a hit that no saved window explains holds the engine no longer than the 5-hour window, not until the weekly reset", async (t) => {
-  const p = await project(t, ["hit", "exit"], { claude: [40, 70], weeklyReset: soon + 5 * 24 * 60 * 60 });
-  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
-  assert.equal(code, 0, stderr);
-  assert.equal(p.read("engine.json").hit.claude.until, soon);
-  assert.match(p.posts()[0].content, /^Claude ran out \(hit its usage limit\)\. Codex takes over\. Claude resets an unknown time\.$/);
-});
+for (const [five, weekly] of [[70, 20], [40, 70]]) {
+  test(`a hit with 5-hour ${five}% and weekly ${weekly}% saved names the 5-hour window, and holds the engine until its reset`, async (t) => {
+    const p = await project(t, ["hit", "exit"], { claude: [five, weekly], weeklyReset: soon + 5 * 24 * 60 * 60 });
+    const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+    assert.equal(code, 0, stderr);
+    assert.equal(p.read("engine.json").hit.claude.until, soon);
+    assert.match(p.posts()[0].content, new RegExp(`^Claude ran out \\(hit its limit, 5-hour usage last read ${five}%\\)\\. Codex takes over\\. Claude resets .*2 Jan.*09:30 UTC\\.$`));
+  });
+}
 
 test("a hit limit switches nothing while Codex's hooks aren't approved: the session is left running", async (t) => {
   const p = await project(t, ["hit"], { approved: false });

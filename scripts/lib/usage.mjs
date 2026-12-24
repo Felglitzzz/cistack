@@ -40,21 +40,20 @@ export function hitOf(engine) {
   return hit && hit.until > now() ? { ...hit, hit: true } : null;
 }
 
-// The window a hit used up, as far as the saved figures show: the fullest of those at or past the switch
-// threshold. One below it isn't taken for the one that ran out: the saved figures lag, and its reset could
-// be days away.
+// The window a hit is put down to: the fullest of those at or past the switch threshold, else the 5-hour
+// one, or null when none is saved. The saved figures lag, so a hit can come before either shows it; a weekly
+// window with room left is never taken for it, because its reset could be days away, and a weekly limit
+// that was the one hit is hit again, and recorded again.
 export function hitWindow(engine) {
   const threshold = switchAtNow();
-  return fullest(runningWindows(engine).filter((w) => w.usedPercentage >= threshold));
+  const running = runningWindows(engine);
+  return fullest(running.filter((w) => w.usedPercentage >= threshold)) ?? running.find((w) => w.window === "5-hour") ?? null;
 }
 
 export function recordHit(engine) {
   const seen = hitWindow(engine);
-  // With neither shown as used up, the engine is held no longer than the 5-hour window lasts. A weekly
-  // limit that was the one hit is hit again, and recorded again.
-  const fiveHour = runningWindows(engine).find((w) => w.window === "5-hour");
   const state = readCistack("engine.json");
-  const hit = { window: seen?.window ?? null, usedPercentage: seen?.usedPercentage ?? null, resetsAt: seen?.resetsAt ?? null, until: seen?.resetsAt ?? fiveHour?.resetsAt ?? Math.ceil(now() + UNKNOWN_HIT_SECONDS) };
+  const hit = { window: seen?.window ?? null, usedPercentage: seen?.usedPercentage ?? null, resetsAt: seen?.resetsAt ?? null, until: seen?.resetsAt ?? Math.ceil(now() + UNKNOWN_HIT_SECONDS) };
   writeCistack("engine.json", { ...state, hit: { ...state.hit, [engine]: hit } });
   return { ...hit, hit: true };
 }

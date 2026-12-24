@@ -58,9 +58,18 @@ test("the reset time is that of the window that is used up, the weekly one inclu
   assert.match(p.posts()[0].content, /6 Jan.*18:00 UTC/);
 });
 
-test("a window below the switch threshold isn't taken for the one that was hit: no reset time is given for it", async (t) => {
-  // The status line lags: it last saw both windows with room left, and the 5-hour one has since run out.
-  const p = await project(t, { usage: { fiveHour: { usedPercentage: 40, resetsAt: soon }, weekly: { usedPercentage: 70, resetsAt: later } } });
+// The status line lags, so a hit can come while the saved figures still show room. The 5-hour window is
+// then the one the team waits on; a weekly window with room left is never blamed.
+for (const [five, weekly] of [[70, 20], [40, 70]]) {
+  test(`hit with 5-hour ${five}% and weekly ${weekly}% saved, the notice gives the saved 5-hour reset time`, async (t) => {
+    const p = await project(t, { usage: { fiveHour: { usedPercentage: five, resetsAt: soon }, weekly: { usedPercentage: weekly, resetsAt: later } } });
+    await p.run();
+    assert.match(p.posts()[0].content, /^Usage limit hit, resets at .*2 Jan.*09:30 UTC$/);
+  });
+}
+
+test("a weekly window with room left gives no reset time when no 5-hour one is saved", async (t) => {
+  const p = await project(t, { usage: { fiveHour: null, weekly: { usedPercentage: 70, resetsAt: later } } });
   await p.run();
   assert.equal(p.posts()[0].content, "Usage limit hit, resets at an unknown time");
 });

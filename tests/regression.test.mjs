@@ -522,7 +522,8 @@ test("on the owner's yes the draft is published under the failed spec, on the bo
   const issue = p.state().issues.find((i) => i.number === number);
   assert.equal(issue.parent, 39);
   assert.equal(issue.title, fixTicket.title);
-  assert.match(issue.body, /- \[ \] The agreed End-to-end command passes on `main`\./);
+  // QA on the fix judges the tests that failed, not the full suite, so they are what is asked for.
+  assert.match(issue.body, /- \[ \] The tests that failed in the agreed End-to-end command pass: End-to-end output/);
   assert.match(issue.body, /End-to-end output/);
   assert.deepEqual(p.state().projects[0].items.map((i) => [i.url.split("/").at(-1), i.status]), [[String(number), "Todo"]]);
   // The spec is not made again: the only issue created is the ticket.

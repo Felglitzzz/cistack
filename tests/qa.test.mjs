@@ -1147,6 +1147,23 @@ test("for a ticket under a spec, the brief leaves the full end-to-end suite to t
   assert.match(brief, /`endToEnd`/);
 });
 
+// A fix ticket's body names what failed in the regression run (scripts/lib/fix-ticket.mjs).
+const fixFor = (...failed) => `<!-- cistack:fix ${Buffer.from(JSON.stringify({ failed })).toString("base64")} -->`;
+
+test("the brief for a fix of a failed end-to-end run has QA run the tests that failed, even where that is the whole suite", (t) => {
+  const p = project(t);
+  p.patchState((s) => s.issues.forEach((i) => (i.body = `${i.body}\n${fixFor("End-to-end")}`)));
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /Run the tests that failed, which its criteria name/);
+  assert.match(brief, /can't be run apart from the suite, run `npm run e2e \| tee e2e\.log`/);
+  assert.doesNotMatch(brief, /Don't run the full suite/);
+  assert.match(brief, /`endToEnd`/);
+
+  const other = project(t);
+  other.patchState((s) => s.issues.forEach((i) => (i.body = `${i.body}\n${fixFor("Test")}`)));
+  assert.match(other.ok(other.start()).brief, /Don't run the full suite/);
+});
+
 test("a ticket with no spec gets the full end-to-end suite", (t) => {
   const p = project(t, { spec: null });
   const { brief } = p.ok(p.start());

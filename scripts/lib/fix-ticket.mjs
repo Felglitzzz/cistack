@@ -10,6 +10,7 @@
 import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quoted } from "./cli.mjs";
+import { isEndToEnd } from "./docs.mjs";
 import { ghJson } from "./gh.mjs";
 import { cistackFolder, readCistack, writeCistack } from "./project.mjs";
 
@@ -17,7 +18,8 @@ const MARKER = /<!-- cistack:fix ([A-Za-z0-9+/=]+) -->/;
 
 const marker = (failed) => `<!-- cistack:fix ${Buffer.from(JSON.stringify({ failed })).toString("base64")} -->`;
 
-const covered = (ticket) => {
+// The failing checks and criteria a fix ticket is for; none for any other issue.
+export const covered = (ticket) => {
   const data = (ticket.body ?? "").match(MARKER)?.[1];
   return data ? JSON.parse(Buffer.from(data, "base64").toString("utf8")).failed : [];
 };
@@ -44,7 +46,8 @@ export function draftFix({ run, report, checks, criteria }) {
   const failed = [...checks.map((c) => c.step), ...criteria.map((c) => c.id)];
   const title = `Fix the failed regression run of spec #${spec}: ${named(failed)}`;
   const done = [
-    ...checks.map((c) => `The agreed ${c.step} command passes on \`${base}\`.`),
+    // QA on the fix may run the end-to-end tests that cover it (scripts/qa.mjs), so those are what is asked for.
+    ...checks.map((c) => (isEndToEnd(c) ? `The tests that failed in the agreed ${c.step} command pass: ${c.evidence}` : `The agreed ${c.step} command passes on \`${base}\`.`)),
     ...criteria.map((c) => `#${c.ticket}'s criterion ${c.id} holds on \`${base}\`: ${quoted(c.criterion)}`),
   ];
   const what = [

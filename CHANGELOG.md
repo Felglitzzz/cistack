@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.42.0
+
+- The coordinator's messages are easy to scan on a phone (#134): a message longer than a few lines has short bold headings and one point per bullet, questions for the owner are numbered under one heading, and every issue, pull request or comment it names is a link with no preview. The wake-up report follows the same layout.
+- Not yet confirmed live: the next wake-up report on Discord has headings, one item per bullet, links and numbered questions.
+
 ## 0.41.0
 
 - Both engines out (#97). When the engine that runs out has nothing to hand over to (the other is at its limit, isn't set up or its Codex hooks aren't approved), the supervisor ends the session, posts one notice with the reason and the reset times, and starts a coordinator with wake-up as soon as either engine can carry on. `switch.mjs check` is now due in that case too.

@@ -92,10 +92,12 @@ sequenceDiagram
             K->>G: fix / dispute / duplicate, push
         end
     end
-    C->>Q: QA PR head (In QA)
-    Q->>G: criteria passed / failed / unverified, audit, video link
-    alt QA fails
-        K->>G: fix, push (back to In review)
+    opt QA on for the ticket (the owner's choice, made before dispatch)
+        C->>Q: QA PR head (In QA)
+        Q->>G: criteria passed / failed / unverified, audit, video link
+        alt QA fails
+            K->>G: fix, push (back to In review)
+        end
     end
     C->>G: rebase if base moved, squash-merge (Done)
     C->>O: merge notice + teacher walkthrough offer
@@ -113,6 +115,7 @@ stateDiagram-v2
     InQA --> InReview: new push
     InReview --> InReview: findings fixed
     InQA --> Done: QA passes, coordinator merges
+    InReview --> Done: QA off, reviewer passes, coordinator merges
     Todo --> Blocked
     InProgress --> Blocked
     Blocked --> Todo

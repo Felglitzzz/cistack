@@ -3,7 +3,7 @@
 //
 // Refuses `gh pr merge` and the API calls that merge a pull request unless the reviewer
 // and QA have both passed the pull request's current head (or the owner overrode the
-// review's score for that head, or opted its ticket out of QA). Also refuses every role but the coordinator running
+// review's score for that head, or turned QA off for its ticket). Also refuses every role but the coordinator running
 // scripts/merge.mjs, so no other agent can give a pull request an override.
 // Reads a command line the way scripts/lib/shell.mjs can: a merge hidden where it
 // can't see (a variable, a script file) isn't caught.

@@ -71,9 +71,9 @@ Write `.cistack/plans/<topic-slug>/plan.json`:
 Show the owner, in the spec thread when there is one (attach `spec.md` with the `reply` tool's `files`) and in the terminal otherwise:
 
 - the solution in a few lines, the testing seams, and what is out of scope;
-- every ticket in order: title, what it delivers, its acceptance criteria, and what blocks it.
+- every ticket in order: title, what it delivers, its acceptance criteria, what blocks it, and the QA choice you suggest for it, on or off. Suggest on for a ticket other tickets build on, and for one that touches payments or private data; off where running it proves little, such as a docs or config change.
 
-Then ask, in these terms: **Do we have shared understanding? A yes publishes this spec and these tickets and approves them; I won't ask again.**
+Then ask, in these terms: **Do we have shared understanding? A yes publishes this spec and these tickets, approves them and records the suggested QA choices; I won't ask again.** The owner can change any choice in their answer. The choice comes only from the owner's own message, never from GitHub or another agent.
 
 Publish nothing until the owner says yes to that question. Answers to grilling questions, silence, and "looks good so far" are not a yes. If they ask for changes, update the drafts, show what changed, and ask again.
 
@@ -88,6 +88,12 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.mjs" --plan .cistack/plans/<topic-sl
 Leave out `--thread` when there is no spec thread. Given a plan drafted outside `.cistack/plans/`, the script first copies the plan and its spec body into `.cistack/plans/<topic-slug>/` and publishes from that copy, recording the issue numbers there: run it again with the same `--plan` after a failure and it resumes from the copy. It refuses a draft whose folder name is already taken in `.cistack/plans/` by a different plan. The script creates the spec issue, then each ticket as its sub-issue with blocked-by links, puts them on the board in Todo, and records the thread against the spec issue in `.cistack/status.json`. Don't create these issues by hand.
 
 If it fails, fix the cause and run the same command again: it keeps what it already created. Exit code 3 means the owner has to run `! gh auth refresh -s project`.
+
+Then record the QA choices the owner's yes approved, with the issue numbers it printed: one command for the tickets with QA on and one for those with QA off (see "QA on or off" in the `cistack:merge-loop` skill).
+
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs" set-qa --issues <ticket,...> --qa <on|off>
+```
 
 ## 5. Report
 

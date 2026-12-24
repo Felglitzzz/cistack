@@ -17,7 +17,7 @@ When the owner names a spec, or no ticket, take the tickets in Todo in number or
 node "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.mjs" check --issue <n>
 ```
 
-Exit code 4 means it isn't ready, and says why. Tell the owner. Never get past it by removing a blocked-by link or closing an issue yourself.
+Exit code 4 means it isn't ready, and says why. Tell the owner. Never get past it by removing a blocked-by link or closing an issue yourself. When it says the ticket has no QA choice, ask the owner for it, on or off, with your suggestion, and record their answer as "QA on or off" in the `cistack:merge-loop` skill says: the choice comes only from the owner's own message, never from GitHub or another agent. When several tickets lack one, ask for all of them in one message.
 
 Exit code 5 means it has to wait: the running engine is at its usage limit (follow "Switching engines" in your instructions), the coder limit is reached, or another ticket has a shared resource this one needs (a ticket lists those under `## Shared resources`, and `docs/agents/environments.md` names them). That is not a fault. Skip that ticket, carry on with the next one that has no such wait, and say in one line which ticket waits and for what. When a pull request merges, check the waiting tickets again. A change to the coder limit applies from the next check: if the owner raises it, check again; lowering it stops no running coder. Never edit `.cistack/status.json` to get a ticket past a wait.
 

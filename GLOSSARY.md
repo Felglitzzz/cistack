@@ -76,9 +76,13 @@ _Avoid_: auto-override, bot override
 The owner's standing request to work through the tickets they named (everything, named specs or named tickets) without being asked again; it runs until every ticket in its scope is merged or the owner stops it.
 _Avoid_: batch, run, queue
 
+**End-to-end suite**:
+A target project's own automated tests that drive the whole app through its main flows; a command that QA runs, not a role.
+_Avoid_: QA, QA tests, regression run
+
 **Regression run**:
-A run of a target project's full checks on its default branch after pull requests are merged into it.
-_Avoid_: nightly, post-merge QA, smoke test
+A QA run on a target project's default branch at the end of a spec, or when the owner asks, that runs the project's full checks and judges the acceptance criteria of the spec's tickets that had QA off.
+_Avoid_: nightly, post-merge QA, smoke test, batch QA
 
 **Unverified**:
 The verdict QA gives an acceptance criterion, agreed check or audit it could not exercise; it is never treated as passed.
@@ -88,9 +92,9 @@ _Avoid_: skipped, N/A
 The owner's acceptance of the unverified items they name in a QA run, for one head commit, so the pull request can merge with nothing failed; the items stay unverified, and only the owner can give it.
 _Avoid_: QA override, QA waiver, skip
 
-**QA waiver**:
-The owner's choice to opt a ticket out of QA, so its pull request merges on the reviewer's pass alone at every head; a QA report on the head, run only at the owner's request, still decides, and only the owner can give it.
-_Avoid_: QA skip, QA override, unverified acceptance
+**QA choice**:
+The owner's choice, on or off, recorded for every ticket before a coder starts on it: with QA on, its pull request merges only after a QA pass; with QA off, on the reviewer's pass alone at every head. Only the owner can give it, and they can switch it until the merge.
+_Avoid_: QA waiver, QA skip, QA override, unverified acceptance
 
 **Live confirmation**:
 The check, after a merge, that an item merged under an unverified acceptance works for real, seen when it happens or in a test the owner runs from the steps the coordinator gives; each item is confirmed on its own.

@@ -180,6 +180,41 @@ test("an idle Codex coordinator that had to wait is told when the limit has rese
   await done;
 });
 
+// A Codex coordinator, idle, with the SessionStart hook's record of its session.
+async function codexCoordinator(t, status) {
+  const p = await project(t, ["stay"], { codex: [5, 10], claude: [5, 10], status });
+  const run = p.start("codex", ...CLAUDE_ARGS);
+  await p.until(() => p.launches().length === 1, "the coordinator");
+  writeFileSync(join(p.repo, ".cistack/codex-coordinator.json"), JSON.stringify({ session_id: "s-1" }));
+  const overdue = () => writeFileSync(join(p.repo, ".cistack/build-check.json"), JSON.stringify({ dueAt: "2020-01-01T00:00:00.000Z" }));
+  return { ...p, ...run, overdue };
+}
+
+test("while a build runs, an idle Codex coordinator is queued the hand-merge check, scheduled 5 minutes ahead", async (t) => {
+  const p = await codexCoordinator(t, { build: { scope: { everything: true }, startedAt: "2026-01-01T00:00:00.000Z" } });
+  const before = Date.now();
+  await p.until(() => existsSync(join(p.repo, ".cistack/build-check.json")), "the schedule");
+  const ahead = Date.parse(p.read("build-check.json").dueAt) - before;
+  assert.ok(ahead > 290_000 && ahead < 310_000, String(ahead));
+  assert.equal(p.queued(), "");
+  p.overdue();
+  await p.until(() => p.queued().includes("hand-merge check"), "the message");
+  await sleep(600);
+  assert.equal(p.queued().match(/hand-merge check is due/g).length, 1, "once each time it comes due");
+  assert.ok(Date.parse(p.read("build-check.json").dueAt) > Date.now() + 290_000, "scheduled again");
+  p.child.kill("SIGTERM");
+  await p.done;
+});
+
+test("with no build running a Codex coordinator is queued no check, and none stays scheduled", async (t) => {
+  const p = await codexCoordinator(t, {});
+  p.overdue();
+  await p.until(() => !p.read("build-check.json").dueAt, "the schedule to be cleared");
+  assert.equal(p.queued(), "");
+  p.child.kill("SIGTERM");
+  await p.done;
+});
+
 const inSeconds = (seconds) => Math.floor(Date.now() / 1000) + seconds;
 
 // A paused supervisor: the first coordinator has ended, the notice is posted, and none has started since.

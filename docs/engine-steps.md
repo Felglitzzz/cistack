@@ -41,4 +41,5 @@ Routes print deliver: send, the agent name and text. Send text word for word.
 - After updating, approve cistack’s current hooks again in Codex `/hooks`. Helpers commit and push their own ticket branches.
 - The supervisor reads Codex's usage once a minute while Codex runs (`account/rateLimits/read`, as `codex-usage.mjs` does) and switches to Claude when a limit is reached: Codex has no hook on a failed turn. On Claude the `StopFailure` hook (`hooks/usage-limit.mjs`) tells the supervisor.
 - Switch at the threshold with `switch.mjs request`, as the coordinator's instructions say, on either engine.
+- A background `build.mjs until` doesn't wake an idle Codex coordinator either, so while a build runs the supervisor queues it the hand-merge check every 5 minutes.
 - A background `switch.mjs until` doesn't wake an idle Codex coordinator, so the supervisor queues it a message when Codex's limit has reset.

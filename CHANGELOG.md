@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.47.0
+
+- While a build runs, pull requests you merged by hand are picked up within 5 minutes (#42): cleaned up, their tickets shown Done, and what they unblock dispatched. On Claude the coordinator schedules the check; on Codex the supervisor queues it. Work a cleanup keeps is reported once.
+- A QA run with unverified criteria you leave unanswered past the wait goes to the advisor (#46): it reruns QA (once per head), sends the work to the coder as a fix, or leaves it with you. It never marks a criterion passed, and QA's pass or your acceptance is still needed to merge.
+- Not yet confirmed live: the 5-minute check firing in a session on either engine, and the advisor settling an unverified run.
+
 ## 0.46.0
 
 - A failed regression run of a spec drafts a fix ticket (#29): the project channel shows it with the failing checks and criteria, and nothing is published until you say yes. On your yes it is created under that spec, on the board in Todo, and merging it makes the run due again. A later failure of the same checks drafts no second ticket while one is open.

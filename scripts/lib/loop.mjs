@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { CHECK_DUE, clearCheck, readCheck, scheduleCheck } from "./build-check.mjs";
 import { readCodexUsage } from "./codex-usage.mjs";
 import { otherEngine, pauseNotice, switchLine, takeoverProblem } from "./engine-switch.mjs";
 import { ENGINES } from "./engine.mjs";
@@ -47,6 +48,16 @@ async function tellCodex(message) {
   }
 }
 
+// A running build's hand-merge check, which an idle Codex coordinator has nothing of its own to
+// wake it for: queued each time it comes due, and not scheduled while no build runs.
+async function buildCheck() {
+  if (!readCistack("status.json").build) return clearCheck();
+  const { dueAt } = readCheck();
+  if (dueAt && Date.parse(dueAt) > Date.now()) return;
+  scheduleCheck();
+  if (dueAt) await tellCodex(CHECK_DUE);
+}
+
 // Watches for a reason to leave `engine`: resolves with {from, to, window, usedPercentage, resetsAt, hit}
 // when there is one, else null. Whether the other engine can take over is judged once the session has ended.
 function switchWatch(engine, root) {
@@ -54,6 +65,7 @@ function switchWatch(engine, root) {
   let held = false;
   return async () => {
     if (takeSignal(LIMIT_HIT)?.engine === engine) recordHit(engine);
+    if (engine === "codex") await buildCheck();
     // Codex has no hook on a failed turn: its app-server says when a limit is reached. Reading it also
     // keeps the figures the coordinator's scripts judge the threshold by.
     if (engine === "codex" && Date.now() - readAt >= USAGE_POLL_MS) {

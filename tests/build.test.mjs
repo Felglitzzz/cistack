@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { project, scripts } from "./fakes/project.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { project, put, scripts } from "./fakes/project.mjs";
 
 // Two specs on the board: #39 with tickets #41, #42 and #43, and #50 with #51 and #52.
 const issue = (number, parent, over = {}) => ({ number, title: parent ? `Ticket ${number}` : `Spec ${number}`, state: "OPEN", parent, blockedBy: [], closedBy: [], ...over });
@@ -358,4 +361,81 @@ test("line refuses an unknown move and a bare @name in a reason", (t) => {
   const r = p.line("--issue", "41", "--move", "blocked", "--reason", "ask @owner");
   assert.equal(r.code, 4);
   assert.match(r.stderr, /@name/);
+});
+
+const until = (p, ...args) => p.build("until", ...args);
+// The same, running beside the test, for what happens while it waits.
+function waitingCheck(t, p, ...args) {
+  const child = spawn(process.execPath, [join(scripts, "build.mjs"), "until", ...args], { cwd: p.repo, env: { ...process.env, ...p.ghEnv } });
+  t.after(() => child.kill());
+  let stdout = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  return new Promise((resolve) => child.on("close", () => resolve(JSON.parse(stdout))));
+}
+const schedule = (p) => JSON.parse(readFileSync(join(p.repo, ".cistack", "build-check.json"), "utf8"));
+const scheduled = async (p, not) => {
+  for (let i = 0; i < 400; i++) {
+    const at = existsSync(join(p.repo, ".cistack", "build-check.json")) && schedule(p);
+    if (at && at.id && at.id !== not) return at;
+    await sleep(25);
+  }
+  assert.fail("no check was scheduled");
+};
+
+test("with no build running no check is scheduled", (t) => {
+  const p = board(t);
+  assert.deepEqual(p.ok(until(p)), { running: false, due: false });
+  assert.equal(existsSync(join(p.repo, ".cistack", "build-check.json")), false);
+});
+
+test("while a build runs the check is scheduled 5 minutes ahead, and stopping the build ends it", async (t) => {
+  const p = board(t);
+  p.ok(p.start("--everything"));
+  const before = Date.now();
+  const check = waitingCheck(t, p);
+  const { dueAt } = await scheduled(p);
+  const ahead = Date.parse(dueAt) - before;
+  assert.ok(ahead > 299_000 && ahead < 310_000, String(ahead));
+  p.ok(p.stop());
+  assert.deepEqual(await check, { running: false, due: false });
+});
+
+test("the scheduled check comes due, and says what to do", (t) => {
+  const p = board(t);
+  p.ok(p.start("--everything"));
+  const before = Date.now();
+  const json = p.ok(until(p, "--seconds", "1"));
+  assert.ok(Date.now() - before >= 1000);
+  assert.equal(json.due, true);
+  assert.equal(json.running, true);
+  assert.match(json.check, /Hand-merge check/);
+});
+
+test("scheduling again takes over the pending check without putting it off, so only one runs", async (t) => {
+  const p = board(t);
+  p.ok(p.start("--everything"));
+  const first = waitingCheck(t, p);
+  const earlier = await scheduled(p);
+  const second = waitingCheck(t, p);
+  const later = await scheduled(p, earlier.id);
+  assert.equal(later.dueAt, earlier.dueAt);
+  assert.deepEqual(await first, { running: true, due: false, superseded: true });
+  p.ok(p.stop());
+  await second;
+});
+
+test("after a restart a check that is overdue is scheduled afresh: wake-up has just looked", (t) => {
+  const p = board(t);
+  p.ok(p.start("--everything"));
+  writeFileSync(join(p.repo, ".cistack", "build-check.json"), JSON.stringify({ id: "gone", dueAt: "2020-01-01T00:00:00.000Z" }));
+  const before = Date.now();
+  assert.equal(p.ok(until(p, "--seconds", "1")).due, true);
+  assert.ok(Date.now() - before >= 1000);
+});
+
+test("a running build says how its check is scheduled, on either engine", (t) => {
+  const p = board(t);
+  assert.match(p.ok(p.start("--everything")).schedule, /build\.mjs until.*in the background/);
+  put(p.repo, ".cistack/engine.json", JSON.stringify({ engine: "codex" }));
+  assert.match(p.ok(p.next()).schedule, /supervisor/);
 });

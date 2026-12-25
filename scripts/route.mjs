@@ -56,7 +56,7 @@ import { runningEngine } from "./lib/engine.mjs";
 import { handOver, hold, quote, takeBack } from "./lib/inbox.mjs";
 import { readCistack, writeCistack } from "./lib/project.mjs";
 import { modelFor } from "./lib/settings.mjs";
-import { SORT, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { SORT, advisorRerunUsed, dropDecision, readWaiting, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 // Roles that run for the session, started by the first message for them.
 const SESSION_ROLES = ["advisor", "teacher"];
@@ -130,6 +130,15 @@ function advisorText({ from, chat, issue, channel, words, waited }) {
       "",
       ...(waited.kind === "review-escalation"
         ? ["Choose another review round or an advisor override accepting the current score. An advisor override requires a review of the current head and a passing security item. QA must still pass the head unless the owner turned QA off for the ticket (a QA report on the head still decides).", ""]
+        : []),
+      ...(waited.kind === "qa-unverified"
+        ? [
+            waited.rerunUsed
+              ? "You have already rerun QA on this head, so that is no longer a choice. Choose one: send the work back to the coder as a fix, or leave it with the owner."
+              : "Choose one: run QA again (once per head), send the work back to the coder as a fix, or leave it with the owner.",
+            "You never mark a criterion passed, or accept an unverified one: the pull request still needs QA's pass, or the owner's own acceptance.",
+            "",
+          ]
         : []),
       `Answer the coordinator, in your reply, with what you chose and why, in a line or two each. The coordinator applies it, posts it in the ticket thread and on the issue as your decision, and the owner can reverse it. ${never}`,
     ].join("\n");
@@ -239,6 +248,10 @@ function route({ chat, message }, words) {
   if (stopped.some((entry) => entry.kind === "review-escalation")) {
     return { to: "coordinator", issue, react: "👀", why: "The owner replied to a review escalation.", ...stoppedWaits };
   }
+  // An acceptance or a fixed obstacle is the coordinator's to act on, never a coder's.
+  if (stopped.some((entry) => entry.kind === "qa-unverified")) {
+    return { to: "coordinator", issue, react: "👀", why: "The owner replied about an unverified QA run.", ...stoppedWaits };
+  }
   if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀", ...stoppedWaits };
   return { ...routeInThread({ issue, message }, named, words), ...stoppedWaits };
 }
@@ -337,7 +350,8 @@ function checkWait(issue, again) {
   const { due, remainingMinutes } = timed(entry);
   if (!due) wait(`The owner still has ${remainingMinutes} minutes to answer #${issue}. The advisor is not consulted before then.`);
   if (entry.consultedAt && !again) refuse(`The advisor was already consulted on #${issue} at ${entry.consultedAt}: wait for its answer. If the consult never reached it, run this again with --again yes.`);
-  return { issue, kind: entry.kind, minutes: waitMinutes(), sort: SORT[entry.kind] };
+  const rerunUsed = entry.kind === "qa-unverified" && advisorRerunUsed(readCistack("status.json"), entry.pr, entry.head);
+  return { issue, kind: entry.kind, minutes: waitMinutes(), sort: SORT[entry.kind], rerunUsed };
 }
 
 const opts = parseArgs(process.argv.slice(2));

@@ -15,6 +15,13 @@ const section = (text, heading) => {
 const talking = () => section(read("agents/coordinator.md"), "Talking on Discord");
 const report = () => section(read("skills/wake-up/SKILL.md"), "5. Report");
 
+// route.mjs ties only a thread's message to a ticket, so a reply in the project channel is the coordinator's to record.
+test("an owner's reply in the project channel stops a wait, as one in the terminal does", () => {
+  const stops = /in the terminal or the project channel.{0,80}wait\.mjs(" | )answered --issue/;
+  assert.match(section(read("skills/qa-loop/SKILL.md"), "The actions"), stops);
+  assert.match(section(read("agents/coordinator.md"), "When the owner doesn't answer"), stops);
+});
+
 test("the coordinator lays out a longer message with short bold headings, one point per bullet and blank lines between sections", () => {
   const text = talking();
   assert.match(text, /short bold headings/);

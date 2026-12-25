@@ -14,6 +14,11 @@
 //     In QA, creates a new worktree at that head, records the run in
 //     .cistack/status.json and prints the name, brief and model to dispatch QA with. The
 //     brief ends with the owner's messages held for this ticket's QA (route.mjs).
+//     With --source advisor, the advisor's rerun of an unverified run: only after the owner's
+//     wait and the consult (scripts/wait.mjs), and once per head.
+//   node scripts/qa.mjs advisor-fix --pr <n> --why <text>
+//     For the coordinator: the advisor sent an unverified run back to the coder. Prints the
+//     message for the coder, on the same terms as the rerun. It passes nothing.
 //   node scripts/qa.mjs copy --pr <n> --path <setup file>
 //     For QA: copies one of the project's setup files into its worktree, unless it holds
 //     a variable the agent environment may not.
@@ -55,23 +60,24 @@ import { waitIfAtLimit } from "./lib/usage.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria } from "./lib/criteria.mjs";
-import { advisorOverride, marker, pullRequest, qaReport, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { advisorOverride, marker, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { advisorRerunUsed, requireAdvisorQaRun } from "./lib/waiting.mjs";
 import { qaOff } from "./lib/qa-choice.mjs";
 import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreesNamed } from "./lib/qa-run.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { pendingConfirmations } from "./lib/live.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
-const USAGE = "usage: qa.mjs next --pr <n> | done --pr <n> | start --pr <n> --owner <owner> --project <number> | copy --pr <n> --path <setup file> | post --pr <n> --file <report.json>";
+const USAGE = "usage: qa.mjs next --pr <n> | done --pr <n> | start --pr <n> --owner <owner> --project <number> [--source advisor] | advisor-fix --pr <n> --why <text> | copy --pr <n> --path <setup file> | post --pr <n> --file <report.json>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], done: ["pr"], start: ["pr", "owner", "project"], copy: ["pr", "path"], post: ["pr", "file"] }[command];
+  const required = { next: ["pr"], done: ["pr"], start: ["pr", "owner", "project"], copy: ["pr", "path"], post: ["pr", "file"], "advisor-fix": ["pr", "why"] }[command];
   const numbers = ["pr", "project"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
-  if (!required?.every(valid)) die(USAGE);
+  if (!required?.every(valid) || (opts.source !== undefined && opts.source !== "advisor")) die(USAGE);
   return { command, ...opts, pr: Number(opts.pr) };
 }
 
@@ -204,6 +210,11 @@ function start(opts) {
   if (!reviewPassed(pr)) refuse(`The reviewer hasn't passed pull request #${pr.number} at ${pr.head}. Review it first.`);
   if (qaReport(pr)?.result === "passed") refuse(`Pull request #${pr.number} already passed QA at ${pr.head}.`);
   if (runOf(pr.number)) refuse(`QA is already running on pull request #${pr.number}. If it is gone, run \`qa.mjs done --pr ${pr.number}\` first.`);
+  const advisor = opts.source === "advisor";
+  if (advisor) {
+    if (advisorRerunUsed(readStatus(), pr.number, pr.head)) refuse(`The advisor has already rerun QA on this head (${pr.head.slice(0, 7)}): it gets one rerun per head.`);
+    requireUnansweredRun(pr);
+  }
   waitIfAtLimit("QA run");
   const ticket = ticketOf(pr);
   const list = criteria(pr, ticket);
@@ -223,11 +234,38 @@ function start(opts) {
   const run = { name: `qa-${state.qaCount}`, role: "qa", issue: pr.issue, pr: pr.number, head: pr.head, worktree, lockfiles };
   const owners = handOver(state, run);
   state.agents = [...(state.agents ?? []), run];
+  // Spent only once the run is recorded, so a start that failed can be run again.
+  if (advisor) ((state.advisorQaReruns ??= {})[pr.number] ??= []).push(pr.head);
   writeCistack("status.json", state);
   const task = [brief({ pr, ticket, run, docs, list, files }), owners].filter(Boolean).join("\n\n");
   // On Codex QA only writes its report, and the coordinator posts it (docs/engine-steps.md).
   const codex = runningEngine() === "codex" ? { reportFile: join(worktree, REPORT_FILE), postCommand: postCommand(pr, worktree) } : {};
   return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model, worktree, brief: task, ...codex };
+}
+
+// The advisor acts only on an unverified report the owner left unanswered past the wait.
+function requireUnansweredRun(pr) {
+  const report = qaReport(pr);
+  if (report?.result !== "unverified" || qaPassed(pr)) refuse(`Pull request #${pr.number} has no unverified QA run waiting at ${pr.head}.`);
+  requireAdvisorQaRun(pr, qaReportNumber(pr));
+  return report;
+}
+
+function advisorFix(opts) {
+  const pr = pullRequest(opts.pr);
+  const why = text(opts.why, "why the advisor sends it back");
+  const { url, unverified } = requireUnansweredRun(pr);
+  const message = [
+    `QA of pull request #${pr.number} could not exercise everything at commit ${pr.head.slice(0, 7)}. Report: ${url}`,
+    "",
+    "The owner didn't answer in time, so the advisor sent it back to you as a fix. This is the advisor's decision, not the owner's:",
+    why,
+    "",
+    ...unverified.map((item) => `- ${item}`),
+    "",
+    "Change what stops QA from exercising each one, test-first, run the agreed checks, commit and push, and update the commit and results in the pull request's body. Then report the pushed commit and the checks' results. If there is nothing in the code to change, say why and push nothing.",
+  ].join("\n");
+  return { pr: pr.number, issue: pr.issue, head: pr.head, message };
 }
 
 function copy(opts) {
@@ -454,4 +492,4 @@ function next(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify(await { next, start, copy, post, done }[opts.command](opts), null, 2));
+console.log(JSON.stringify(await { next, start, copy, post, done, "advisor-fix": advisorFix }[opts.command](opts), null, 2));

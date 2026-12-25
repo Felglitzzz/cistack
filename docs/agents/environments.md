@@ -6,7 +6,7 @@ Agents may seed, reset or break the agent environment only when it says `Disposa
 
 ## Agent environment
 
-The agent's own worktree on the owner's Mac, with Node 24 and the `claude` CLI. Tests run against a fake `gh` and a fake Discord (`CISTACK_GH`, `DISCORD_API_BASE`). There is no server, database or container. The end-to-end check installs the plugin into a temporary Claude config.
+The agent's own worktree on the owner's Mac, with Node 24 and the `claude` CLI. Tests run against a fake `gh` and a fake Discord (`CISTACK_GH`, `DISCORD_API_BASE`), a fake `codex` put first on the `PATH`, and a local fake of Cloudflare R2. There is no server, database or container. The end-to-end check installs the plugin into a temporary Claude config.
 
 - Disposable: yes
 
@@ -29,6 +29,8 @@ Run only when the agent environment is disposable.
 
 - **GitHub**, through the real `gh`: issues, comments, pull requests, merges and board moves on `Felglitzzz/cistack`. Tests replace it with the fake through `CISTACK_GH`.
 - **Discord**, through the bot token and the role webhooks: posts to the real project channel. Tests point `DISCORD_API_BASE` at the fake.
+- **Codex**, through the real `codex` CLI: runs on the owner's account and uses its allowance. Tests put a fake `codex` first on the `PATH`.
+- **Cloudflare R2**, through `.cistack/r2.json`: uploads QA's videos and sets their expiry. Tests use a local fake.
 
 Agents run cistack's scripts only against the fakes, never against these.
 
@@ -43,6 +45,9 @@ Names only, never values. `allowed` means an agent environment may hold the valu
 | `DISCORD_API_BASE` | allowed | Points scripts at the fake Discord in tests |
 | `DISCORD_STATE_DIR` | allowed | Tests set it to a temporary folder |
 | `FAKE_GH_STATE` | allowed | The fake `gh`'s state file |
+| `CODEX_HOME` | allowed | Where Codex keeps its sessions; tests set it to a temporary folder |
+| `CISTACK_USAGE_POLL_MS` | allowed | How often usage is checked; tests shorten it |
+| `FAKE_CODEX_*` | allowed | Settings for the fake `codex` in tests |
 | `CLAUDE_PROJECT_DIR` | allowed | Set by Claude Code for hooks |
 | `CLAUDE_CONFIG_DIR` | allowed | The end-to-end check's temporary Claude config |
 | `CLAUDE_CODE_VERSION` | allowed | CI's pinned Claude Code version |
@@ -52,3 +57,4 @@ Names only, never values. `allowed` means an agent environment may hold the valu
 
 - Real Discord delivery and real GitHub effects: posts reaching the channel, actual merges and board moves.
 - Anything that needs a live, interactive Claude Code session, such as the coordinator starting agents, receiving channel messages, or hooks firing inside a real session.
+- Real Codex sessions and usage limits, real engine switches, and real uploads to Cloudflare R2.

@@ -9,6 +9,9 @@ The commands coders and QA run for this repo, agreed with the owner. Run them fr
 | Lint | `claude plugin validate --strict . && claude plugin validate --strict .claude-plugin/plugin.json` |
 | Build | none |
 | End-to-end | `CLAUDE_CONFIG_DIR="$(mktemp -d)" bash -c 'claude plugin marketplace add "$PWD" && claude plugin install cistack@cistack && grep -F "cistack@cistack" <(claude plugin list)'` |
+| Audit | none |
+
+`Audit` is the dependency audit. QA runs it only when a lockfile changed.
 
 ## Worktree setup
 

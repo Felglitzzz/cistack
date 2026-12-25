@@ -6,7 +6,7 @@
 // QA run with unverified criteria to
 // the owner in the ticket thread, and records it here. The owner has the advisor wait
 // (`settings.mjs set --advisor-wait <minutes>`, 15 by default) to answer. Any reply from the
-// owner about the ticket, in its thread or in the terminal, stops the wait. Entries live in
+// owner about the ticket, in its thread, the terminal or the project channel, stops the wait. Entries live in
 // .cistack/status.json under `waiting` with the time they were asked, so a restart or a
 // compaction keeps the time that is left.
 //
@@ -26,7 +26,7 @@
 //     once with {"due": false, "waiting": null} when the owner has replied. Run it in the
 //     background: it ends when the advisor is due, and holds nothing else.
 //   node scripts/wait.mjs answered --issue <n>
-//     The owner replied about the ticket in the terminal: stops its wait and ends its advisor
+//     The owner replied about the ticket in the terminal or the project channel: stops its wait and ends its advisor
 //     decision, a reply that reverses one included. (`route.mjs message`
 //     does the same for a reply in the thread.)
 //   node scripts/wait.mjs decide --issue <n> --chose <text> --why <text>

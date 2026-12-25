@@ -64,6 +64,11 @@
 //     lacks, which are kept and reported), deletes any verdict file the reviewer left in
 //     `.cistack/review/` and any review worktree left in `.worktrees/` for it, and shows
 //     the ticket as Done.
+//   node scripts/merge.mjs leftovers --owner <owner> --project <number>
+//     The merged pull requests that still have something left behind, for the check a
+//     running build makes: a closed ticket's local worktree or branch, or its card not
+//     Done. Changes nothing; run `cleanup` for each. Work a cleanup already kept is left
+//     alone until it can be removed.
 //
 // `merge` and `cleanup` also print `pendingLive`, the pending live confirmations as
 // `pending` lists them, and `offerTeacher`: the walkthrough the coordinator offers the
@@ -77,7 +82,7 @@ import { die, refuse, text } from "./lib/cli.mjs";
 import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
-import { boardStatus } from "./lib/board.mjs";
+import { boardItems, boardStatus, issueFacts } from "./lib/board.mjs";
 import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { qaChoice, qaOff, recordQaChoice } from "./lib/qa-choice.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
@@ -90,13 +95,13 @@ const QA_OFF_LABEL = "qa-waived";
 // What to do about a conflict: the coder's procedure is in the implement skill.
 const CONFLICT_HINT = 'If there is a conflict, send the coder the conflict and have it follow the "Resolving a merge conflict" section of the cistack:implement skill.';
 
-const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | set-qa --issues <n,...> --qa <on|off> | pending | confirm --issue <n> --evidence <text> [--items <ids>] | close-unconfirmed --issue <n> --items <ids> --reason <text> | cleanup --pr <n> --owner <owner> --project <number>";
+const USAGE = "usage: merge.mjs next --pr <n> | merge --pr <n> --owner <owner> --project <number> | rebase --pr <n> | override --pr <n> --reason <text> [--accept-security <ids>|--source advisor] | revoke-override --pr <n> | accept --pr <n> --items <ids> --reason <text> [--live <text>] | set-qa --issues <n,...> --qa <on|off> | pending | confirm --issue <n> --evidence <text> [--items <ids>] | close-unconfirmed --issue <n> --items <ids> --reason <text> | cleanup --pr <n> --owner <owner> --project <number> | leftovers --owner <owner> --project <number>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "set-qa": ["issues", "qa"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], "close-unconfirmed": ["issue", "items"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"] }[command];
+  const required = { next: ["pr"], rebase: ["pr"], override: ["pr", "reason"], "revoke-override": ["pr"], "set-qa": ["issues", "qa"], accept: ["pr", "items", "reason"], pending: [], confirm: ["issue", "evidence"], "close-unconfirmed": ["issue", "items"], merge: ["pr", "owner", "project"], cleanup: ["pr", "owner", "project"], leftovers: ["owner", "project"] }[command];
   const numbers = ["pr", "project", "issue"];
   const shapes = { issues: /^\d+(,\d+)*$/, qa: /^(on|off)$/ };
   for (const name of numbers) shapes[name] = /^\d+$/;
@@ -511,6 +516,9 @@ function finish(pr, opts, root) {
   const coder = (status.agents ?? []).find((a) => a.role === "coder" && a.issue === pr.issue);
   const freed = coder && !done.kept.length ? { coder: coder.name, resources: coder.resources ?? [] } : null;
   status.agents = (status.agents ?? []).filter((a) => a !== coder || !freed);
+  // Kept work is reported once: `leftovers` leaves it alone until it can be removed.
+  if (done.kept.length) (status.keptLeftovers ??= {})[pr.number] = pr.head;
+  else if (status.keptLeftovers) delete status.keptLeftovers[pr.number];
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
   if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
   if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
@@ -541,5 +549,34 @@ function cleanup(opts) {
   return finish(pr, opts, projectRoot());
 }
 
+// What a merge made by hand left behind. A merge made here cleans up at once, so it never
+// matches. A ticket that is open again is left alone, whatever its earlier pull request left.
+function leftovers(opts) {
+  const root = projectRoot();
+  const items = boardItems({ owner: opts.owner, number: opts.project });
+  const facts = issueFacts(items.map((item) => item.number));
+  const branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/ticket/").split("\n").filter(Boolean);
+  const reported = readCistack("status.json").keptLeftovers ?? {};
+
+  const merged = items.flatMap(({ number: issue, status }) => {
+    const ticket = facts[issue];
+    const last = ticket?.state === "CLOSED" && ticket.prs.findLast((pr) => pr.state === "MERGED");
+    if (!last) return [];
+    const notDone = status.toLowerCase() !== "done";
+    // Only a ticket with something here is worth asking GitHub about its pull request.
+    if (!notDone && !branches.some((branch) => branch.startsWith(`ticket/${issue}-`))) return [];
+    const pr = fetchPullRequest(last.number);
+    const found = [];
+    if (branches.includes(pr.branch)) {
+      const worktree = worktreeOf(root, pr.branch);
+      const kept = unmergedWork(root, pr, worktree, pr.branch);
+      if (!kept || reported[pr.number] !== pr.head) found.push(...(worktree ? ["worktree"] : []), "branch");
+    }
+    if (notDone) found.push("ticket");
+    return found.length ? [{ pr: pr.number, issue, leftovers: found }] : [];
+  });
+  return { merged };
+}
+
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "set-qa": setQa, pending, confirm, "close-unconfirmed": closeUnconfirmed, merge, cleanup }[opts.command](opts), null, 2));
+console.log(JSON.stringify({ next, rebase, override, "revoke-override": revokeOverride, accept, "set-qa": setQa, pending, confirm, "close-unconfirmed": closeUnconfirmed, merge, cleanup, leftovers }[opts.command](opts), null, 2));

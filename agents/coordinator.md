@@ -64,7 +64,7 @@ What it suggests for another role is for you to take up with the owner, through 
 
 ## When the owner doesn't answer
 
-A coder's `BLOCKED` question, a dispute about what a ticket means (review rounds 3 and 4), and a review escalation past round 4 wait for the owner for the advisor wait: 15 minutes unless the owner set another with `settings.mjs set --advisor-wait <minutes>` (ADR 0003). Then the advisor settles it. Merges, the owner's own overrides, grilling answers, publishing specs, settings and access stay the owner's: the advisor never settles them.
+A coder's `BLOCKED` question, a dispute about what a ticket means (review rounds 3 and 4), a review escalation past round 4, and a QA run that ends with unverified criteria wait for the owner for the advisor wait: 15 minutes unless the owner set another with `settings.mjs set --advisor-wait <minutes>` (ADR 0003). Then the advisor settles it. Merges, the owner's own overrides, grilling answers, publishing specs, settings and access stay the owner's: the advisor never settles them.
 
 When you put one of these questions to the owner in the ticket thread, record it at once. Write the question, with the ticket and the coder's recommendation, to `.cistack/question-<issue>.txt` with the Write tool and run
 ```
@@ -72,7 +72,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" ask --issue <n> --kind blocked|dis
 ```
 It keeps the question, the ticket's thread and the time asked in the status file's `waiting`, so a restart or a compaction keeps the time that is left. Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" until --issue <n>` in the background (`run_in_background` true): it ends when the wait is over, or at once when the owner has replied. The owner's reply about that ticket stops the wait: a message in its thread, which `route.mjs message` handles and reports as `waitStopped`, or a message to you in the terminal, for which you run `node "${CLAUDE_PLUGIN_ROOT}/scripts/wait.mjs" answered --issue <n>`. Any reply stops it, even a question back or a message to another role, and the advisor is not consulted. Answer the owner as before.
 
-For a review escalation use `--kind review-escalation --pr <n>` as described in `cistack:review-loop`. A terminal or thread reply keeps that escalation answered across restarts. If `ask` returns `answered: true`, keep the same head and round with the owner and start no timer. When `until` says `due`, consult the advisor. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
+For an unverified QA run use `--kind qa-unverified --pr <n>` and apply the advisor's choice as `cistack:qa-loop` says under "When the advisor settles an unverified run", before you run `decide`; the steps below for forwarding a decision to the coder don't apply to it. After a restart, a rerun the status file already records under `advisorQaReruns` for the head is a choice already applied. For a review escalation use `--kind review-escalation --pr <n>` as described in `cistack:review-loop`. A terminal or thread reply keeps that escalation answered across restarts. If `ask` returns `answered: true`, keep the same head and round with the owner and start no timer. When `until` says `due`, consult the advisor. Write the question, the ticket and the pull request's comments where there is one, and what you would do, to a file with the Write tool, and run
 ```
 node "${CLAUDE_PLUGIN_ROOT}/scripts/route.mjs" advisor --from wait --issue <n> --file <path>
 ```

@@ -217,6 +217,7 @@ function project(t, options = {}) {
     head,
     run,
     runAsync,
+    runScript,
     runFrom: (cwd, ...args) => runScript(script, args, cwd),
     ok,
     review,
@@ -238,6 +239,160 @@ function project(t, options = {}) {
     status: () => JSON.parse(readFileSync(join(repo, ".cistack/status.json"), "utf8")),
     worktrees: () => git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)),
   };
+}
+
+const waitScript = resolve(here, "../scripts/wait.mjs");
+const routeScript = resolve(here, "../scripts/route.mjs");
+
+// A posted run that left C2 unverified, and the steps of the advisor wait around it.
+function unverifiedRun(t) {
+  const p = project(t, { spec: null });
+  const report = goodReport({ criteria: [passed("C1"), unverified("C2")] });
+  const postReport = (worktree, given = report) => {
+    const file = join(worktree, "cistack-qa-report.json");
+    writeFileSync(file, JSON.stringify(given));
+    return p.ok(p.run("post", "--pr", "60", "--file", file));
+  };
+  postReport(p.ok(p.start()).worktree);
+
+  const wait = (...args) => p.runScript(waitScript, args);
+  const ask = () => {
+    const file = join(p.repo, ".cistack", "question.txt");
+    writeFileSync(file, "QA couldn't exercise C2: there is no simulator. I would rerun it.");
+    return wait("ask", "--issue", "41", "--kind", "qa-unverified", "--pr", "60", "--file", file);
+  };
+  const overdue = () => {
+    const status = p.status();
+    status.waiting[0].askedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    writeFileSync(join(p.repo, ".cistack/status.json"), JSON.stringify(status));
+  };
+  const consult = () => {
+    const file = join(p.repo, ".cistack", "consult.txt");
+    writeFileSync(file, "The report and the ticket.");
+    return p.runScript(routeScript, ["advisor", "--from", "wait", "--issue", "41", "--file", file]);
+  };
+  const unanswered = () => {
+    p.ok(ask());
+    overdue();
+    return p.ok(consult());
+  };
+  return {
+    ...p,
+    postReport,
+    wait,
+    ask,
+    overdue,
+    consult,
+    unanswered,
+    rerun: () => p.run("start", "--pr", "60", "--owner", "acme", "--project", "7", "--source", "advisor"),
+    sendBack: () => p.run("advisor-fix", "--pr", "60", "--why", "A simulator can be installed."),
+    decide: (chose) => wait("decide", "--issue", "41", "--chose", chose, "--why", "It is fixable."),
+    mergeNext: () => p.ok(p.runScript(mergeScript, ["next", "--pr", "60"])),
+    ticketComments: () => (p.state().issues.find((i) => i.number === 41).comments ?? []).map((c) => c.body),
+  };
+}
+
+test("an unverified run waits for the owner like any other question, for that report", (t) => {
+  const p = unverifiedRun(t);
+  const { waiting } = p.ok(p.ask());
+  assert.deepEqual([waiting.kind, waiting.pr, waiting.head, waiting.report], ["qa-unverified", 60, p.head, 1]);
+});
+
+test("only an unverified run the owner hasn't accepted can wait for the advisor", (t) => {
+  const none = project(t, { spec: null });
+  const file = join(none.repo, ".cistack", "question.txt");
+  const ask = () => {
+    writeFileSync(file, "?");
+    return none.runScript(waitScript, ["ask", "--issue", "41", "--kind", "qa-unverified", "--pr", "60", "--file", file]);
+  };
+  assert.equal(ask().code, 4, "no report");
+
+  const p = unverifiedRun(t);
+  p.ok(p.accept("C2"));
+  const r = p.ask();
+  assert.equal(r.code, 4, r.stderr);
+});
+
+test("once the owner has replied, the same report starts no new wait", (t) => {
+  const p = unverifiedRun(t);
+  p.ok(p.ask());
+  p.ok(p.wait("answered", "--issue", "41"));
+  const again = p.ok(p.ask());
+  assert.deepEqual([again.waiting, again.answered], [null, true]);
+});
+
+test("the advisor's rerun starts QA on the head once the owner's wait is over and it was consulted", (t) => {
+  const p = unverifiedRun(t);
+  assert.equal(p.rerun().code, 4, "nothing is waiting");
+  p.ok(p.ask());
+  assert.equal(p.rerun().code, 5, "the owner still has time");
+  p.overdue();
+  assert.equal(p.rerun().code, 4, "the advisor wasn't consulted");
+  assert.equal(p.worktrees().length, 1);
+  p.ok(p.consult());
+  const json = p.ok(p.rerun());
+  assert.match(json.brief, /You are QA/);
+  assert.equal(p.next().action, "running");
+});
+
+test("a second advisor rerun of QA on the same head is refused, while the owner can still start one", (t) => {
+  const p = unverifiedRun(t);
+  p.unanswered();
+  const { worktree } = p.ok(p.rerun());
+  p.ok(p.decide("Run QA again"));
+  p.postReport(worktree);
+  assert.match(p.unanswered().text, /already rerun QA on this head/);
+  const second = p.rerun();
+  assert.equal(second.code, 4, second.stderr);
+  assert.match(second.stderr, /already rerun QA on this head/);
+  assert.equal(p.worktrees().length, 1);
+  p.ok(p.start());
+});
+
+test("a new head gets its own advisor rerun", (t) => {
+  const p = unverifiedRun(t);
+  p.unanswered();
+  const first = p.ok(p.rerun()).worktree;
+  p.ok(p.decide("Run QA again"));
+  p.postReport(first);
+  p.push();
+  p.review();
+  p.postReport(p.ok(p.start()).worktree);
+  p.unanswered();
+  p.ok(p.rerun());
+});
+
+test("the advisor's send-back gives the coder the unverified items as a fix, only after an unanswered wait", (t) => {
+  const p = unverifiedRun(t);
+  assert.equal(p.sendBack().code, 4);
+  p.unanswered();
+  const { message } = p.ok(p.sendBack());
+  assert.match(message, /advisor's decision, not the owner's/);
+  assert.match(message, /C2 unverified: .*there is no simulator/);
+  assert.match(message, /A simulator can be installed\./);
+});
+
+test("the advisor is told its choices at an unverified run, and that it never passes a criterion", (t) => {
+  const p = unverifiedRun(t);
+  const { text } = p.unanswered();
+  assert.match(text, /run QA again.*send the work back to the coder.*leave it with the owner/);
+  assert.match(text, /never mark a criterion passed/);
+});
+
+for (const chose of ["Run QA again", "Send it to the coder as a fix", "Leave it with the owner"]) {
+  test(`"${chose}" is posted as an advisor decision, and the pull request still can't merge without QA's pass`, (t) => {
+    const p = unverifiedRun(t);
+    p.unanswered();
+    p.ok(p.decide(chose));
+    assert.match(p.ticketComments().at(-1), /Advisor decision.*QA run with unverified criteria/);
+    assert.ok(p.ticketComments().at(-1).includes(`Chose: ${chose}`));
+    assert.match(p.ticketComments().at(-1), /reverse this through the coordinator/);
+    assert.deepEqual(p.status().waiting, []);
+    assert.equal(p.status().decisions?.length ?? 0, 0);
+    assert.equal(p.next().action, "owner");
+    assert.deepEqual(p.mergeNext().missing, ["qa"]);
+    assert.equal(p.ok(p.ask()).answered, true, "the advisor settled this report: it starts no new wait");
+  });
 }
 
 test("start refuses a head the reviewer hasn't passed, and changes nothing", (t) => {

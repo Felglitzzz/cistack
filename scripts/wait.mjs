@@ -2,7 +2,8 @@
 // A question that blocks work waits for the owner, then the advisor settles it (ADR 0003).
 // For the coordinator.
 //
-// The coordinator puts a coder's BLOCKED question, a ticket dispute, or a review escalation to
+// The coordinator puts a coder's BLOCKED question, a ticket dispute, a review escalation or a
+// QA run with unverified criteria to
 // the owner in the ticket thread, and records it here. The owner has the advisor wait
 // (`settings.mjs set --advisor-wait <minutes>`, 15 by default) to answer. Any reply from the
 // owner about the ticket, in its thread or in the terminal, stops the wait. Entries live in
@@ -10,9 +11,10 @@
 // compaction keeps the time that is left.
 //
 // Usage:
-//   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute|review-escalation --file <path> [--thread <id>]
+//   node scripts/wait.mjs ask --issue <n> --kind blocked|dispute|review-escalation|qa-unverified --file <path> [--thread <id>]
 //     A review escalation also needs --pr <n> and waits once per head and escalated round.
-//     Replaying an escalation the owner answered returns waiting: null, answered: true.
+//     An unverified QA run also needs --pr <n> and waits once per report on the head.
+//     Replaying one the owner answered returns waiting: null, answered: true.
 //     Records the question in the file (removed) as waiting from now. The thread is the
 //     ticket's, from the status file, unless given. A second question about a ticket replaces
 //     the first.
@@ -45,8 +47,8 @@ import { fileURLToPath } from "node:url";
 import { die, quoted, refuse, text, wait } from "./lib/cli.mjs";
 import { gh } from "./lib/gh.mjs";
 import { readCistack } from "./lib/project.mjs";
-import { LAST_ROUND, pullRequest, records, reviewPassed } from "./lib/pr.mjs";
-import { KINDS, SORT, dropDecision, matchesEscalation, readWaiting, reviewEscalationAnswered, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
+import { LAST_ROUND, pullRequest, qaPassed, qaReport, qaReportNumber, records, reviewPassed } from "./lib/pr.mjs";
+import { KINDS, SORT, dropDecision, matchesEscalation, matchesQaRun, qaRunAnswered, readWaiting, rememberAnswer, reviewEscalationAnswered, stopWaiting, timed, updateStatus, waitMinutes } from "./lib/waiting.mjs";
 
 const USAGE = `usage: wait.mjs ask --issue <n> --kind ${KINDS.join("|")} --file <path> [--thread <id>] [--pr <n>] | next | until --issue <n> | answered --issue <n> | decide --issue <n> --chose <text> --why <text>`;
 const discordScript = join(dirname(fileURLToPath(import.meta.url)), "discord.mjs");
@@ -58,7 +60,7 @@ function parseArgs(argv) {
   const required = { ask: ["issue", "kind", "file"], next: [], until: ["issue"], answered: ["issue"], decide: ["issue", "chose", "why"] }[command];
   if (!required || !required.every((name) => opts[name]) || ("issue" in opts && !/^\d+$/.test(opts.issue))) die(USAGE);
   if (command === "ask" && !KINDS.includes(opts.kind)) die(`The kind of question is one of ${KINDS.join(", ")}. Got ${opts.kind}.\n${USAGE}`);
-  if (opts.kind === "review-escalation" && !/^\d+$/.test(opts.pr ?? "")) die(USAGE);
+  if (["review-escalation", "qa-unverified"].includes(opts.kind) && !/^\d+$/.test(opts.pr ?? "")) die(USAGE);
   return { command, ...opts };
 }
 
@@ -82,10 +84,18 @@ function ask(opts) {
     }
     Object.assign(entry, { pr: pr.number, head: pr.head, round });
   }
+  if (opts.kind === "qa-unverified") {
+    pr = pullRequest(opts.pr);
+    if (pr.issue !== issue || qaReport(pr)?.result !== "unverified" || qaPassed(pr)) {
+      refuse("The pull request must belong to this ticket, with an unverified QA run on its head that the owner hasn't accepted.");
+    }
+    Object.assign(entry, { pr: pr.number, head: pr.head, report: qaReportNumber(pr) });
+  }
   const waiting = updateStatus((status) => {
     if (pr) {
-      if (reviewEscalationAnswered(status, entry)) return null;
-      const existing = status.waiting?.find((w) => matchesEscalation(w, pr, entry.round));
+      const escalation = entry.kind === "review-escalation";
+      if (escalation ? reviewEscalationAnswered(status, entry) : qaRunAnswered(status, entry)) return null;
+      const existing = status.waiting?.find((w) => (escalation ? matchesEscalation(w, pr, entry.round) : matchesQaRun(w, pr, entry.report)));
       if (existing) return existing;
     }
     status.waiting = [...(status.waiting ?? []).filter((w) => w.issue !== issue), entry];
@@ -124,6 +134,8 @@ function decision(entry, chose, why) {
     "",
     entry.kind === "review-escalation"
       ? "The owner can reverse this through the coordinator. If the pull request has merged, the owner can ask for a revert."
+      : entry.kind === "qa-unverified"
+      ? "No criterion is marked passed: the pull request still needs QA's pass, or the owner's own acceptance. The owner can reverse this through the coordinator."
       : "The owner can reverse this by replying in the ticket thread: the coder gets the reply as the owner's answer.",
   ].join("\n");
 }
@@ -150,7 +162,9 @@ function decide(opts) {
   updateStatus((status) => {
     status.waiting = (status.waiting ?? []).filter((w) => w.issue !== issue);
     status.decisions = (status.decisions ?? []).filter((d) => d.issue !== issue);
-    if (entry.kind !== "review-escalation") {
+    // Left with the owner or not, this report is settled: it starts no new wait.
+    if (entry.kind === "qa-unverified") rememberAnswer(status, entry);
+    if (["blocked", "dispute"].includes(entry.kind)) {
       status.decisions.push({ issue, kind: entry.kind, thread: entry.thread, chose, why, decidedAt: new Date().toISOString() });
     }
   });

@@ -61,6 +61,8 @@ Ask for a whole spec and the coordinator dispatches every ready ticket, several 
 
 Say "build everything", "build spec #26" or "build #27" and the coordinator records that as a build in `.cistack/status.json` (so a restart or wake-up carries on with it) and works through exactly what you named. After every merge it dispatches each ticket in the scope that is ready, several at once up to your coder limit (set it to 1 to run strictly one at a time). "Everything" includes tickets added to Todo later. It posts one line in the project channel when a ticket is dispatched or blocked, on top of the posts a pull request, review, QA and merge already make, and a summary when every ticket is merged. Tell it to stop the build and nothing more is dispatched for it.
 
+While a build runs, the coordinator also checks every 5 minutes for pull requests you merged by hand: it cleans each one up, shows its ticket Done and dispatches what that unblocks. Work a cleanup has to keep is reported once. With no build running, nothing is scheduled.
+
 ## Talk to a role
 
 In a ticket thread, start a message with `@qa`, `@reviewer`, `@coder-2` (or `@coder`) or `@teacher` and it reaches that role on that ticket. (`@advisor` and `@teacher` work in any thread and the project channel: see below.) Leave the name out and it reaches whoever is working on the ticket: the reviewer or QA while one runs, otherwise the coder. The coordinator reacts 👀 to every message it passes on, and the role answers in the thread. If the role isn't running, such as a reviewer between rounds, your message is held for the next one started on that ticket.
@@ -78,6 +80,8 @@ Except for a question you left unanswered past the wait (below), it is never con
 A coder's blocked question, or a dispute about what a ticket means, waits for your answer for 15 minutes, or the time you set with `settings.mjs set --advisor-wait <minutes>`. Any reply of yours about that ticket, in its thread or in the terminal, stops the wait, even a question back, and the advisor is not consulted. Left unanswered, the advisor settles it: the ticket thread and the issue get an advisor decision with what was asked, what it chose and why, and the coder carries on from it. A restart or a compaction of the coordinator keeps the time that is left. Your next message to the coder about the ticket (or one that names `@coder`) reaches it as your answer and takes the decision's place. A message meant for the reviewer or QA at work goes to them. Merges, your own overrides, grilling, publishing specs, settings and access stay yours.
 
 A review escalated after round 4 uses the same wait. If you leave it unanswered, the advisor can allow one more round or accept the current score when security passed. The pull request records the reason and carries the `advisor-override` label. QA must pass that commit before merge, unless you turned QA off for the ticket (a QA report on it still decides), and a push or rebase ends the override.
+
+So does a QA run that ends with unverified criteria. Left unanswered, the advisor runs QA again (once per commit), sends the work back to the coder as a fix, or leaves it with you, and posts which as an advisor decision. It never marks a criterion passed or accepts one: the pull request still needs QA's pass or your acceptance.
 
 ## The teacher
 

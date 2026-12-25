@@ -522,6 +522,8 @@ function finish(pr, opts, root) {
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
   if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
   if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
+  if (status.answeredQaRuns) delete status.answeredQaRuns[pr.number];
+  if (status.advisorQaReruns) delete status.advisorQaReruns[pr.number];
   writeCistack("status.json", status);
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr);

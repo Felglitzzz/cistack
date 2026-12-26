@@ -1469,6 +1469,31 @@ test("signoff finds both tickets' evidence in the one report, each criterion on 
   assert.deepEqual(missing.map((m) => [m.ticket, m.id]), [[42, "C1"]]);
 });
 
+// The owner's QA choice for each ticket, as the coordinator records it.
+const chooseQa = (p, issues, qa) => p.ok(p.runScript(mergeScript, ["set-qa", "--issues", issues, "--qa", qa]));
+const mergeArgs = ["merge", "--pr", "60", "--owner", "acme", "--project", "7"];
+
+for (const [off, on] of [["41", "42"], ["42", "41"]]) {
+  test(`with QA off for #${off} and on for #${on}, the pull request needs a QA pass`, (t) => {
+    const p = both(t);
+    chooseQa(p, off, "off");
+    chooseQa(p, on, "on");
+    assert.equal(p.next().action, "qa");
+    const r = p.runScript(mergeScript, mergeArgs);
+    assert.equal(r.code, 4, r.stderr);
+    assert.match(r.stderr, /no qa pass/);
+  });
+}
+
+test("with QA off for both tickets, the pull request merges on the review alone", (t) => {
+  const p = both(t);
+  chooseQa(p, "41,42", "off");
+  const next = p.next();
+  assert.deepEqual([next.action, next.waived], ["passed", true]);
+  p.ok(p.runScript(mergeScript, mergeArgs));
+  assert.equal(p.state().prs[0].state, "MERGED");
+});
+
 test("the full end-to-end suite is run when either ticket has no spec", (t) => {
   const p = project(t, { also: { body: SECOND, parent: null } });
   const { brief } = p.ok(p.start());

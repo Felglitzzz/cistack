@@ -8,7 +8,7 @@
 //     For the coordinator: what the pull request needs now (review, qa, running,
 //     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
 //     `accepted` once the owner has accepted every unverified item of this head; passed with
-//     `waived` when QA is off for the ticket and no report is on the head).
+//     `waived` when QA is off for every ticket it closes and no report is on the head).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in
@@ -63,7 +63,7 @@ import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria, criterionName } from "./lib/criteria.mjs";
 import { advisorOverride, marker, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { advisorRerunUsed, requireAdvisorQaRun } from "./lib/waiting.mjs";
-import { qaOff } from "./lib/qa-choice.mjs";
+import { qaOffForAll } from "./lib/qa-choice.mjs";
 import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreesNamed } from "./lib/qa-run.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { pendingConfirmations } from "./lib/live.mjs";
@@ -493,8 +493,8 @@ function next(opts) {
   const report = qaReport(pr);
   // A run's result may be what a live confirmation was waiting to see.
   const reported = (action, more) => result(action, { ...more, pendingLive: pendingConfirmations() });
-  // The owner turned QA off for the ticket: the merge loop takes it from here.
-  const off = !report && qaOff(pr.issue);
+  // The owner turned QA off for every ticket it closes: the merge loop takes it from here.
+  const off = !report && qaOffForAll(pr.issues);
   if (off) return result("passed", { waived: true, ...off });
   if (!report) return result("qa");
   if (report.result === "passed") return reported("passed", { url: report.url });

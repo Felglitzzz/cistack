@@ -3,8 +3,8 @@
 //
 // A pull request is merged only when the reviewer has passed its current head (or the
 // owner overrode the review's score for that head), and QA has too unless the owner turned
-// QA off for its ticket (a QA report on the head still decides, and the owner can accept
-// its unverified items), one at a time, by squash.
+// QA off for every ticket it closes (a QA report on the head still decides, and the owner can
+// accept its unverified items), one at a time, by squash.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
@@ -88,7 +88,7 @@ import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardItems, boardStatus, issueFacts } from "./lib/board.mjs";
 import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
-import { qaChoice, qaOff, recordQaChoice } from "./lib/qa-choice.mjs";
+import { qaChoice, qaOffForAll, recordQaChoice } from "./lib/qa-choice.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { LIVE_LABEL, isPending, liveState, pendingConfirmations } from "./lib/live.mjs";
 import { removeReviewWorktreesOf, removeVerdictFiles } from "./lib/verdict-files.mjs";
@@ -156,9 +156,9 @@ function rebase(opts) {
   if (head === pr.head) refuse(`GitHub left pull request #${pr.number}'s head at ${head}: nothing was rebased.`);
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
   const qaCarriesOver = patchId(root, pr.base, head) === before;
-  const waived = Boolean(qaOff(pr.issue));
+  const waived = Boolean(qaOffForAll(pr.issues));
   const words = qaCarriesOver
-    ? `Its change is the same, so ${waived ? "QA stays off for its ticket" : "QA's result carries over"}. The reviewer checks the new head again, against what the base gained.`
+    ? `Its change is the same, so ${waived ? `QA stays off for its ticket${pr.issues.length > 1 ? "s" : ""}` : "QA's result carries over"}. The reviewer checks the new head again, against what the base gained.`
     : `Its change differs from before the rebase, so the new head needs a review${waived ? "" : " and QA"} again.`;
   const lines = [`**cistack \`coordinator\`** · rebased onto \`${pr.base}\``, "", `Commit \`${pr.head.slice(0, 7)}\` is now \`${head.slice(0, 7)}\`. ${words}`];
   // Only a rebase that kept the change lets QA's earlier result count for the new head.

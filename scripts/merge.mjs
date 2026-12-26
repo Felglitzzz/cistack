@@ -32,7 +32,8 @@
 //     On the owner's instruction, withdraws an advisor override and records the withdrawal.
 //   node scripts/merge.mjs accept --pr <n> --items <id,...> --reason "<one line>" [--live "<how to confirm it live>"]
 //     Only on the owner's own word to the coordinator, as for `override`. Counts the owner's
-//     acceptance of QA's unverified items, named by id (C2, an agreed check's name, audit),
+//     acceptance of QA's unverified items, named by id (C2, or #46 C2 when the pull request
+//     closes several tickets; an agreed check's name; audit),
 //     for the current head only. Refused unless the head's QA report is unverified, or when
 //     an item isn't unverified in it or an unverified one is left out. A failed item can't be
 //     accepted. The items stay unverified in the report. Comments on the pull request and
@@ -48,7 +49,9 @@
 //     The tickets labelled `live-confirmation-pending`, open or closed, each with the
 //     pull request, the items still pending and the note that says how to confirm them live.
 //     A pull request merged under an acceptance with a note (`merge`, or `cleanup` of one
-//     merged by hand) puts that comment and label on its ticket, once.
+//     merged by hand) puts that comment and label on its ticket, once. When it closes several,
+//     each ticket with an accepted item gets its own, naming its items as C2; an agreed
+//     command or audit goes on the first. `liveConfirmation` in the output is then a list.
 //   node scripts/merge.mjs confirm --issue <n> --evidence "<one line>" [--items <id,...>]
 //     Only when the items were seen working live, or the owner said they were confirmed.
 //     Posts the evidence on the ticket, naming the items (all that are left, without
@@ -79,6 +82,7 @@
 
 import { randomUUID } from "node:crypto";
 import { die, refuse, text } from "./lib/cli.mjs";
+import { criterionNamed } from "./lib/criteria.mjs";
 import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
@@ -470,15 +474,28 @@ function offerTeacher(pr) {
 // a label that stays on the closed ticket. Once is enough: the comment is the record, so a
 // tidy after it (even after the confirmation was recorded and the label removed) adds nothing.
 // The label goes first, so a failure between the two leaves a retry to finish both.
+// With several tickets each holds its own items, named as on the ticket (C1), and only a
+// ticket with one is marked. An agreed command or audit belongs to none, so the first has it.
 function askLiveConfirmation(pr) {
-  const note = unverifiedAcceptance(pr)?.note;
-  if (!note) return null;
-  const { items } = unverifiedAcceptance(pr);
-  const ticket = ghJson(["issue", "view", String(pr.issue), "--json", "title,url,labels,comments"]);
+  const acceptance = unverifiedAcceptance(pr);
+  if (!acceptance?.note) return null;
+  const owned = new Map(pr.issues.map((issue) => [issue, []]));
+  for (const item of acceptance.items) {
+    const named = criterionNamed(item);
+    if (owned.has(named?.ticket)) owned.get(named.ticket).push(named.id);
+    else owned.get(pr.issue).push(item);
+  }
+  const marked = [...owned].flatMap(([issue, items]) => (items.length ? markPending(pr, issue, items, acceptance.note) : []));
+  if (!marked.length) return null;
+  return pr.issues.length > 1 ? marked : marked[0];
+}
+
+function markPending(pr, issue, items, note) {
+  const ticket = ghJson(["issue", "view", String(issue), "--json", "title,url,labels,comments"]);
   const already = records(ticket, "live-confirmation").some((record) => record.pr === pr.number && record.head === pr.head);
-  if (already) return null;
+  if (already) return [];
   gh(["label", "create", LIVE_LABEL, "--force", "--description", "Merged unverified; to be confirmed live", "--color", "D93F0B"]);
-  gh(["issue", "edit", String(pr.issue), "--add-label", LIVE_LABEL]);
+  gh(["issue", "edit", String(issue), "--add-label", LIVE_LABEL]);
   const lines = [
     marker("live-confirmation", { pr: pr.number, head: pr.head, items, note }),
     `**cistack \`coordinator\`** · live confirmation pending · pull request #${pr.number} merged at \`${pr.head.slice(0, 7)}\``,
@@ -487,8 +504,8 @@ function askLiveConfirmation(pr) {
     "",
     `To confirm live: ${note}`,
   ];
-  gh(["issue", "comment", String(pr.issue), "--body-file", "-"], { input: lines.join("\n") });
-  return { issue: pr.issue, items, note };
+  gh(["issue", "comment", String(issue), "--body-file", "-"], { input: lines.join("\n") });
+  return [{ issue, items, note }];
 }
 
 // Removes what a merged pull request leaves behind, and shows its ticket as Done.

@@ -1388,6 +1388,71 @@ test("a report that leaves out a criterion of either ticket is refused", (t) => 
   assert.match(p.comments().at(-1).body, /\*\*#42 C2\*\* passed: A failed export says why\./);
 });
 
+// The two-ticket pull request after a QA run that left `left` unverified, and what the
+// coordinator and GitHub hold around it.
+function bothUnverified(t, left, { checks = [] } = {}) {
+  const p = both(t);
+  const { worktree } = p.ok(p.start());
+  const criteria = bothCriteria.map((id) => (left.includes(id) ? unverified(id) : passed(id)));
+  const agreed = ["Install", "Test"].map((step) => check(step, checks.includes(step) ? "unverified" : "passed"));
+  p.ok(postFrom(p, worktree, bothReport({ criteria, checks: agreed })));
+  const merge = (...args) => p.runScript(mergeScript, args);
+  const issue = (number) => p.state().issues.find((i) => i.number === number);
+  return {
+    ...p,
+    acceptWithNote: (items) => merge("accept", "--pr", "60", "--items", items, "--reason", "Probed by hand.", "--live", "Export a report."),
+    mergePr: () => p.ok(merge("merge", "--pr", "60", "--owner", "acme", "--project", "7")),
+    cleanup: () => p.ok(merge("cleanup", "--pr", "60", "--owner", "acme", "--project", "7")),
+    pending: () => p.ok(merge("pending")).pending.map((entry) => [entry.issue, entry.items]),
+    confirm: (number, ...more) => merge("confirm", "--issue", String(number), "--evidence", "Seen.", ...more),
+    liveComments: (number) => (issue(number).comments ?? []).map((c) => c.body).filter((body) => body.startsWith("<!-- cistack:live-confirmation ")),
+    labels: (number) => issue(number).labels ?? [],
+  };
+}
+
+test("unverified items of two tickets are accepted by those names, and all of them or none", (t) => {
+  const p = bothUnverified(t, ["#41 C2", "#42 C1"]);
+  for (const [items, left] of [["#41 C2", "#42 C1"], ["#42 C1", "#41 C2"]]) {
+    const r = p.acceptWithNote(items);
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.stderr.includes(`${left} is left out`), r.stderr);
+  }
+  assert.equal(p.acceptWithNote("C1,C2").code, 4, "a name without its ticket is not an item");
+  assert.deepEqual(p.ok(p.acceptWithNote("#41 C2,#42 C1")).items, ["#41 C2", "#42 C1"]);
+});
+
+test("after the merge each ticket holds its own live confirmations, confirmed one ticket at a time", (t) => {
+  const p = bothUnverified(t, ["#41 C2", "#42 C1", "#42 C2"], { checks: ["Test"] });
+  p.ok(p.acceptWithNote("#41 C2,#42 C1,#42 C2,Test"));
+  const { liveConfirmation } = p.mergePr();
+  // An agreed command belongs to no ticket, so it goes on the first.
+  assert.deepEqual(liveConfirmation.map(({ issue, items }) => [issue, items]), [[41, ["C2", "Test"]], [42, ["C1", "C2"]]]);
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]], [42, ["C1", "C2"]]]);
+  for (const number of [41, 42]) {
+    assert.deepEqual(p.labels(number), ["live-confirmation-pending"]);
+    assert.equal(p.liveComments(number).length, 1);
+  }
+  assert.match(p.liveComments(42)[0], /merged with C1, C2 unverified/);
+  assert.doesNotMatch(p.liveComments(42)[0], /Test/);
+
+  p.ok(p.confirm(42));
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]]]);
+  assert.deepEqual(p.labels(42), []);
+
+  // Tidying again adds nothing, on the confirmed ticket or the other.
+  assert.equal(p.cleanup().liveConfirmation, null);
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]]]);
+  assert.deepEqual([p.liveComments(41).length, p.liveComments(42).length, p.labels(42).length], [1, 1, 0]);
+});
+
+test("a ticket with no accepted item gets neither a live confirmation nor the label", (t) => {
+  const p = bothUnverified(t, ["#42 C2"]);
+  p.ok(p.acceptWithNote("#42 C2"));
+  p.mergePr();
+  assert.deepEqual(p.pending(), [[42, ["C2"]]]);
+  assert.deepEqual([p.liveComments(41), p.labels(41)], [[], []]);
+});
+
 test("the full end-to-end suite is run when either ticket has no spec", (t) => {
   const p = project(t, { also: { body: SECOND, parent: null } });
   const { brief } = p.ok(p.start());

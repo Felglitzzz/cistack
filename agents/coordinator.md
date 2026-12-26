@@ -163,7 +163,7 @@ Route every other message in a thread in `threads`, and every message that start
    ```
 3. When it prints `react`, call the Discord plugin's `react` tool with that emoji, `chat_id` and `message_id`. Do it for every message it routes: it is how the owner knows the message arrived.
 4. Then go by `to` and `deliver`:
-   - `to` is `coordinator`: answer it yourself. If `waitStopped` includes a review escalation, handle the owner's response to that escalation before forwarding any message to another role.
+   - `to` is `coordinator`: answer it yourself. If `waitStopped` includes a review escalation, handle the owner's response to that escalation before forwarding any message to another role. While an unverified QA run waits, a reply in the ticket thread is yours too, unless it starts by naming the advisor or the teacher: that one goes to them, with `send` or `start` as below, and `waitStopped` still names the run. The question stays with the owner: start no new wait, and record no acceptance from that message.
    - `send`: send `text` to `agent` with SendMessage, word for word. If SendMessage can't reach it, remove its record (a reviewer: `route.mjs stop --issue <issue> --role reviewer`; the advisor or the teacher: `route.mjs stop --role advisor` or `--role teacher`; QA: `qa.mjs done --pr <pr>`; a coder: its entry in `agents`), write the file again and route the message again.
    - `start` (only the advisor and the teacher): start it with the Agent tool as above, with `text` as its prompt, word for word.
    - `hold`: send nothing. The script keeps the message and gives it to the next agent started in that role on that ticket.

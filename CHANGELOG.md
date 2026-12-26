@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.1
+
+- While an unverified QA run waits for you, a message in the ticket thread that starts with `@advisor` or `@teacher` reaches that role instead of the coordinator (#148). It still stops the wait, and the question stays with you.
+- Not yet confirmed live: the advisor answering in the thread during an unverified run.
+
 ## 0.47.0
 
 - While a build runs, pull requests you merged by hand are picked up within 5 minutes (#42): cleaned up, their tickets shown Done, and what they unblock dispatched. On Claude the coordinator schedules the check; on Codex the supervisor queues it. Work a cleanup keeps is reported once.

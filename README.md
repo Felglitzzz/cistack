@@ -81,7 +81,7 @@ A coder's blocked question, or a dispute about what a ticket means, waits for yo
 
 A review escalated after round 4 uses the same wait. If you leave it unanswered, the advisor can allow one more round or accept the current score when security passed. The pull request records the reason and carries the `advisor-override` label. QA must pass that commit before merge, unless you turned QA off for the ticket (a QA report on it still decides), and a push or rebase ends the override.
 
-So does a QA run that ends with unverified criteria. Left unanswered, the advisor runs QA again (once per commit), sends the work back to the coder as a fix, or leaves it with you, and posts which as an advisor decision. It never marks a criterion passed or accepts one: the pull request still needs QA's pass or your acceptance.
+So does a QA run that ends with unverified criteria. Left unanswered, the advisor runs QA again (once per commit), sends the work back to the coder as a fix, or leaves it with you, and posts which as an advisor decision. It never marks a criterion passed or accepts one: the pull request still needs QA's pass or your acceptance. Before you answer, you can ask `@advisor` or `@teacher` about it in the ticket thread: they answer you there, the wait stops, and the question stays with you. Your other replies there go to the coordinator.
 
 ## The teacher
 

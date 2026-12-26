@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../scripts/route.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
+const waitScript = resolve(here, "../scripts/wait.mjs");
 
 const CHANNEL = "1000";
 // The spec #39 and its ticket #41, each with a thread.
@@ -546,6 +547,53 @@ test("the owner's reply about an unverified QA run reaches the coordinator even 
   assert.equal(reply.waitStopped[0].kind, "qa-unverified");
   assert.deepEqual(p.status().waiting, []);
 });
+
+const unverifiedRunAsked = () => asked(3, { kind: "qa-unverified", pr: 60, head: "abc", report: 1 });
+
+// What `wait.mjs next` lists as still waiting.
+const stillWaiting = (p) => JSON.parse(execFileSync(process.execPath, [waitScript, "next"], { cwd: p.repo, encoding: "utf8" })).waiting;
+
+for (const role of ["advisor", "teacher"]) {
+  test(`during an unverified QA run, a message naming the ${role} reaches it, starting it, and still stops the wait`, (t) => {
+    const p = project(t, { status: { waiting: [unverifiedRunAsked()] } });
+    const json = p.ticket(`@${role} what is unverified about C2?`);
+    assert.equal(json.to, role);
+    assert.equal(json.deliver, "start");
+    assert.equal(json.agent, role);
+    assert.equal(json.react, "👀");
+    assert.match(json.text, /> @(advisor|teacher) what is unverified about C2\?/);
+    assert.deepEqual(
+      json.waitStopped.map((w) => [w.issue, w.kind, w.pr, w.report]),
+      [[41, "qa-unverified", 60, 1]],
+    );
+    assert.deepEqual(stillWaiting(p), []);
+  });
+
+  test(`during an unverified QA run, a message naming a running ${role} is sent to it`, (t) => {
+    const p = project(t, { agents: [coder(), { name: role, role }], status: { waiting: [unverifiedRunAsked()] } });
+    const json = p.ticket(`@${role} and C3?`);
+    assert.equal(json.to, role);
+    assert.equal(json.deliver, "send");
+  });
+
+  test(`a reply to a review escalation that names the ${role} still goes to the coordinator`, (t) => {
+    const p = project(t, { status: { waiting: [asked(3, { kind: "review-escalation", pr: 60, head: "abc", round: 4 })] } });
+    const reply = p.ticket(`@${role} what do you make of it?`);
+    assert.equal(reply.to, "coordinator");
+    assert.equal(reply.deliver, undefined);
+    assert.equal(reply.waitStopped[0].kind, "review-escalation");
+  });
+}
+
+for (const text of ["I accept C2.", "@coder redo C2.", "@coder-2 redo C2.", "@reviewer look again.", "@qa run it again.", "@coordinator I accept C2."]) {
+  test(`during an unverified QA run, "${text}" still goes to the coordinator`, (t) => {
+    const p = project(t, { agents: [coder(), reviewerRun, qaRun], status: { waiting: [unverifiedRunAsked()] } });
+    const reply = p.ticket(text);
+    assert.equal(reply.to, "coordinator");
+    assert.equal(reply.deliver, undefined);
+    assert.equal(reply.waitStopped[0].kind, "qa-unverified");
+  });
+}
 
 test("a message in another thread leaves a waiting question waiting", (t) => {
   const p = project(t, { status: { waiting: [asked(3)] } });

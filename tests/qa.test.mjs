@@ -13,6 +13,7 @@ const script = resolve(here, "../scripts/qa.mjs");
 const reviewScript = resolve(here, "../scripts/review.mjs");
 const mergeScript = resolve(here, "../scripts/merge.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
+const signoffScript = resolve(here, "../scripts/signoff.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
 const STATUSES = ["Todo", "In progress", "In review", "In QA", "Done", "Blocked"];
@@ -1451,6 +1452,21 @@ test("a ticket with no accepted item gets neither a live confirmation nor the la
   p.mergePr();
   assert.deepEqual(p.pending(), [[42, ["C2"]]]);
   assert.deepEqual([p.liveComments(41), p.labels(41)], [[], []]);
+});
+
+test("signoff finds both tickets' evidence in the one report, each criterion on its own ticket", (t) => {
+  // #41 C1 and #42 C1 have the same words: only the ticket tells them apart.
+  const p = bothUnverified(t, ["#42 C1", "#42 C2"]);
+  p.ok(p.acceptWithNote("#42 C1,#42 C2"));
+  p.mergePr();
+  p.ok(p.confirm(42, "--items", "C2"));
+  const { tickets, missing } = p.ok(p.runScript(signoffScript, ["check", "--spec", "39"]));
+  const found = tickets.map((ticket) => [ticket.number, ticket.criteria.map((c) => [c.id, c.status, c.source ?? c.live])]);
+  assert.deepEqual(found, [
+    [41, [["C1", "evidenced", "qa"], ["C2", "evidenced", "qa"]]],
+    [42, [["C1", "missing", "pending"], ["C2", "evidenced", "live"]]],
+  ]);
+  assert.deepEqual(missing.map((m) => [m.ticket, m.id]), [[42, "C1"]]);
 });
 
 test("the full end-to-end suite is run when either ticket has no spec", (t) => {

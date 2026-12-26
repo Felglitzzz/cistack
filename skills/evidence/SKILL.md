@@ -99,6 +99,7 @@ Write this JSON with the Write tool to the file your brief names, then run the `
 ```
 
 - One entry for every criterion and every agreed command.
+- A pull request that closes several tickets has every one's criteria in your brief, each named with its ticket (`#46 C1`). Read each ticket, judge them all, and give that name as the `id`.
 - `ran` and `evidence` are one line each. Evidence is what you observed: an output line, a status code, a file's contents. It is not your opinion of the code.
 - `notes` is optional. Each is a problem below the finding bar: unrealistic, or a small deviation with the behavior working. It is posted under its own heading, changes no verdict or the result, and the coder is not sent it. A realistic problem that matters is a failed criterion or a regression.
 - `audit` only when the lockfile changed: the counts, or `{ "unverified": "<why>" }`.

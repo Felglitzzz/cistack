@@ -8,7 +8,7 @@
 //     For the coordinator: what the pull request needs now (review, qa, running,
 //     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
 //     `accepted` once the owner has accepted every unverified item of this head; passed with
-//     `waived` when QA is off for the ticket and no report is on the head).
+//     `waived` when QA is off for every ticket it closes and no report is on the head).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in
@@ -30,7 +30,8 @@
 //     lockfile changed), "regressions": ["<what broke>"], "notes": [{"where", "problem"}]
 //     (optional: gaps beyond the criteria in a rare or theoretical case, posted under their
 //     own heading; they change no verdict and the coder isn't sent them), and either "videos": ["<path
-//     inside the worktree>"] or "noVideo": "<why>", and, for a ticket under a spec,
+//     inside the worktree>"] or "noVideo": "<why>"; for a pull request that closes several
+//     tickets, every one's criteria are judged and each id names its ticket, "#46 C1"), and, for a ticket under a spec,
 //     "endToEnd": ["<which end-to-end tests you ran, and what happened>"] (empty when
 //     none). The full suite is then no agreed command of this run: it is the regression
 //     run's (scripts/regression.mjs). A fix for tests that failed in one is told to run them. A ticket with no spec gets the full suite. Works out the result (passed,
@@ -59,10 +60,10 @@ import { runningEngine } from "./lib/engine.mjs";
 import { waitIfAtLimit } from "./lib/usage.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
-import { acceptanceCriteria } from "./lib/criteria.mjs";
+import { acceptanceCriteria, criterionName } from "./lib/criteria.mjs";
 import { advisorOverride, marker, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { advisorRerunUsed, requireAdvisorQaRun } from "./lib/waiting.mjs";
-import { qaOff } from "./lib/qa-choice.mjs";
+import { qaOffForAll } from "./lib/qa-choice.mjs";
 import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreesNamed } from "./lib/qa-run.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { pendingConfirmations } from "./lib/live.mjs";
@@ -95,23 +96,31 @@ const LOCKFILES = new Set([
 
 // The full end-to-end suite of a ticket under a spec is the spec's regression run's, so it is
 // not among the commands of the pull request's run: `suite` is what is left out.
-function qaCommands(root, base, ticket) {
+function qaCommands(root, base, tickets) {
   const docs = agreed(root, base);
-  const left = ticket.parent ? docs.steps.filter(isEndToEnd) : [];
+  const left = tickets.every((ticket) => ticket.parent) ? docs.steps.filter(isEndToEnd) : [];
   // A fix for tests that failed there: they cover it, so QA is to run them.
-  const failed = left.length ? covered(ticket) : [];
+  const failed = left.length ? tickets.flatMap(covered) : [];
   const fixed = left.filter(({ step }) => failed.includes(step)).map(({ command }) => command);
   return { ...docs, suite: left.map(({ command }) => command), fixed, steps: docs.steps.filter((row) => !left.includes(row)) };
 }
 
-const ticketOf = (pr) => ghJson(["issue", "view", String(pr.issue), "--json", "title,body,url,parent"]);
+// Every ticket the pull request closes, the main one first.
+const ticketsOf = (pr) => pr.issues.map((number) => ({ number, ...ghJson(["issue", "view", String(number), "--json", "title,body,url,parent"]) }));
 
-// The ticket's acceptance criteria, as C1, C2 and so on.
-function criteria(pr, ticket) {
-  const found = acceptanceCriteria(ticket.body);
-  if (!found.length) refuse(`Ticket #${pr.issue} has no acceptance criteria to judge. Add them under "## Acceptance criteria".`);
-  return found.map((criterion, i) => ({ id: `C${i + 1}`, text: criterion }));
-}
+// Each ticket's acceptance criteria, as C1, C2 and so on, with the ticket in the name when
+// there are several.
+const criteria = (tickets) =>
+  tickets.flatMap(({ number, body }) => {
+    const found = acceptanceCriteria(body);
+    if (!found.length) refuse(`Ticket #${number} has no acceptance criteria to judge. Add them under "## Acceptance criteria".`);
+    return found.map((criterion, i) => ({ id: criterionName(tickets, number, `C${i + 1}`), ticket: number, text: criterion }));
+  });
+
+const listed = (numbers) => {
+  const names = numbers.map((number) => `#${number}`);
+  return names.length > 1 ? `tickets ${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : `ticket ${names[0]}`;
+};
 
 const changedLockfiles = (root, pr) =>
   git(root, "diff", "--no-renames", "--name-only", "-z", `origin/${pr.base}...${pr.head}`)
@@ -155,14 +164,15 @@ function suiteLines(suite, fixed) {
   ];
 }
 
-function brief({ pr, ticket, run, docs, list, files }) {
+function brief({ pr, tickets, run, docs, list, files }) {
   const { worktree } = run;
+  const specs = [...new Set(tickets.flatMap(({ parent }) => (parent ? [parent.number] : [])))];
   const lines = [
-    `You are QA. Judge the behavior of pull request #${pr.number} at commit \`${pr.head}\`, for ticket #${pr.issue}.`,
+    `You are QA. Judge the behavior of pull request #${pr.number} at commit \`${pr.head}\`, for ${listed(pr.issues)}.`,
     "",
     `- Pull request: ${pr.url}, base \`${pr.base}\`.`,
-    `- Ticket: \`gh issue view ${pr.issue} --json number,title,body,comments\`. Read it yourself.`,
-    ...(ticket.parent ? [`- Spec: \`gh issue view ${ticket.parent.number} --json title,body\`.`] : []),
+    ...pr.issues.map((issue) => `- Ticket: \`gh issue view ${issue} --json number,title,body,comments\`. Read it yourself.`),
+    ...specs.map((spec) => `- Spec: \`gh issue view ${spec} --json title,body\`.`),
     ...worktreeLines({ worktree, withheld: docs.environment.withheld, files, copy: `node "${qaScript}" copy --pr ${pr.number} --path <file>` }),
     runningEngine() === "codex"
       ? `- Your report: write the JSON to \`${join(worktree, REPORT_FILE)}\` with the file-editing tool, and stop everything you started. Your sandbox lets you write only in your worktree, so you don't run \`qa.mjs post\` (it removes your worktree and updates the status file): the coordinator posts the file when you finish. End with one line saying the file is written.`
@@ -171,6 +181,7 @@ function brief({ pr, ticket, run, docs, list, files }) {
     "",
     "## Acceptance criteria",
     "",
+    ...(tickets.length > 1 ? [`This pull request closes ${tickets.length} tickets: judge them all, and give each criterion's \`id\` in your report as it is named here, with its ticket.`, ""] : []),
     ...list.map((c) => `- ${c.id}: ${c.text}`),
     "",
     "## Agreed commands",
@@ -216,16 +227,16 @@ function start(opts) {
     requireUnansweredRun(pr);
   }
   waitIfAtLimit("QA run");
-  const ticket = ticketOf(pr);
-  const list = criteria(pr, ticket);
+  const tickets = ticketsOf(pr);
+  const list = criteria(tickets);
   const root = projectRoot();
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
-  const docs = qaCommands(root, pr.base, ticket);
+  const docs = qaCommands(root, pr.base, tickets);
   const files = setupFiles(docs.commandsDoc, root);
   const lockfiles = changedLockfiles(root, pr);
 
   const move = boardStatus({ owner: opts.owner, number: opts.project, status: "In QA", hint: "Run the same command again to finish." });
-  move(ticket.url);
+  move(tickets[0].url);
   for (const left of worktreesNamed(root, `pr-${pr.number}`)) removeWorktree(root, left);
   const worktree = newWorktree(root, `pr-${pr.number}`, pr.head);
   const state = readStatus();
@@ -237,7 +248,7 @@ function start(opts) {
   // Spent only once the run is recorded, so a start that failed can be run again.
   if (advisor) ((state.advisorQaReruns ??= {})[pr.number] ??= []).push(pr.head);
   writeCistack("status.json", state);
-  const task = [brief({ pr, ticket, run, docs, list, files }), owners].filter(Boolean).join("\n\n");
+  const task = [brief({ pr, tickets, run, docs, list, files }), owners].filter(Boolean).join("\n\n");
   // On Codex QA only writes its report, and the coordinator posts it (docs/engine-steps.md).
   const codex = runningEngine() === "codex" ? { reportFile: join(worktree, REPORT_FILE), postCommand: postCommand(pr, worktree) } : {};
   return { name: run.name, pr: pr.number, issue: pr.issue, head: pr.head, model, worktree, brief: task, ...codex };
@@ -364,7 +375,7 @@ function reportComment({ head, result, criteria, checks, audit, regressions, not
   const data = {
     head,
     result,
-    criteria: criteria.map(({ id, criterion, verdict, evidence }) => ({ id, criterion, verdict, evidence })),
+    criteria: criteria.map(({ id, ticket, criterion, verdict, evidence }) => ({ id, ...(ticket ? { ticket } : {}), criterion, verdict, evidence })),
     failed: [...problems("failed"), ...regressions.map((r) => `Regression: ${r}`)],
     unverified: problems("unverified"),
     // The ids an unverified acceptance names (merge.mjs accept).
@@ -418,9 +429,12 @@ async function post(opts) {
   const pr = pullRequest(opts.pr);
   if (pr.head !== head) refuse(`The pull request's head is now ${pr.head}, not the ${head} this run checked. Its report no longer counts.`);
   const root = projectRoot();
-  const ticket = ticketOf(pr);
-  const docs = qaCommands(root, pr.base, ticket);
-  const criteriaGiven = checkedCriteria(input.criteria, criteria(pr, ticket), (id) => `${id} is not one of the ticket's acceptance criteria.`);
+  const tickets = ticketsOf(pr);
+  const docs = qaCommands(root, pr.base, tickets);
+  const list = criteria(tickets);
+  const checkedOnes = checkedCriteria(input.criteria, list, (id) => `${id} is not one of the ${tickets.length > 1 ? "tickets'" : "ticket's"} acceptance criteria.`);
+  // With several tickets the report keeps which one each criterion is of.
+  const criteriaGiven = tickets.length > 1 ? checkedOnes.map((c, i) => ({ ...c, ticket: list[i].ticket })) : checkedOnes;
   const checks = checkedChecks(input.checks, docs.steps.map(({ step }) => step));
   const endToEnd = checkedSuite(input.endToEnd, docs.suite);
   const audit = checkedAudit(input.audit, lockfiles, docs.audit);
@@ -479,8 +493,8 @@ function next(opts) {
   const report = qaReport(pr);
   // A run's result may be what a live confirmation was waiting to see.
   const reported = (action, more) => result(action, { ...more, pendingLive: pendingConfirmations() });
-  // The owner turned QA off for the ticket: the merge loop takes it from here.
-  const off = !report && qaOff(pr.issue);
+  // The owner turned QA off for every ticket it closes: the merge loop takes it from here.
+  const off = !report && qaOffForAll(pr.issues);
   if (off) return result("passed", { waived: true, ...off });
   if (!report) return result("qa");
   if (report.result === "passed") return reported("passed", { url: report.url });

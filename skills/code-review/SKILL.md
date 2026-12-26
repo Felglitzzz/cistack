@@ -14,7 +14,7 @@ Your brief names a worktree made for this round, already detached at the head, w
 
 ## 2. Read
 
-- The ticket and its spec, from GitHub.
+- The ticket and its spec, from GitHub. When the pull request closes several tickets, your brief names them all: read each one, and `ticket criteria` covers every one's.
 - The project's standards: `CLAUDE.md` or `AGENTS.md`, contributing and coding-standard files, `docs/agents/`, and the glossary and ADRs that `docs/agents/domain.md` names.
 - The diff, then the callers, types and tests around it.
 - A `## Conflict resolution` section in the pull request's body, when the coder resolved a merge conflict. For each file it lists, check in the diff and the base's history (`git -C "<worktree>" log origin/<base> -- <file>`) that the other pull request's change is still there beside the ticket's. A change that was dropped fails `correctness`, naming the file and the lost change.

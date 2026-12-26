@@ -4,7 +4,7 @@
 import { refuse } from "./cli.mjs";
 import { gh, ghJson } from "./gh.mjs";
 import { readCistack, writeCistack } from "./project.mjs";
-import { qaOff } from "./qa-choice.mjs";
+import { qaOffForAll } from "./qa-choice.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
@@ -20,7 +20,9 @@ export function fetchPullRequest(selector) {
     number: pr.number,
     state: pr.state,
     draft: pr.isDraft === true,
+    // The main ticket: its thread, board moves and coder's place are the pull request's.
     issue: pr.closingIssuesReferences[0]?.number,
+    issues: pr.closingIssuesReferences.map((ticket) => ticket.number),
     url: pr.url,
     head: pr.headRefOid,
     base: pr.baseRefName,
@@ -116,11 +118,11 @@ export const qaReportNumber = (pr) => records(pr, "qa").findLastIndex((report) =
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
 // QA passed the head, or found nothing failed and the owner accepted every unverified item.
-// With no report on the head, QA being off for the ticket counts, at every head; a report on
-// the head decides on its own.
+// With no report on the head, QA being off for every ticket it closes counts, at every head;
+// a report on the head decides on its own.
 export function qaPassed(pr) {
   const report = qaReport(pr);
-  if (!report) return Boolean(qaOff(pr.issue));
+  if (!report) return Boolean(qaOffForAll(pr.issues));
   if (report.result === "passed") return true;
   if (advisorOverride(pr)) return false;
   if (report.result !== "unverified") return false;

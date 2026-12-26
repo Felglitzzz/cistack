@@ -293,15 +293,17 @@ function reviewScope(pr, worktree, latest) {
 }
 
 function reviewerBrief(pr, round, worktree, { disputes, settled, latest }, rebase) {
-  const spec = ghJson(["issue", "view", String(pr.issue), "--json", "parent"]).parent?.number;
+  const specs = [...new Set(pr.issues.flatMap((issue) => ghJson(["issue", "view", String(issue), "--json", "parent"]).parent?.number ?? []))];
+  const several = pr.issues.length > 1;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
   const verdictFile = verdictPath(pr, round);
   const lines = [
     `You are the reviewer. Review pull request #${pr.number}, round ${round}.`,
     "",
     `- Pull request: ${pr.url}, head \`${pr.head}\`, base \`${pr.base}\`.`,
-    `- Ticket: \`gh issue view ${pr.issue} --json number,title,body,comments\`. Read it yourself.`,
-    ...(spec ? [`- Spec: \`gh issue view ${spec} --json title,body\`.`] : []),
+    ...pr.issues.map((issue) => `- Ticket: \`gh issue view ${issue} --json number,title,body,comments\`. Read it yourself.`),
+    ...(several ? [`- It closes tickets ${pr.issues.slice(0, -1).map((n) => `#${n}`).join(", ")} and #${pr.issues.at(-1)}: judge \`ticket criteria\` against every one's acceptance criteria, and name the ticket in a finding about one.`] : []),
+    ...specs.map((spec) => `- Spec: \`gh issue view ${spec} --json title,body\`.`),
     `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
     postStep(pr, verdictFile),
     ...readerRules,

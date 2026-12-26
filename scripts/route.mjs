@@ -43,7 +43,9 @@
 //
 // A message from the owner in a ticket's thread stops that ticket's wait (`waitStopped` lists
 // what it stopped), and after an advisor decision on the ticket it reaches the coder as the
-// owner's answer, reversing the decision: told once.
+// owner's answer, reversing the decision: told once. A reply that stops the wait on a review
+// escalation is the coordinator's, whoever it names, and so is one that stops the wait on an
+// unverified QA run, unless it names the advisor or the teacher.
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed,
 // 3 token lacks the project scope, 4 refused, 5 not yet.
@@ -248,8 +250,9 @@ function route({ chat, message }, words) {
   if (stopped.some((entry) => entry.kind === "review-escalation")) {
     return { to: "coordinator", issue, react: "👀", why: "The owner replied to a review escalation.", ...stoppedWaits };
   }
-  // An acceptance or a fixed obstacle is the coordinator's to act on, never a coder's.
-  if (stopped.some((entry) => entry.kind === "qa-unverified")) {
+  // An acceptance or a fixed obstacle is the coordinator's to act on, never a coder's. A
+  // question to the advisor or the teacher is theirs: the run stays with the owner.
+  if (!SESSION_ROLES.includes(named) && stopped.some((entry) => entry.kind === "qa-unverified")) {
     return { to: "coordinator", issue, react: "👀", why: "The owner replied about an unverified QA run.", ...stoppedWaits };
   }
   if (SESSION_ROLES.includes(named)) return { ...toSessionRole(named, { from: "owner", chat }, words), react: "👀", ...stoppedWaits };

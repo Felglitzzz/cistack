@@ -13,6 +13,9 @@ export function qaOff(issue) {
   return readCistack("qa-waivers.json")[issue] ?? null;
 }
 
+// The same for a pull request: QA is off only when it is off for every ticket it closes.
+export const qaOffForAll = (issues) => (issues.every(qaOff) ? qaOff(issues[0]) : null);
+
 // "on", "off", or null when the owner hasn't chosen.
 export const qaChoice = (issue) => readCistack(FILE)[issue] ?? (qaOff(issue) ? "off" : null);
 

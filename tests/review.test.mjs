@@ -37,6 +37,7 @@ const [BASE, HEAD, PUSHED] = (() => {
 const issues = [
   { number: 39, title: "Spec: exports", parent: null, blockedBy: [] },
   { number: 41, title: "Export button", parent: 39, blockedBy: [] },
+  { number: 42, title: "Empty report", parent: 39, blockedBy: [] },
 ];
 const pullRequest = (over = {}) => ({ number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head: HEAD, base: "main", closes: [41], comments: [], ...over });
 
@@ -192,6 +193,14 @@ function verdict(findings = [], { head = HEAD, rulings, securityReview = "built-
   for (const f of findings) checklist[f.item] = "fail";
   return { head, checklist, findings, securityReview, ...(rulings ? { rulings } : {}), ...(notes ? { notes } : {}) };
 }
+
+test("for a pull request that closes two tickets, the reviewer's brief names both", (t) => {
+  const { brief } = project(t, { pr: { closes: [41, 42] } }).next();
+  assert.match(brief, /gh issue view 41 /);
+  assert.match(brief, /gh issue view 42 /);
+  assert.equal(brief.match(/gh issue view 39 /g).length, 1, "a shared spec is named once");
+  assert.match(brief, /closes tickets #41 and #42.*`ticket criteria`/);
+});
 
 test("a pull request with no review yet gets round 1, with a brief for a fresh reviewer", (t) => {
   const p = project(t);

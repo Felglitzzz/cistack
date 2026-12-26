@@ -13,6 +13,7 @@ const script = resolve(here, "../scripts/qa.mjs");
 const reviewScript = resolve(here, "../scripts/review.mjs");
 const mergeScript = resolve(here, "../scripts/merge.mjs");
 const discordScript = resolve(here, "../scripts/discord.mjs");
+const signoffScript = resolve(here, "../scripts/signoff.mjs");
 const fakeGh = resolve(here, "fakes/gh.mjs");
 
 const STATUSES = ["Todo", "In progress", "In review", "In QA", "Done", "Blocked"];
@@ -125,6 +126,8 @@ function project(t, options = {}) {
     ignored = { ".env.test": "API_URL=http://localhost:3000\n", "local/config.json": "{}\n" },
     body,
     reviewed = true,
+    // A second ticket, #42, that the same pull request closes.
+    also = null,
     discord = true,
     status = { threads: { 41: "999" } },
     // The ticket's spec, or null for a ticket with none.
@@ -168,8 +171,9 @@ function project(t, options = {}) {
   if (discord) put(repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { qa: "https://example.invalid/hook", reviewer: "https://example.invalid/hook2" } }));
 
   const statePath = join(root, "gh.json");
-  const pr = { number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head, base: "main", closes: [41], comments: [] };
-  writeFileSync(statePath, JSON.stringify({ calls: [], projects: [board()], issues: issues(body, spec), prs: [pr] }));
+  const pr = { number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head, base: "main", closes: also ? [41, 42] : [41], comments: [] };
+  const second = also ? [{ number: 42, title: "Empty report", parent: spec, blockedBy: [], ...also }] : [];
+  writeFileSync(statePath, JSON.stringify({ calls: [], repo: "acme/widgets", projects: [board()], issues: [...issues(body, spec), ...second], prs: [pr] }));
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
   const patchState = (change) => {
     const s = state();
@@ -1340,4 +1344,159 @@ test("the report says when QA ran no end-to-end test, and has to say either way"
   assert.match(silent.stderr, /endToEnd/);
   p.ok(p.post(specReport()));
   assert.match(p.comments().at(-1).body, /QA ran none of its tests/);
+});
+
+// A pull request that closes tickets #41 and #42.
+const SECOND = ["## Acceptance criteria", "", "- [ ] The button downloads a CSV file.", "- [ ] A failed export says why."].join("\n");
+const both = (t, options) => project(t, { also: { body: SECOND }, ...options });
+const bothCriteria = ["#41 C1", "#41 C2", "#42 C1", "#42 C2"];
+const bothReport = (over = {}) => specReport({ criteria: bothCriteria.map(passed), ...over });
+const postFrom = (p, worktree, report) => {
+  const file = join(worktree, "cistack-qa-report.json");
+  writeFileSync(file, JSON.stringify(report));
+  return p.run("post", "--pr", "60", "--file", file);
+};
+
+test("for a pull request that closes two tickets, QA's brief names both and lists each one's criteria with its ticket", (t) => {
+  const p = both(t);
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /for tickets #41 and #42\./);
+  assert.match(brief, /gh issue view 41 /);
+  assert.match(brief, /gh issue view 42 /);
+  assert.equal(brief.match(/gh issue view 39 /g).length, 1, "a shared spec is named once");
+  assert.match(brief, /^- #41 C1: The button downloads a CSV file\.$/m);
+  assert.match(brief, /^- #41 C2: An empty report/m);
+  assert.match(brief, /^- #42 C1: The button downloads a CSV file\.$/m);
+  assert.match(brief, /^- #42 C2: A failed export says why\.$/m);
+});
+
+test("start refuses when either ticket has no acceptance criteria", (t) => {
+  const p = project(t, { also: { body: "## What to build" } });
+  const r = p.start();
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.stderr, /#42 has no acceptance criteria/);
+});
+
+test("a report that leaves out a criterion of either ticket is refused", (t) => {
+  const p = both(t);
+  const { worktree } = p.ok(p.start());
+  for (const left of ["#41 C2", "#42 C1"]) {
+    const r = postFrom(p, worktree, bothReport({ criteria: bothCriteria.filter((id) => id !== left).map(passed) }));
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.stderr.includes(`Judge ${left}:`), r.stderr);
+  }
+  p.ok(postFrom(p, worktree, bothReport()));
+  assert.match(p.comments().at(-1).body, /\*\*#42 C2\*\* passed: A failed export says why\./);
+});
+
+// The two-ticket pull request after a QA run that left `left` unverified, and what the
+// coordinator and GitHub hold around it.
+function bothUnverified(t, left, { checks = [] } = {}) {
+  const p = both(t);
+  const { worktree } = p.ok(p.start());
+  const criteria = bothCriteria.map((id) => (left.includes(id) ? unverified(id) : passed(id)));
+  const agreed = ["Install", "Test"].map((step) => check(step, checks.includes(step) ? "unverified" : "passed"));
+  p.ok(postFrom(p, worktree, bothReport({ criteria, checks: agreed })));
+  const merge = (...args) => p.runScript(mergeScript, args);
+  const issue = (number) => p.state().issues.find((i) => i.number === number);
+  return {
+    ...p,
+    acceptWithNote: (items) => merge("accept", "--pr", "60", "--items", items, "--reason", "Probed by hand.", "--live", "Export a report."),
+    mergePr: () => p.ok(merge("merge", "--pr", "60", "--owner", "acme", "--project", "7")),
+    cleanup: () => p.ok(merge("cleanup", "--pr", "60", "--owner", "acme", "--project", "7")),
+    pending: () => p.ok(merge("pending")).pending.map((entry) => [entry.issue, entry.items]),
+    confirm: (number, ...more) => merge("confirm", "--issue", String(number), "--evidence", "Seen.", ...more),
+    liveComments: (number) => (issue(number).comments ?? []).map((c) => c.body).filter((body) => body.startsWith("<!-- cistack:live-confirmation ")),
+    labels: (number) => issue(number).labels ?? [],
+  };
+}
+
+test("unverified items of two tickets are accepted by those names, and all of them or none", (t) => {
+  const p = bothUnverified(t, ["#41 C2", "#42 C1"]);
+  for (const [items, left] of [["#41 C2", "#42 C1"], ["#42 C1", "#41 C2"]]) {
+    const r = p.acceptWithNote(items);
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.stderr.includes(`${left} is left out`), r.stderr);
+  }
+  assert.equal(p.acceptWithNote("C1,C2").code, 4, "a name without its ticket is not an item");
+  assert.deepEqual(p.ok(p.acceptWithNote("#41 C2,#42 C1")).items, ["#41 C2", "#42 C1"]);
+});
+
+test("after the merge each ticket holds its own live confirmations, confirmed one ticket at a time", (t) => {
+  const p = bothUnverified(t, ["#41 C2", "#42 C1", "#42 C2"], { checks: ["Test"] });
+  p.ok(p.acceptWithNote("#41 C2,#42 C1,#42 C2,Test"));
+  const { liveConfirmation } = p.mergePr();
+  // An agreed command belongs to no ticket, so it goes on the first.
+  assert.deepEqual(liveConfirmation.map(({ issue, items }) => [issue, items]), [[41, ["C2", "Test"]], [42, ["C1", "C2"]]]);
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]], [42, ["C1", "C2"]]]);
+  for (const number of [41, 42]) {
+    assert.deepEqual(p.labels(number), ["live-confirmation-pending"]);
+    assert.equal(p.liveComments(number).length, 1);
+  }
+  assert.match(p.liveComments(42)[0], /merged with C1, C2 unverified/);
+  assert.doesNotMatch(p.liveComments(42)[0], /Test/);
+
+  p.ok(p.confirm(42));
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]]]);
+  assert.deepEqual(p.labels(42), []);
+
+  // Tidying again adds nothing, on the confirmed ticket or the other.
+  assert.equal(p.cleanup().liveConfirmation, null);
+  assert.deepEqual(p.pending(), [[41, ["C2", "Test"]]]);
+  assert.deepEqual([p.liveComments(41).length, p.liveComments(42).length, p.labels(42).length], [1, 1, 0]);
+});
+
+test("a ticket with no accepted item gets neither a live confirmation nor the label", (t) => {
+  const p = bothUnverified(t, ["#42 C2"]);
+  p.ok(p.acceptWithNote("#42 C2"));
+  p.mergePr();
+  assert.deepEqual(p.pending(), [[42, ["C2"]]]);
+  assert.deepEqual([p.liveComments(41), p.labels(41)], [[], []]);
+});
+
+test("signoff finds both tickets' evidence in the one report, each criterion on its own ticket", (t) => {
+  // #41 C1 and #42 C1 have the same words: only the ticket tells them apart.
+  const p = bothUnverified(t, ["#42 C1", "#42 C2"]);
+  p.ok(p.acceptWithNote("#42 C1,#42 C2"));
+  p.mergePr();
+  p.ok(p.confirm(42, "--items", "C2"));
+  const { tickets, missing } = p.ok(p.runScript(signoffScript, ["check", "--spec", "39"]));
+  const found = tickets.map((ticket) => [ticket.number, ticket.criteria.map((c) => [c.id, c.status, c.source ?? c.live])]);
+  assert.deepEqual(found, [
+    [41, [["C1", "evidenced", "qa"], ["C2", "evidenced", "qa"]]],
+    [42, [["C1", "missing", "pending"], ["C2", "evidenced", "live"]]],
+  ]);
+  assert.deepEqual(missing.map((m) => [m.ticket, m.id]), [[42, "C1"]]);
+});
+
+// The owner's QA choice for each ticket, as the coordinator records it.
+const chooseQa = (p, issues, qa) => p.ok(p.runScript(mergeScript, ["set-qa", "--issues", issues, "--qa", qa]));
+const mergeArgs = ["merge", "--pr", "60", "--owner", "acme", "--project", "7"];
+
+for (const [off, on] of [["41", "42"], ["42", "41"]]) {
+  test(`with QA off for #${off} and on for #${on}, the pull request needs a QA pass`, (t) => {
+    const p = both(t);
+    chooseQa(p, off, "off");
+    chooseQa(p, on, "on");
+    assert.equal(p.next().action, "qa");
+    const r = p.runScript(mergeScript, mergeArgs);
+    assert.equal(r.code, 4, r.stderr);
+    assert.match(r.stderr, /no qa pass/);
+  });
+}
+
+test("with QA off for both tickets, the pull request merges on the review alone", (t) => {
+  const p = both(t);
+  chooseQa(p, "41,42", "off");
+  const next = p.next();
+  assert.deepEqual([next.action, next.waived], ["passed", true]);
+  p.ok(p.runScript(mergeScript, mergeArgs));
+  assert.equal(p.state().prs[0].state, "MERGED");
+});
+
+test("the full end-to-end suite is run when either ticket has no spec", (t) => {
+  const p = project(t, { also: { body: SECOND, parent: null } });
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /^- End-to-end: /m);
+  assert.doesNotMatch(brief, /## End-to-end/);
 });

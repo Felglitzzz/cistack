@@ -24,7 +24,7 @@
 //
 // Prints JSON. Exit codes: 0 ok, 1 usage or setup error, 2 gh failed, 4 refused.
 
-import { acceptanceCriteria } from "./lib/criteria.mjs";
+import { acceptanceCriteria, criterionNamed } from "./lib/criteria.mjs";
 import { die, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { specClosedMessage } from "./lib/lessons.mjs";
@@ -67,10 +67,12 @@ function evidenceFor(criterion, report, pr, ticket, run, number) {
       : { reason: `the regression run marked it ${checked.verdict}: ${checked.evidence}` };
   }
   if (!report) return { reason: "no QA report is on record for the head that merged" };
-  const judged = report.criteria?.find((c) => same(c.criterion, criterion));
+  // A report on a pull request that closes several tickets says whose each criterion is,
+  // and names it with the ticket; on the ticket itself it is C1.
+  const judged = report.criteria?.find((c) => (c.ticket ?? number) === number && same(c.criterion, criterion));
   if (!judged) return { reason: "QA didn't judge this criterion (it is not in the report, or the ticket changed after)" };
   if (judged.verdict === "passed") return { source: "qa", evidence: judged.evidence, report: report.url };
-  const live = judged.verdict === "unverified" ? liveEvidence(ticket(), pr, judged.id) : null;
+  const live = judged.verdict === "unverified" ? liveEvidence(ticket(), pr, criterionNamed(judged.id)?.id ?? judged.id) : null;
   return live ?? { reason: `QA marked it ${judged.verdict}: ${judged.evidence}` };
 }
 

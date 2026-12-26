@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.48.0
+
+- A pull request that closes several tickets now counts for all of them (#149), not only the first: the reviewer and QA judge every ticket's criteria, you accept unverified items by ticket and criterion (`#46 C1`), each ticket holds its own pending live confirmations, and signoff finds each one's evidence. QA is off for it only when you turned QA off for every ticket it closes. Pull requests that close one ticket work as before.
+- Not yet confirmed live: a real two-ticket pull request merging with an unverified item of each accepted, and the live-check list showing both.
+
 ## 0.47.1
 
 - While an unverified QA run waits for you, a message in the ticket thread that starts with `@advisor` or `@teacher` reaches that role instead of the coordinator (#148). It still stops the wait, and the question stays with you.

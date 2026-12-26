@@ -20,7 +20,9 @@ export function fetchPullRequest(selector) {
     number: pr.number,
     state: pr.state,
     draft: pr.isDraft === true,
+    // The main ticket: its thread, board moves and coder's place are the pull request's.
     issue: pr.closingIssuesReferences[0]?.number,
+    issues: pr.closingIssuesReferences.map((ticket) => ticket.number),
     url: pr.url,
     head: pr.headRefOid,
     base: pr.baseRefName,

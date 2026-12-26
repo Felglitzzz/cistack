@@ -125,6 +125,8 @@ function project(t, options = {}) {
     ignored = { ".env.test": "API_URL=http://localhost:3000\n", "local/config.json": "{}\n" },
     body,
     reviewed = true,
+    // A second ticket, #42, that the same pull request closes.
+    also = null,
     discord = true,
     status = { threads: { 41: "999" } },
     // The ticket's spec, or null for a ticket with none.
@@ -168,8 +170,9 @@ function project(t, options = {}) {
   if (discord) put(repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { qa: "https://example.invalid/hook", reviewer: "https://example.invalid/hook2" } }));
 
   const statePath = join(root, "gh.json");
-  const pr = { number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head, base: "main", closes: [41], comments: [] };
-  writeFileSync(statePath, JSON.stringify({ calls: [], projects: [board()], issues: issues(body, spec), prs: [pr] }));
+  const pr = { number: 60, state: "OPEN", url: "https://github.com/acme/widgets/pull/60", headRefName: "ticket/41-export-button", head, base: "main", closes: also ? [41, 42] : [41], comments: [] };
+  const second = also ? [{ number: 42, title: "Empty report", parent: spec, blockedBy: [], ...also }] : [];
+  writeFileSync(statePath, JSON.stringify({ calls: [], repo: "acme/widgets", projects: [board()], issues: [...issues(body, spec), ...second], prs: [pr] }));
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
   const patchState = (change) => {
     const s = state();
@@ -1340,4 +1343,54 @@ test("the report says when QA ran no end-to-end test, and has to say either way"
   assert.match(silent.stderr, /endToEnd/);
   p.ok(p.post(specReport()));
   assert.match(p.comments().at(-1).body, /QA ran none of its tests/);
+});
+
+// A pull request that closes tickets #41 and #42.
+const SECOND = ["## Acceptance criteria", "", "- [ ] The button downloads a CSV file.", "- [ ] A failed export says why."].join("\n");
+const both = (t, options) => project(t, { also: { body: SECOND }, ...options });
+const bothCriteria = ["#41 C1", "#41 C2", "#42 C1", "#42 C2"];
+const bothReport = (over = {}) => specReport({ criteria: bothCriteria.map(passed), ...over });
+const postFrom = (p, worktree, report) => {
+  const file = join(worktree, "cistack-qa-report.json");
+  writeFileSync(file, JSON.stringify(report));
+  return p.run("post", "--pr", "60", "--file", file);
+};
+
+test("for a pull request that closes two tickets, QA's brief names both and lists each one's criteria with its ticket", (t) => {
+  const p = both(t);
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /for tickets #41 and #42\./);
+  assert.match(brief, /gh issue view 41 /);
+  assert.match(brief, /gh issue view 42 /);
+  assert.equal(brief.match(/gh issue view 39 /g).length, 1, "a shared spec is named once");
+  assert.match(brief, /^- #41 C1: The button downloads a CSV file\.$/m);
+  assert.match(brief, /^- #41 C2: An empty report/m);
+  assert.match(brief, /^- #42 C1: The button downloads a CSV file\.$/m);
+  assert.match(brief, /^- #42 C2: A failed export says why\.$/m);
+});
+
+test("start refuses when either ticket has no acceptance criteria", (t) => {
+  const p = project(t, { also: { body: "## What to build" } });
+  const r = p.start();
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.stderr, /#42 has no acceptance criteria/);
+});
+
+test("a report that leaves out a criterion of either ticket is refused", (t) => {
+  const p = both(t);
+  const { worktree } = p.ok(p.start());
+  for (const left of ["#41 C2", "#42 C1"]) {
+    const r = postFrom(p, worktree, bothReport({ criteria: bothCriteria.filter((id) => id !== left).map(passed) }));
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.stderr.includes(`Judge ${left}:`), r.stderr);
+  }
+  p.ok(postFrom(p, worktree, bothReport()));
+  assert.match(p.comments().at(-1).body, /\*\*#42 C2\*\* passed: A failed export says why\./);
+});
+
+test("the full end-to-end suite is run when either ticket has no spec", (t) => {
+  const p = project(t, { also: { body: SECOND, parent: null } });
+  const { brief } = p.ok(p.start());
+  assert.match(brief, /^- End-to-end: /m);
+  assert.doesNotMatch(brief, /## End-to-end/);
 });

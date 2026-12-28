@@ -21,6 +21,7 @@ export function codexHooks() {
         { matcher: "Bash", hooks: guard("guard-push") },
         // Codex edits files with apply_patch, which a matcher reaches as Edit or Write.
         { matcher: "apply_patch|Edit|Write", hooks: guard("guard-writes") },
+        { matcher: "spawn_agent|Agent", hooks: guard("guard-helper-history") },
       ],
       // After a compaction the coordinator is told to reconcile with GitHub, as Claude's SessionStart hook does.
       PostCompact: [{ hooks: guard("after-compaction") }],

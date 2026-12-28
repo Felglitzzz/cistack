@@ -24,7 +24,11 @@ function project(t) {
   const file = join(repo, ".codex/hooks.json");
   return {
     repo,
-    install: () => assert.equal(node([join(checkout, "scripts/session.mjs"), "install-hooks"]).status, 0),
+    install: () => {
+      const run = node([join(checkout, "scripts/session.mjs"), "install-hooks"]);
+      assert.equal(run.status, 0, run.stderr);
+      return run;
+    },
     // What the owner does on Codex's /hooks screen: trust every hook as it is now.
     approve: () => assert.equal(node([fakeCodex, "approve"]).status, 0),
     remind: (extra) => node([join(checkout, "scripts/session.mjs"), "remind-hooks"], extra),
@@ -49,7 +53,7 @@ function project(t) {
   };
 }
 
-const GUARDS = ["guard-merge", "guard-push", "guard-writes", "after-compaction", "codex-session-start", "codex-subagent-stop"];
+const GUARDS = ["guard-merge", "guard-push", "guard-writes", "guard-helper-history", "after-compaction", "codex-session-start", "codex-subagent-stop"];
 const named = (text) => GUARDS.filter((name) => text.includes(name));
 
 test("with every cistack hook trusted at its current version, it says they are approved", (t) => {
@@ -59,6 +63,24 @@ test("with every cistack hook trusted at its current version, it says they are a
   const run = p.check();
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /hooks are approved/);
+});
+
+test("installing adds and names the helper-history guard, which needs approval after an upgrade", (t) => {
+  const p = project(t);
+  assert.match(p.install().stdout, /trust .*guard-helper-history/);
+  assert.match(p.read(), /spawn_agent\|Agent/);
+  assert.match(p.read(), /guard-helper-history/);
+  // An owner who approved the existing hooks has not approved this new one.
+  const current = JSON.parse(p.read());
+  p.edit((hooks) => { hooks.PreToolUse = hooks.PreToolUse.filter((group) => !group.hooks.some((hook) => hook.statusMessage === "guard-helper-history")); });
+  p.approve();
+  p.install();
+  assert.equal(p.read(), JSON.stringify(current, null, 2) + "\n");
+  const run = p.check();
+  assert.equal(run.status, 4, run.stderr);
+  assert.match(run.stdout, /Not approved yet.*guard-helper-history/);
+  p.approve();
+  assert.equal(p.check().status, 0);
 });
 
 test("after a cistack hook's content changes, it says that hook needs approving again", (t) => {

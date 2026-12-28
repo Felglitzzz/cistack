@@ -4,6 +4,8 @@
 
 `node scripts/session.mjs install-hooks` installs the guards, PostCompact hook, SessionStart hook and SubagentStop hook. Approve the project and these hooks in Codex's `/hooks` screen.
 
+The Codex-only `guard-helper-history` intercepts `spawn_agent` (also matched as `Agent`). For coder, reviewer, QA, advisor and teacher starts it changes `fork_turns` to `none`, or the older tool's `fork_context` true to false, preserving the brief and all other arguments. Already fresh starts and other agent types stay as they are. The newer tool requires `task_name` and defaults to copying history; the older tool has no `task_name` and defaults to leaving history out. The hook uses Codex's [PreToolUse input rewrite](https://learn.chatgpt.com/docs/hooks), supported for local function tools in Codex 0.180.0.
+
 `node scripts/session.mjs check-hooks` asks Codex's app-server (`hooks/list`) what `/hooks` shows and prints whether cistack's hooks are approved at their current version, and which aren't (exit 0 approved, 4 not). The supervisor checks the same before it starts Codex. Codex keeps trust in `~/.codex/config.toml`, one `[hooks.state."<hooks.json>:<event>:<group>:<hook>"]` table with a `trusted_hash` for each hook. The hash covers the hook's definition (event, matcher, command), not the script the command runs: Codex asks for approval again when the definition changes, such as the plugin's path after an installed update, not when only a script file's content does.
 
 The guards read the bare role from Codex's `agent_type`. Coder and QA worktrees come from `.cistack/status.json`. Reviewer, advisor and teacher writes stay in `.cistack/review/`, `.cistack/advisor/` and `.cistack/teacher/`, respectively.

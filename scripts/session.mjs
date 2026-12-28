@@ -34,7 +34,7 @@ if (command === "engine" && !args.length) {
       "",
       "Codex runs a project's hooks only once you approve them, twice over:",
       `1. Trust the project: in ~/.codex/config.toml, add [projects."${projectRoot()}"] with trust_level = "trusted". Until then Codex loads no project hook, and no guard runs.`,
-      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push, guard-writes, after-compaction, codex-session-start and codex-subagent-stop. A change to them (a cistack update) needs it again.",
+      "2. Trust the hooks: open Codex's /hooks screen in this project and trust guard-merge, guard-push, guard-writes, guard-helper-history, after-compaction, codex-session-start and codex-subagent-stop. A change to them (a cistack update) needs it again.",
       "Helpers inherit the project's workspace-write fence and use these hooks. Coders commit and push their own ticket branches.",
     ].join("\n"),
   );

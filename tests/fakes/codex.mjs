@@ -14,6 +14,7 @@
 //   FAKE_CODEX_STATUS   the status each turn completes with (default "completed")
 //   FAKE_CODEX_SLOW     a thread id whose turns take 400 ms instead of 20
 //   FAKE_CODEX_RATE_LIMITS  the JSON account/rateLimits/read answers with; the read is refused without it
+//   FAKE_CODEX_CONFIG   the effective config returned by config/read (default empty)
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -91,6 +92,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (id === undefined) return;
   if (method === "initialize") return reply(id, { userAgent: "fake-codex/0.0" });
   if (!initialized) return refuse(id, "Not initialized");
+  if (method === "config/read") return reply(id, { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}"), origins: {}, layers: null });
   if (method === "hooks/list" && process.env.FAKE_CODEX_TRUST) return reply(id, { data: [{ cwd: process.cwd(), errors: [], warnings: [], hooks: listed() }] });
   if (method === "hooks/list") return reply(id, { data: [{ cwd: process.cwd(), errors: [], hooks: Object.entries(codexHooks().hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.map(hook => ({ ...hook, eventName: event[0].toLowerCase() + event.slice(1), sourcePath: process.cwd() + "/.codex/hooks.json", matcher: group.matcher, enabled: true, trustStatus: "trusted" })))) }] });
   if (method === "account/rateLimits/read" && process.env.FAKE_CODEX_RATE_LIMITS) return reply(id, JSON.parse(process.env.FAKE_CODEX_RATE_LIMITS));

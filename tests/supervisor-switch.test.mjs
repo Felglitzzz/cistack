@@ -22,7 +22,7 @@ const window = (percent, resetsAt = soon) => ({ usedPercent: percent, resetsAt }
 //   "hit"    fail a turn on the usage limit (hooks/usage-limit.mjs's signal), and stay
 //   "hand"   leave the request of a switch the owner asked for, and stay
 //   "switch" do what the coordinator does at the threshold: run switch.mjs request, and stay
-async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon, claudeReset = soon, models = true } = {}) {
+async function project(t, plan, { approved = true, codex = [5, 20], claude = [91, 10], status = {}, weeklyReset = soon, codexReset = soon, claudeReset = soon, models = true, provider } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cistack-supervisor-switch-")));
   const children = [];
   t.after(() => {
@@ -64,6 +64,7 @@ setInterval(() => process.ppid === 1 && process.exit(1), 1000);
     TZ: "UTC",
     FAKE_CODEX_TRUST: join(root, "trust.json"),
     FAKE_CODEX_RATE_LIMITS: JSON.stringify({ rateLimits: { primary: window(codex[0], codexReset), secondary: window(codex[1], codexReset) } }),
+    FAKE_CODEX_CONFIG: JSON.stringify({ model_provider: provider ?? null }),
     CISTACK_USAGE_POLL_MS: "200",
   };
   delete env.DISCORD_STATE_DIR;
@@ -103,6 +104,27 @@ setInterval(() => process.ppid === 1 && process.exit(1), 1000);
 }
 
 const CLAUDE_ARGS = ["/cistack:wake-up", "--agent", "cistack:coordinator"];
+
+test("hosted Codex starts with a 367,000-token compaction limit, while Claude gets no override", async (t) => {
+  const p = await project(t, ["switch", "exit"]);
+  const { code, stderr } = await p.start("claude", ...CLAUDE_ARGS).done;
+  assert.equal(code, 0, stderr);
+  const [claude, codex] = p.launches();
+  assert.deepEqual(claude.args, CLAUDE_ARGS);
+  const at = codex.args.indexOf("model_auto_compact_token_limit=367000");
+  assert.ok(at > 0, "hosted Codex receives the shared compaction limit");
+  assert.equal(codex.args[at - 1], "-c");
+});
+
+for (const provider of ["ollama", "lmstudio"]) {
+  test(`Codex on the local ${provider} provider keeps its own compaction limit`, async (t) => {
+    const p = await project(t, ["exit"], { provider });
+    const { code, stderr } = await p.start("codex").done;
+    assert.equal(code, 0, stderr);
+    assert.equal(p.launches().length, 1);
+    assert.equal(p.launches()[0].args.some((arg) => arg.startsWith("model_auto_compact_token_limit=")), false);
+  });
+}
 
 test("on a switch request the supervisor starts Codex's coordinator with wake-up, clears the old helpers and posts one line", async (t) => {
   const p = await project(t, ["switch", "exit"], {

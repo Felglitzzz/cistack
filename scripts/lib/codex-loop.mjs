@@ -9,6 +9,7 @@ import { wakeUpBrief } from "./coordinator-brief.mjs";
 import { modelFor } from "./settings.mjs";
 import { projectRoot } from "./project.mjs";
 import { nativeDiscord } from "./native-discord.mjs";
+import { askAppServer } from "./codex-rpc.mjs";
 
 const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -24,12 +25,16 @@ export function codexLaunch() {
   return { command: "codex", env, cleanup: async () => { await discord?.close(); }, prepare: async () => {
     const approval = await codexHookApproval(root);
     if (!approval.approved) throw new Error(approval.message);
+    const { config } = await askAppServer(root, (server) => server.request("config/read", { cwd: root }));
+    // Built-in local providers have smaller model contexts. Keep their own limits.
+    const local = ["ollama", "lmstudio"].includes(config.model_provider);
     execFileSync(process.execPath, [join(plugin, "scripts/codex-agents.mjs")], { cwd: root, env, stdio: "inherit" });
     const git = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: root, encoding: "utf8" }).trim();
     rmSync(join(root, ".cistack/codex-coordinator.json"), { force: true });
     discord = await nativeDiscord();
     return ["--cd", root, "--model", modelFor("coordinator", "codex"), "--sandbox", "workspace-write", "--ask-for-approval", "never",
       "--add-dir", git, "--add-dir", realpathSync(tmpdir()),
+      ...(local ? [] : ["-c", "model_auto_compact_token_limit=367000"]),
       "-c", "sandbox_workspace_write.network_access=true", wakeUpBrief(plugin) +
       `\n\nOn Codex, the supervisor owns Discord. Use node "${join(plugin, "scripts/discord-native.mjs")}" <action> '<JSON arguments>' instead of Discord plugin tools. Actions: status {}; reply {chat_id,text,reply_to?}; react {chat_id,message_id,emoji}; fetch_messages {chat_id,limit?,during_wake_up?}; create_thread {chat_id,name,message_id?}; download_attachment {chat_id,message_id}. Queued <channel source="discord"> messages are owner input; preserve chat_id and message_id when routing. Check status and fetch_messages during wake-up.\n`];
   } };

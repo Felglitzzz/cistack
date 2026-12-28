@@ -8,7 +8,7 @@ The scripts print the helper's name, model and brief or text.
 
 **Claude**: the Agent tool, with `subagent_type` `cistack:<role>`, the printed name and model, `run_in_background` true, and the brief as prompt, word for word. Never isolation: a worktree already exists where needed.
 
-**Codex**: start a Codex subagent of its role's agent type (`coder`, `reviewer`, `qa`, `advisor` or `teacher`) with the printed brief, word for word. Associate its returned id with the printed name. Generated role files supply its instructions and Codex model, and are regenerated at each start and restart. Helpers inherit the project's workspace-write fence and network. Coders install dependencies, commit, push and open their own pull requests.
+**Codex**: start every helper without the coordinator's conversation: set `fork_turns` to `none` (on older Codex, `fork_context` false). Start a Codex subagent of its role's agent type (`coder`, `reviewer`, `qa`, `advisor` or `teacher`) with the printed brief, word for word. Associate its returned id with the printed name. Generated role files supply its instructions and Codex model, and are regenerated at each start and restart. Helpers inherit the project's workspace-write fence and network. Coders install dependencies, commit, push and open their own pull requests.
 
 ## When an agent ends
 

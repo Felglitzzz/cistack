@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.49.0
+
+- Codex helpers start from their role instructions and exact brief without the coordinator's conversation (#162). A new guard corrects history-copying starts for all five roles. Approve `guard-helper-history` in Codex `/hooks` after updating.
+- Automatic correction requires confirmed Codex 0.180.0 or newer. Otherwise the guard refuses a history-copying start and tells the coordinator which fresh-start option to retry with; already fresh starts still work.
+- Hosted Codex sessions compact at 367,000 tokens, with the same limit inherited by helpers. Ollama and LM Studio keep their own compaction limits; Claude's launch is unchanged.
+
 ## 0.48.0
 
 - A pull request that closes several tickets now counts for all of them (#149), not only the first: the reviewer and QA judge every ticket's criteria, you accept unverified items by ticket and criterion (`#46 C1`), each ticket holds its own pending live confirmations, and signoff finds each one's evidence. QA is off for it only when you turned QA off for every ticket it closes. Pull requests that close one ticket work as before.

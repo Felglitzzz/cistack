@@ -21,6 +21,16 @@ test("the page of engine steps exists, and gives Claude's steps and Codex's for 
   assert.match(page, /session\.mjs" engine/);
 });
 
+test("Codex starts every helper without the coordinator's conversation and with the printed brief verbatim", () => {
+  const page = read("docs/engine-steps.md");
+  const start = page.slice(page.indexOf("**Codex**:"), page.indexOf("## When an agent ends"));
+  assert.match(start, /`fork_turns`.*`none`/);
+  assert.match(start, /`fork_context`.*false/);
+  assert.match(start, /without the coordinator's conversation/);
+  assert.match(start, /printed brief, word for word/);
+  for (const role of ["coder", "reviewer", "qa", "advisor", "teacher"]) assert.ok(start.includes(`\`${role}\``), role);
+});
+
 test("the dispatch, review-loop, QA-loop and merge-loop skills point to the page", () => {
   for (const skill of ["dispatch", "review-loop", "qa-loop", "merge-loop"]) {
     assert.ok(read(`skills/${skill}/SKILL.md`).includes(PAGE), skill);

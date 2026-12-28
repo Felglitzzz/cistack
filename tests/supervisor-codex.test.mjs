@@ -22,7 +22,7 @@ if (process.argv[2] === 'app-server') {
  createInterface({input:process.stdin}).on('line', line => {
   const m=JSON.parse(line); if(m.id===undefined)return;
   const hooks=Object.entries(codexHooks().hooks).flatMap(([event,groups])=>groups.flatMap(g=>g.hooks.map(h=>({...h,eventName:event[0].toLowerCase()+event.slice(1),sourcePath:process.cwd()+'/.codex/hooks.json',matcher:g.matcher,enabled:true,trustStatus:h.statusMessage===process.env.BAD_HOOK?'modified':'trusted'}))));
-  console.log(JSON.stringify({id:m.id,result:m.method==='hooks/list'?{data:[{cwd:process.cwd(),hooks,errors:[]}]}:{}}));
+  console.log(JSON.stringify({id:m.id,result:m.method==='hooks/list'?{data:[{cwd:process.cwd(),hooks,errors:[]}]}:m.method==='config/read'?{config:{model_provider:null},origins:{},layers:null}:{}}));
  });
 } else {
  appendFileSync('native.log',JSON.stringify({args:process.argv.slice(2),env:process.env,role:readFileSync('.codex/agents/coder.toml','utf8')})+'\\n');
@@ -35,7 +35,7 @@ if (process.argv[2] === 'app-server') {
 }
 
 test("each unapproved current hook prevents an interactive Codex launch", async t => {
-  for (const hook of ["guard-merge", "guard-push", "guard-writes", "after-compaction", "codex-session-start", "codex-subagent-stop"]) {
+  for (const hook of ["guard-merge", "guard-push", "guard-writes", "guard-helper-history", "after-compaction", "codex-session-start", "codex-subagent-stop"]) {
     const p = project(t, { BAD_HOOK: hook });
     const result = p.run();
     assert.equal(result.status, 1, result.stderr);
@@ -53,7 +53,7 @@ test("native coordinator inherits terminal, fence, models, brief and caches and 
   assert.equal(runs.length, 2);
   assert.deepEqual(runs[0].args, runs[1].args);
   const args = runs[0].args;
-  for (const value of ["workspace-write", "never", "test-model", p.root, join(p.root, ".git"), realpathSync(tmpdir()), "sandbox_workspace_write.network_access=true"]) assert.ok(args.includes(value), value);
+  for (const value of ["workspace-write", "never", "test-model", p.root, join(p.root, ".git"), realpathSync(tmpdir()), "sandbox_workspace_write.network_access=true", "model_auto_compact_token_limit=367000"]) assert.ok(args.includes(value), value);
   assert.match(args.at(-1), /# Wake up/);
   assert.match(args.at(-1), /You are the coordinator/);
   assert.match(runs[0].role, /model = "test-model"/);

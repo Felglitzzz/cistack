@@ -35,10 +35,11 @@ const log = ${JSON.stringify(log)};
 const plan = ${JSON.stringify(plan)};
 let runs = 0;
 try { runs = readFileSync(log, "utf8").trim().split("\\n").filter(Boolean).length; } catch {}
-appendFileSync(log, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), marker: process.env.MARKER ?? null, pid: process.pid }) + "\\n");
 const step = plan[runs] ?? "exit";
 const request = () => writeFileSync(".cistack/restart-request", JSON.stringify({ requestedAt: new Date().toISOString() }));
 process.on("SIGTERM", () => { appendFileSync(log + ".term", String(runs) + "\\n"); process.exit(0); });
+// The tests treat this log entry as readiness to receive a signal.
+appendFileSync(log, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), marker: process.env.MARKER ?? null, pid: process.pid }) + "\\n");
 if (step === "request") { request(); process.exit(0); }
 if (step === "request-and-stay") { request(); setInterval(() => {}, 1000); }
 else if (step === "stay") setInterval(() => {}, 1000);

@@ -34,6 +34,7 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
   let replay = [];
   let gatewaySeq = 0;
   let seq = 1000;
+  const refusedThreads = new Set();
 
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -87,6 +88,7 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
     }
 
     if (url.pathname.startsWith("/webhooks/") && req.method === "POST") {
+      if (refusedThreads.has(url.searchParams.get("thread_id"))) return send(404, { message: "Unknown Channel", code: 10003 });
       if (files?.some((file) => file.content.length > uploadLimit)) return send(413, { message: "Request entity too large", code: 40005 });
       return send(200, { id: String(++seq), channel_id: url.searchParams.get("thread_id") ?? "chan" });
     }
@@ -159,6 +161,8 @@ export async function startFakeDiscord({ token = "bot-token", existing = [], for
     requests,
     webhooks,
     gatewayEvents,
+    // Posts to this thread are refused from now on, as for a deleted one.
+    refuseThread: (id) => refusedThreads.add(id),
     stallGateway: () => {
       for (const socket of sockets) stalled.add(socket);
     },

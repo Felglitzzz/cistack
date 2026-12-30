@@ -5,8 +5,9 @@
 //
 // Usage:
 //   node scripts/discord.mjs webhooks ensure --channel <channel-id>
-//   node scripts/discord.mjs say --as <role> [--name <display-name>] [--thread <thread-id>] [--text <text>]
-//     (reads the text from stdin when --text is absent)
+//   node scripts/discord.mjs say --as <role> [--name <display-name>] [--thread <thread-id>] [--text <text>] [--link yes]
+//     (reads the text from stdin when --text is absent; --link also prints the first
+//     message's link)
 //   node scripts/discord.mjs listening
 //     (was this Claude Code session started so that Discord messages reach it?)
 //   node scripts/discord.mjs bot check
@@ -108,7 +109,14 @@ function chunks(text) {
   return out;
 }
 
-async function say({ as: role, name, thread, text }) {
+// A message's link names its server, which only the webhook's own record says. The message
+// is posted by then, so a failure here leaves it without a link.
+async function messageLink(webhook, message) {
+  const hook = await fetch(webhook).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  return hook.guild_id ? `https://discord.com/channels/${hook.guild_id}/${message.channel_id}/${message.id}` : null;
+}
+
+async function say({ as: role, name, thread, text, link }) {
   if (!role) die(1, "usage: discord.mjs say --as <role> [--name <name>] [--thread <id>] [--text <text>]");
   const { webhooks } = readConfig();
   const url = webhooks[role];
@@ -118,12 +126,12 @@ async function say({ as: role, name, thread, text }) {
   const target = new URL(url);
   target.searchParams.set("wait", "true");
   if (thread) target.searchParams.set("thread_id", thread);
-  const ids = [];
+  const posted = [];
   for (const part of chunks(content)) {
-    const message = await discord("POST", target, { body: { content: part, username: name ?? role, allowed_mentions: { parse: [] } } });
-    ids.push(message.id);
+    posted.push(await discord("POST", target, { body: { content: part, username: name ?? role, allowed_mentions: { parse: [] } } }));
   }
-  console.log(JSON.stringify({ ids }));
+  const ids = posted.map((message) => message.id);
+  console.log(JSON.stringify(link ? { ids, link: await messageLink(url, posted[0]) } : { ids }));
 }
 
 // The nearest `claude` process above this one is the session. Its launch flags are the

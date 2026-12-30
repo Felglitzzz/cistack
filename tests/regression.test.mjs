@@ -625,21 +625,92 @@ test("after a spec's run fails, the merge notice warns and links the run and its
   assert.ok(warned.includes(`Fix ticket: #${number} <${url}>`), warned);
 });
 
-test("an unverified run starts no warning and stops none: only a later passed run does", async (t) => {
+test("the failed-run warning is dropped once what failed passes in a later run of that spec", async (t) => {
+  const p = project(t);
+  p.merge(41);
+  p.merge(42);
+  await failedRun(p, { Test: "failed", "41/C2": "failed" });
+  // Part of it still fails: the warning is the latest run's.
+  const partly = await failedRun(p, { "41/C2": "failed" });
+  const warned = await notice(p);
+  assert.ok(warned.includes(partly.url) && /spec #39 failed/.test(warned), warned);
+  await failedRun(p);
+  assert.doesNotMatch(await notice(p), /Warning/);
+});
+
+test("when a later run could not test some checks, the merge notice names them and doesn't say the run failed", async (t) => {
   const p = project(t);
   p.merge(41);
   p.merge(42);
   await failedRun(p, { Test: "unverified" });
-  assert.doesNotMatch(await notice(p), /Warning/);
+  assert.doesNotMatch(await notice(p), /Warning/, "with no failed run before it, there is nothing to warn about");
   const failed = await failedRun(p, { Test: "failed" });
-  assert.match(await notice(p), /Warning/);
-  // Unverified shows nothing fixed: the warning stays, with the failed run's link.
-  const unverified = await failedRun(p, { Test: "unverified" });
+  const later = await failedRun(p, { Lint: "unverified", "41/C2": "unverified" });
   const warned = await notice(p);
-  assert.match(warned, /Warning/);
-  assert.ok(warned.includes(failed.url) && !warned.includes(unverified.url), warned);
+  assert.ok(warned.includes(`could not test Lint, 41/C2 of spec #39`), warned);
+  assert.ok(warned.includes(later.url) && !warned.includes(failed.url), warned);
+  assert.doesNotMatch(warned, /run of spec #39 failed|Fix ticket|fix ticket/);
   await failedRun(p);
   assert.doesNotMatch(await notice(p), /Warning/);
+});
+
+// The webhook messages to a spec's thread and to the project channel, apart.
+const threads = async (t, p) => {
+  const discord = await startFakeDiscord();
+  t.after(discord.close);
+  put(p.repo, ".cistack/discord.json", JSON.stringify({ channelId: "1", webhooks: { qa: discord.hookUrl({ id: "2", token: "hook" }) } }));
+  p.setStatus({ threads: { 39: "888" } });
+  const said = (thread) => discord.requests.filter((r) => r.method === "POST" && r.query.thread_id === thread).map((r) => r.body.content);
+  return { discord, inThread: () => said("888"), inChannel: () => said(undefined) };
+};
+
+test("a run's full result goes in its spec's thread, with one line linking to it in the project channel", async (t) => {
+  for (const verdict of ["failed", "unverified", "passed"]) {
+    const p = project(t, { tickets: [41] });
+    const { discord, inThread, inChannel } = await threads(t, p);
+    p.merge(41);
+    const posted = await p.post(await p.start(), verdict === "passed" ? {} : { Test: verdict });
+    assert.deepEqual([posted.thread, posted.channel], ["posted", "posted"]);
+
+    const [full, ...rest] = inThread();
+    assert.deepEqual(rest, []);
+    assert.match(full, new RegExp(`Regression run ${verdict}`));
+    assert.ok(full.includes(posted.url), "a link to the report");
+    if (verdict !== "passed") assert.match(full, new RegExp(`Test ${verdict}: Test output`));
+    if (verdict === "failed") assert.match(full, /Drafted fix ticket/);
+
+    const [line, ...more] = inChannel();
+    assert.deepEqual(more, []);
+    assert.doesNotMatch(line, /\n|Test/);
+    assert.match(line, new RegExp(`Regression run ${verdict}.*\\[#39\\]`));
+    // The fake numbers its messages from 1001, the thread's first.
+    assert.ok(line.includes("(<https://discord.com/channels/5550001/888/1001>)"), line);
+    assert.equal(line.includes("fix ticket"), verdict === "failed", line);
+    assert.equal(discord.requests.filter((r) => r.method === "POST").length, 2);
+  }
+});
+
+test("without a thread for the spec, a passed run's full result goes in the project channel too", async (t) => {
+  const p = project(t, { tickets: [41] });
+  const said = await channel(t, p);
+  p.merge(41);
+  const posted = await p.post(await p.start());
+  assert.equal(posted.thread, undefined);
+  const message = said();
+  assert.match(message, /Regression run passed[\s\S]*Every command and criterion passed/);
+  assert.ok(message.includes(posted.url), message);
+});
+
+test("when the spec's thread can't be posted in, the full result goes in the project channel", async (t) => {
+  const p = project(t, { tickets: [41] });
+  const { discord, inChannel } = await threads(t, p);
+  p.merge(41);
+  const started = await p.start();
+  discord.refuseThread("888");
+  const posted = await p.post(started, { Test: "failed" });
+  assert.ok(posted.threadError);
+  assert.equal(posted.channel, "posted");
+  assert.match(inChannel().at(-1), /Test failed: Test output/);
 });
 
 // A spec with a failed run, its published fix ticket, and two other tickets waiting.

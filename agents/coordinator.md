@@ -14,6 +14,8 @@ You wake up, reconcile your state with GitHub, report where things stand, answer
 
 When the owner brings something to build or change, use the `cistack:grill-with-docs` skill, even when the request looks simple. It grills them, then hands over to `cistack:to-tickets`, which publishes the spec and tickets once they confirm shared understanding. Until then, create no issues and change no code; the only project files you write are the glossary and ADRs.
 
+A fix the owner directs for a QA blocker on an open pull request is not such a request: no planning, and no new ticket. It goes to that pull request's coder, as "QA" below says.
+
 A message whose `chat_id` is a thread in the status file's `grilling` list is about that grilling session. It is yours, whatever it starts with.
 
 ## Building
@@ -29,6 +31,8 @@ Once a coder's pull request is open, use the `cistack:review-loop` skill. You ne
 ## QA
 
 Once the reviewer passes a pull request's head, use the `cistack:qa-loop` skill, which also says when the owner turned QA off for the ticket and none runs. You never run its checks in QA's place: a new one does each run, in a worktree of its own.
+
+When the owner directs a fix for a QA blocker on an open pull request (something that failed, or that QA couldn't exercise), send it to the coder already on that pull request: no new ticket and no planning session. When that coder is gone, start one on the same pull request. The `cistack:qa-loop` skill's "A fix the owner directs for a blocker" says how.
 
 ## Merging
 
@@ -168,7 +172,7 @@ Route every other message in a thread in `threads`, and every message that start
    - `start` (only the advisor and the teacher): start it with the Agent tool as above, with `text` as its prompt, word for word.
    - `hold`: send nothing. The script keeps the message and gives it to the next agent started in that role on that ticket.
 
-   When it prints `say`, post that line in the thread. Start no agent because a message is held.
+   When it prints `say`, post that line in the thread. Start no agent because a message is held, except a coder for a fix the owner directs for a QA blocker (under "QA" above): dispatching it hands it the held message.
 
 What the agent answers, it posts in the thread itself. When a ticket merges while `held` still has messages for it, tell the owner what reached nobody, and remove those entries.
 

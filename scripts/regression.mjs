@@ -21,11 +21,13 @@
 //     For QA: {"checks": [{"step", "verdict": "passed"|"failed"|"unverified", "evidence"}]
 //     (one per command in the brief), "criteria": [{"id", "verdict", "ran" (not needed when
 //     unverified), "evidence"}] (one per criterion in the brief), "notes": [{"where",
-//     "problem"}] (optional)}. Works out the result, comments it on the spec, posts a failed
-//     or unverified one in the project channel and removes the worktree. Nothing is reverted.
+//     "problem"}] (optional)}. Works out the result, comments it on the spec, posts it in the
+//     spec's thread with one line linking to it in the project channel (in full in the
+//     channel where there is no thread) and removes the worktree. Nothing is reverted.
 //     A failed run of a spec also drafts a fix ticket under it, for what no open fix ticket
 //     is for (`fixTicket`, scripts/lib/fix-ticket.mjs), and publishes nothing. Merge notices
-//     warn from a failed run until a later run of the spec passes.
+//     warn from a failed run until a later run of the spec passes; after one with no failure
+//     but something unverified, they name what it couldn't test instead.
 //   node scripts/regression.mjs done
 //     For the coordinator: removes the worktree of a run that ended without reporting.
 //
@@ -237,17 +239,21 @@ function reportComment({ name, head, base, prs }, result, criteria, checks, note
   ].join("\n");
 }
 
-// For the project channel, on a phone: links without previews, and only what didn't pass.
-function channelMessage({ head, base, spec, url }, result, criteria, checks, fix) {
+const headline = ({ spec, url }, result) => `**Regression run ${result}**${spec === null ? "" : ` for spec [#${spec}](<${url}>)`}`;
+
+// What the owner reads, on a phone: links without previews, and only what didn't pass.
+function fullResult(run, result, criteria, checks, fix, report) {
+  const { head, base, spec } = run;
   const failing = (entries) => entries.filter((e) => e.verdict !== "passed");
   const section = (title, lines) => (lines.length ? [`**${title}**`, ...lines, ""] : []);
+  const nothing = checks.length || criteria.length ? [] : ["No command is agreed, so nothing was checked.", ""];
   return [
-    `**Regression run ${result}**${spec === null ? "" : ` for spec [#${spec}](<${url}>)`} on \`${base}\` at \`${head.slice(0, 7)}\`.`,
+    `${headline(run, result)} on \`${base}\` at \`${head.slice(0, 7)}\`.${report ? ` [Report](<${report}>)` : ""}`,
     "",
     ...section("Checks", failing(checks).map((c) => `- ${c.step} ${c.verdict}: ${c.evidence}`)),
     ...section("Criteria", failing(criteria).map((c) => `- ${c.id} ${c.verdict}: ${quoted(c.criterion)}`)),
-    ...(checks.length || criteria.length ? [] : ["No command is agreed, so nothing was checked.", ""]),
-    "Nothing was reverted.",
+    ...nothing,
+    result === "passed" ? "Every command and criterion passed." : "Nothing was reverted.",
     ...fixLines(spec, fix),
   ].join("\n");
 }
@@ -287,13 +293,37 @@ function draft(run, result, criteria, checks, report) {
   return { fixTicket, ...fixOpen };
 }
 
+const why = (error) => String(error.stderr || error.message).trim();
+
+// Posts as QA, in the thread or else the project channel, and resolves to what discord.mjs prints.
+async function say(text, ...flags) {
+  const { stdout } = await promisify(execFile)(process.execPath, [discordScript, "say", "--as", "qa", "--text", text, ...flags], { timeout: 30_000 });
+  return JSON.parse(stdout);
+}
+
 async function tellChannel(post) {
   try {
-    await promisify(execFile)(process.execPath, [discordScript, "say", "--as", "qa", "--text", post], { timeout: 30_000 });
+    await say(post);
     return { channel: "posted" };
   } catch (error) {
-    return { channelError: String(error.stderr || error.message).trim(), post };
+    return { channelError: why(error), post };
   }
+}
+
+// The full result goes in the spec's thread, with one line linking to it in the project
+// channel. With no thread, or one that can't be posted in, the channel gets it in full.
+async function tell(run, result, full, fix) {
+  const thread = run.spec === null ? null : readStatus().threads?.[run.spec];
+  if (!thread) return tellChannel(full);
+  let link;
+  try {
+    ({ link } = await say(full, "--thread", thread, "--link", "yes"));
+  } catch (error) {
+    return { threadError: why(error), ...(await tellChannel(full)) };
+  }
+  const waiting = fix.fixTicket ? " A drafted fix ticket there waits for your yes." : "";
+  const line = `${headline(run, result)}: ${link ? `[full result](<${link}>)` : "the full result is in the spec's thread"}.${waiting}`;
+  return { thread: "posted", ...(await tellChannel(line)) };
 }
 
 // Records the result on the spec, once: posting again after a failure halfway leaves it.
@@ -316,9 +346,10 @@ async function post(opts) {
   const result = verdicts.length ? resultOf(verdicts) : "unverified";
   const judged = criteria.map((c, i) => ({ ...c, ticket: run.criteria[i].ticket }));
   const url = spec === null ? null : record(run, reportComment(run, result, judged, checks, notes));
-  if (spec !== null) recordRun(spec, result, url);
+  const untested = [...checks.filter((c) => c.verdict === "unverified").map((c) => c.step), ...judged.filter((c) => c.verdict === "unverified").map((c) => c.id)];
+  if (spec !== null) recordRun(spec, result, url, untested);
   const fix = draft(run, result, judged, checks, url);
-  const told = result === "passed" ? {} : await tellChannel(channelMessage(run, result, judged, checks, fix));
+  const told = await tell(run, result, fullResult(run, result, judged, checks, fix, url), fix);
 
   if (existsSync(opts.file)) unlinkSync(opts.file);
   const worktreeRemoved = removeWorktree(root, run.worktree);

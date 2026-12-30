@@ -19,9 +19,12 @@
 //   node scripts/qa.mjs advisor-fix --pr <n> --why <text>
 //     For the coordinator: the advisor sent an unverified run back to the coder. Prints the
 //     message for the coder, on the same terms as the rerun. It passes nothing.
-//   node scripts/qa.mjs copy --pr <n> --path <setup file>
-//     For QA: copies one of the project's setup files into its worktree, unless it holds
-//     a variable the agent environment may not.
+//   node scripts/qa.mjs base --pr <n>
+//     For QA, when an agreed command or the dependency audit fails: creates a worktree at
+//     the base commit the run started with, to run the same one there.
+//   node scripts/qa.mjs copy --pr <n> --path <setup file> [--at base]
+//     For QA: copies one of the project's setup files into its worktree (with --at base,
+//     the base one), unless it holds a variable the agent environment may not.
 //   node scripts/qa.mjs post --pr <n> --file <report.json>
 //     For QA: {"criteria": [{"id": "C1", "verdict": "passed"|"failed"|"unverified",
 //     "ran": "<what you did>" (not needed when unverified), "evidence"}] (one each),
@@ -29,7 +32,10 @@
 //     "audit": {"high", "critical", "evidence"} or {"unverified": "<why>"} (only when a
 //     lockfile changed), "regressions": ["<what broke>"], "notes": [{"where", "problem"}]
 //     (optional: gaps beyond the criteria in a rare or theoretical case, posted under their
-//     own heading; they change no verdict and the coder isn't sent them), and either "videos": ["<path
+//     own heading; they change no verdict and the coder isn't sent them). A failed check or
+//     audit also has "base": {"same": true|false, "evidence"} or {"unverified": "<why>"},
+//     how it went on the base commit: one that is the same there is reported as already
+//     failing on the base and doesn't fail the run. And either "videos": ["<path
 //     inside the worktree>"] or "noVideo": "<why>"; for a pull request that closes several
 //     tickets, every one's criteria are judged and each id names its ticket, "#46 C1"), and, for a ticket under a spec,
 //     "endToEnd": ["<which end-to-end tests you ran, and what happened>"] (empty when
@@ -64,21 +70,22 @@ import { acceptanceCriteria, criterionName } from "./lib/criteria.mjs";
 import { advisorOverride, marker, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { advisorRerunUsed, requireAdvisorQaRun } from "./lib/waiting.mjs";
 import { qaOffForAll } from "./lib/qa-choice.mjs";
-import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreesNamed } from "./lib/qa-run.mjs";
+import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreePath, worktreesNamed } from "./lib/qa-run.mjs";
 import { modelFor } from "./lib/settings.mjs";
 import { pendingConfirmations } from "./lib/live.mjs";
 import { DISCORD_UPLOAD_LIMIT, tellThread, upload, VIDEO_KINDS, videoFile, videoPlace } from "./lib/video.mjs";
 
-const USAGE = "usage: qa.mjs next --pr <n> | done --pr <n> | start --pr <n> --owner <owner> --project <number> [--source advisor] | advisor-fix --pr <n> --why <text> | copy --pr <n> --path <setup file> | post --pr <n> --file <report.json>";
+const USAGE = "usage: qa.mjs next --pr <n> | done --pr <n> | start --pr <n> --owner <owner> --project <number> [--source advisor] | advisor-fix --pr <n> --why <text> | base --pr <n> | copy --pr <n> --path <setup file> [--at base] | post --pr <n> --file <report.json>";
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   const opts = {};
   for (let i = 0; i < rest.length; i += 2) opts[rest[i].replace(/^--/, "")] = rest[i + 1];
-  const required = { next: ["pr"], done: ["pr"], start: ["pr", "owner", "project"], copy: ["pr", "path"], post: ["pr", "file"], "advisor-fix": ["pr", "why"] }[command];
+  const required = { next: ["pr"], done: ["pr"], start: ["pr", "owner", "project"], base: ["pr"], copy: ["pr", "path"], post: ["pr", "file"], "advisor-fix": ["pr", "why"] }[command];
   const numbers = ["pr", "project"];
   const valid = (name) => (numbers.includes(name) ? /^\d+$/.test(opts[name] ?? "") : opts[name]);
-  if (!required?.every(valid) || (opts.source !== undefined && opts.source !== "advisor")) die(USAGE);
+  const optional = (name, value) => opts[name] === undefined || opts[name] === value;
+  if (!required?.every(valid) || !optional("source", "advisor") || !optional("at", "base")) die(USAGE);
   return { command, ...opts, pr: Number(opts.pr) };
 }
 
@@ -87,6 +94,7 @@ const qaScript = join(here, "qa.mjs");
 const discordScript = join(here, "discord.mjs");
 const mergeScript = join(here, "merge.mjs");
 const REPORT_FILE = "cistack-qa-report.json";
+const ON_BASE = "already failing on the base";
 // A change to one of these means the installed dependencies changed.
 const LOCKFILES = new Set([
   "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
@@ -164,6 +172,28 @@ function suiteLines(suite, fixed) {
   ];
 }
 
+const baseName = (pr) => `pr-${pr}-base`;
+
+// What QA does with a failure, so one the base branch already has doesn't fail the pull request.
+function baseLines({ pr, run, docs, files }) {
+  const { baseHead, baseWorktree } = run;
+  const { withheld, disposable } = docs.environment;
+  const unset = withheld.length ? `unset ${withheld.join(" ")} && ` : "";
+  const compared = docs.suite.length ? "an agreed command or the dependency audit" : "an agreed command, an end-to-end check or the dependency audit";
+  return [
+    "## A failure is compared with the base",
+    "",
+    `When ${compared} fails, run the same one on the base commit, \`${baseHead}\`, too:`,
+    "",
+    `1. \`node "${qaScript}" base --pr ${pr.number}\` makes a worktree of that commit at \`${baseWorktree}\`, once for the run, with nothing installed.`,
+    `2. There, run the install and then what failed, as \`cd "${baseWorktree}" && ${unset}<command>\`.${files.length ? ` Copy a setup file in with \`node "${qaScript}" copy --pr ${pr.number} --path <file> --at base\`.` : ""}${disposable ? " Clean up and seed again in between, so neither run sees what the other left." : ""}`,
+    "3. Give the failed entry a `base` in your report: `{\"same\": true, \"evidence\": \"<what it showed on the base>\"}` when every failure or high and critical finding is there too, `{\"same\": false, \"evidence\": ...}` when any is not, or `{\"unverified\": \"<why you couldn't compare>\"}`.",
+    "",
+    "One that is the same on the base is reported as already failing there and doesn't fail the pull request. Anything else still does. Acceptance criteria and regressions are judged as before.",
+    "",
+  ];
+}
+
 function brief({ pr, tickets, run, docs, list, files }) {
   const { worktree } = run;
   const specs = [...new Set(tickets.flatMap(({ parent }) => (parent ? [parent.number] : [])))];
@@ -192,6 +222,7 @@ function brief({ pr, tickets, run, docs, list, files }) {
     "",
     auditLine(run.lockfiles, docs.audit),
     "",
+    ...baseLines({ pr, run, docs, files }),
     ...suiteLines(docs.suite, docs.fixed),
     ...environmentLines(docs.environment),
     "",
@@ -237,12 +268,15 @@ function start(opts) {
 
   const move = boardStatus({ owner: opts.owner, number: opts.project, status: "In QA", hint: "Run the same command again to finish." });
   move(tickets[0].url);
-  for (const left of worktreesNamed(root, `pr-${pr.number}`)) removeWorktree(root, left);
+  for (const left of runWorktrees(root, pr.number)) removeWorktree(root, left);
   const worktree = newWorktree(root, `pr-${pr.number}`, pr.head);
+  // The base commit a failure is compared with: the base branch as it is now.
+  const baseHead = git(root, "rev-parse", `origin/${pr.base}`);
+  const baseWorktree = worktreePath(baseName(pr.number));
   const state = readStatus();
   // Numbered, so a message meant for this run can't reach an earlier one or another ticket's.
   state.qaCount = (state.qaCount ?? 0) + 1;
-  const run = { name: `qa-${state.qaCount}`, role: "qa", issue: pr.issue, pr: pr.number, head: pr.head, worktree, lockfiles };
+  const run = { name: `qa-${state.qaCount}`, role: "qa", issue: pr.issue, pr: pr.number, head: pr.head, baseHead, worktree, baseWorktree, lockfiles };
   const owners = handOver(state, run);
   state.agents = [...(state.agents ?? []), run];
   // Spent only once the run is recorded, so a start that failed can be run again.
@@ -279,8 +313,19 @@ function advisorFix(opts) {
   return { pr: pr.number, issue: pr.issue, head: pr.head, message };
 }
 
+// The base worktree is made once: QA asking again finds it as it left it.
+function base(opts) {
+  const { baseHead, baseWorktree } = currentRun(opts.pr);
+  if (!existsSync(join(baseWorktree, ".git"))) newWorktree(projectRoot(), baseName(opts.pr), baseHead, baseWorktree);
+  return { pr: opts.pr, commit: baseHead, worktree: baseWorktree };
+}
+
+// Every worktree left of a pull request's runs.
+const runWorktrees = (root, pr) => [baseName(pr), `pr-${pr}`].flatMap((name) => worktreesNamed(root, name));
+
 function copy(opts) {
-  const { worktree } = currentRun(opts.pr);
+  const run = currentRun(opts.pr);
+  const worktree = opts.at === "base" ? base(opts).worktree : run.worktree;
   copySetupFile(projectRoot(), pullRequest(opts.pr).base, opts.path, worktree);
   return { pr: opts.pr, copied: opts.path, worktree };
 }
@@ -302,6 +347,24 @@ function checkedAudit(given, lockfiles, agreedAudit) {
   if (![high, critical].every((count) => Number.isInteger(count) && count >= 0)) refuse("Give the audit's `high` and `critical` counts as numbers.");
   const evidence = `${critical} critical, ${high} high: ${text(given.evidence, "the audit's evidence")}`;
   return { verdict: high + critical ? "failed" : "passed", evidence };
+}
+
+// How a failed check or audit went on the base commit, added to its verdict. Only one that
+// is the same there stops failing the run.
+function compared(checked, given, name, run) {
+  if (checked.verdict !== "failed") return checked;
+  const command = `qa.mjs base --pr ${run.pr}`;
+  if (!given) {
+    refuse(`${name} failed: run it on the base commit too (\`${command}\`) and give its \`base\`: {"same": true|false, "evidence": "<what it showed>"}, or {"unverified": "<why it couldn't be compared>"}.`);
+  }
+  const failed = (more) => ({ ...checked, evidence: `${checked.evidence}. ${more}` });
+  if (given.unverified !== undefined) return failed(`Not compared with the base: ${text(given.unverified, `why ${name} couldn't be compared with the base`)}`);
+  if (typeof given.same !== "boolean") refuse(`Say whether ${name} failed the same way on the base commit: \`base.same\` is true or false.`);
+  if (!existsSync(join(run.baseWorktree, ".git"))) {
+    refuse(`Nothing was run on the base commit: make its worktree with \`${command}\` and run ${name} there, or give \`base\` as {"unverified": "<why>"}.`);
+  }
+  const both = failed(`On the base: ${text(given.evidence, `what ${name} showed on the base`)}`);
+  return given.same ? { ...both, verdict: `${ON_BASE} (\`${run.baseHead.slice(0, 7)}\`)` } : both;
 }
 
 // Every report says what was recorded, or why nothing was, so a video can't be forgotten.
@@ -372,9 +435,14 @@ function reportComment({ head, result, criteria, checks, audit, regressions, not
     ...checks.filter((c) => c.verdict === verdict).map((c) => `${c.step} ${verdict}: ${c.evidence}`),
     ...(audit?.verdict === verdict ? [`Dependency audit ${verdict}: ${audit.evidence}`] : []),
   ];
+  const alreadyFailing = [
+    ...checks.map((c) => ({ ...c, name: c.step })),
+    ...(audit ? [{ ...audit, name: "Dependency audit" }] : []),
+  ].filter((c) => c.verdict.startsWith(ON_BASE)).map((c) => `${c.name}: ${c.evidence}`);
   const data = {
     head,
     result,
+    ...(alreadyFailing.length ? { alreadyFailing } : {}),
     criteria: criteria.map(({ id, ticket, criterion, verdict, evidence }) => ({ id, ...(ticket ? { ticket } : {}), criterion, verdict, evidence })),
     failed: [...problems("failed"), ...regressions.map((r) => `Regression: ${r}`)],
     unverified: problems("unverified"),
@@ -435,9 +503,11 @@ async function post(opts) {
   const checkedOnes = checkedCriteria(input.criteria, list, (id) => `${id} is not one of the ${tickets.length > 1 ? "tickets'" : "ticket's"} acceptance criteria.`);
   // With several tickets the report keeps which one each criterion is of.
   const criteriaGiven = tickets.length > 1 ? checkedOnes.map((c, i) => ({ ...c, ticket: list[i].ticket })) : checkedOnes;
-  const checks = checkedChecks(input.checks, docs.steps.map(({ step }) => step));
+  const checks = checkedChecks(input.checks, docs.steps.map(({ step }) => step)).map((c) =>
+    compared(c, input.checks.find((given) => String(given.step).toLowerCase() === c.step.toLowerCase()).base, c.step, run));
   const endToEnd = checkedSuite(input.endToEnd, docs.suite);
-  const audit = checkedAudit(input.audit, lockfiles, docs.audit);
+  const checkedOne = checkedAudit(input.audit, lockfiles, docs.audit);
+  const audit = checkedOne && compared(checkedOne, input.audit.base, "The dependency audit", run);
   const regressions = (input.regressions ?? []).map((r) => text(r, "each regression"));
   const notes = checkedNotes(input.notes);
   // The last check: what follows can't be taken back.
@@ -450,15 +520,25 @@ async function post(opts) {
   const url = gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
 
   if (existsSync(opts.file)) unlinkSync(opts.file);
+  removeBase(root, run);
   const worktreeRemoved = removeWorktree(root, worktree);
   if (worktreeRemoved) forgetRun(pr.number, { reported: true });
   return { pr: pr.number, issue: pr.issue, head, result, url, videos: published, worktreeRemoved };
 }
 
+// The base worktree's folder is made with the run, whether or not the worktree ever is.
+function removeBase(root, { baseWorktree }) {
+  if (!baseWorktree) return;
+  if (existsSync(join(baseWorktree, ".git"))) removeWorktree(root, baseWorktree);
+  else rmSync(dirname(baseWorktree), { recursive: true, force: true });
+}
+
 function done(opts) {
   const root = projectRoot();
-  const removed = worktreesNamed(root, `pr-${opts.pr}`).filter((worktree) => removeWorktree(root, worktree));
-  const left = worktreesNamed(root, `pr-${opts.pr}`);
+  const run = runOf(opts.pr);
+  const removed = runWorktrees(root, opts.pr).filter((worktree) => removeWorktree(root, worktree));
+  if (run) removeBase(root, run);
+  const left = runWorktrees(root, opts.pr);
   if (left.length) die(`git couldn't remove ${left.join(", ")}.`, 2);
   forgetRun(opts.pr);
   return { pr: opts.pr, removed };
@@ -492,7 +572,7 @@ function next(opts) {
   if (runOf(pr.number)) return result("running");
   const report = qaReport(pr);
   // A run's result may be what a live confirmation was waiting to see.
-  const reported = (action, more) => result(action, { ...more, pendingLive: pendingConfirmations() });
+  const reported = (action, more) => result(action, { ...more, ...(report.alreadyFailing ? { alreadyFailing: report.alreadyFailing } : {}), pendingLive: pendingConfirmations() });
   // The owner turned QA off for every ticket it closes: the merge loop takes it from here.
   const off = !report && qaOffForAll(pr.issues);
   if (off) return result("passed", { waived: true, ...off });
@@ -506,4 +586,4 @@ function next(opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-console.log(JSON.stringify(await { next, start, copy, post, done, "advisor-fix": advisorFix }[opts.command](opts), null, 2));
+console.log(JSON.stringify(await { next, start, base, copy, post, done,"advisor-fix": advisorFix }[opts.command](opts), null, 2));

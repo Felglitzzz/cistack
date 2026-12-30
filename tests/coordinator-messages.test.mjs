@@ -22,6 +22,37 @@ test("an owner's reply in the project channel stops a wait, as one in the termin
   assert.match(section(read("agents/coordinator.md"), "When the owner doesn't answer"), stops);
 });
 
+test("QA is told to run a failed command or audit on the base commit, and no longer to fail on findings the base has too", () => {
+  const skill = read("skills/evidence/SKILL.md");
+  assert.match(section(skill, "2. Run the agreed commands"), /fails.*base commit/i);
+  const audit = section(skill, "6. Dependency audit");
+  assert.match(audit, /base commit/);
+  assert.doesNotMatch(audit, /whether or not this pull request brought them in/);
+  assert.match(section(skill, "8. Post the report"), /"base": \{ "same": true/);
+});
+
+test("the coordinator offers the owner a fix ticket for what already fails on the base", () => {
+  const actions = section(read("skills/qa-loop/SKILL.md"), "The actions");
+  assert.match(actions, /`alreadyFailing`[\s\S]*offer the owner a fix ticket[\s\S]*owner's own/);
+});
+
+for (const [file, heading] of [
+  ["agents/coordinator.md", "QA"],
+  ["skills/qa-loop/SKILL.md", "A fix the owner directs for a blocker"],
+]) {
+  test(`${file} sends an owner-directed QA fix to the coder already on the pull request, or a new one on it`, () => {
+    const text = section(read(file), heading);
+    assert.match(text, /owner directs a fix for a QA blocker on an open pull request/);
+    assert.match(text, /to the coder already on that pull request/);
+    assert.match(text, /no new ticket and no planning session/);
+    assert.match(text, /coder is gone, start one on (the|that) same pull request/);
+  });
+}
+
+test("the coordinator's planning rule leaves out a fix the owner directs for a QA blocker", () => {
+  assert.match(section(read("agents/coordinator.md"), "Planning"), /QA blocker on an open pull request.*(not|no) planning/i);
+});
+
 test("the coordinator lays out a longer message with short bold headings, one point per bullet and blank lines between sections", () => {
   const text = talking();
   assert.match(text, /short bold headings/);

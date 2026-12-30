@@ -435,7 +435,7 @@ test("start moves the ticket to In QA and puts the head in a new worktree outsid
   assert.equal(existsSync(join(json.worktree, "node_modules")), false);
   assert.equal(json.name, "qa-1");
   const [{ baseWorktree, ...run }] = p.status().agents;
-  assert.deepEqual(run, { name: "qa-1", role: "qa", issue: 41, pr: 60, head: p.head, baseHead: git(p.repo, "rev-parse", "origin/main"), worktree: json.worktree, lockfiles: [] });
+  assert.deepEqual(run, { name: "qa-1", role: "qa", issue: 41, tickets: [41], pr: 60, head: p.head, baseHead: git(p.repo, "rev-parse", "origin/main"), worktree: json.worktree, lockfiles: [] });
   assert.equal(existsSync(baseWorktree), false, "the base worktree is made only when a check fails");
   assert.deepEqual(p.status().threads, { 41: "999" });
 });
@@ -1618,4 +1618,124 @@ test("a new failure still fails a run that also has one already on the base, and
   assert.equal(next.action, "fix");
   assert.doesNotMatch(next.message, /Test/);
   assert.equal(next.alreadyFailing.length, 1);
+});
+
+// A pull request that closed #41 alone when its passes were given, and then #42 as well.
+function addedLater(t, { qaOff = false } = {}) {
+  const p = project(t);
+  p.patchState((s) => s.issues.push({ number: 42, title: "Empty report", parent: 39, blockedBy: [], body: SECOND }));
+  if (qaOff) p.ok(p.runScript(mergeScript, ["set-qa", "--issues", "42", "--qa", "off"]));
+  const merge = () => p.ok(p.runScript(mergeScript, ["next", "--pr", "60"]));
+  return {
+    ...p,
+    merge,
+    add: () => p.patchState((s) => (s.prs[0].closes = [41, 42])),
+    // The review round the added ticket needs.
+    reviewAgain: () => {
+      p.reviewNext();
+      p.review();
+    },
+    runQa: (report) => {
+      const { worktree, brief } = p.ok(p.start());
+      p.ok(postFrom(p, worktree, report));
+      return brief;
+    },
+  };
+}
+
+test("a ticket with QA on added after QA passed refuses the merge, and QA runs again on the same commit for every ticket", (t) => {
+  const p = addedLater(t);
+  p.runQa(specReport());
+  p.add();
+  const refused = p.merge();
+  assert.deepEqual(refused.missing, ["review", "qa"]);
+  assert.match(refused.reason, /#42 was added to the pull request after its review passed/);
+  assert.match(refused.reason, /#42 was added to the pull request after QA reported/);
+  const attempt = p.runScript(mergeScript, ["merge", "--pr", "60", "--owner", "acme", "--project", "7"]);
+  assert.equal(attempt.code, 4, attempt.stderr);
+  assert.match(attempt.stderr, /#42 was added/);
+
+  p.reviewAgain();
+  assert.deepEqual(p.merge().missing, ["qa"]);
+  assert.equal(p.next().action, "qa");
+  const brief = p.runQa(bothReport());
+  assert.match(brief, /^- #41 C1:/m);
+  assert.match(brief, /^- #42 C2:/m);
+  assert.equal(p.next().action, "passed");
+  assert.equal(p.merge().action, "merge");
+});
+
+test("an added ticket with QA off needs only the new review round: the QA pass still counts", (t) => {
+  const p = addedLater(t, { qaOff: true });
+  p.runQa(specReport());
+  p.add();
+  assert.deepEqual(p.merge().missing, ["review"]);
+  p.reviewAgain();
+  assert.equal(p.next().action, "passed");
+  assert.equal(p.merge().action, "merge");
+});
+
+test("after an unverified acceptance, an added ticket with QA on refuses the merge until QA runs again", (t) => {
+  const p = addedLater(t);
+  p.runQa(specReport({ criteria: [passed("C1"), unverified("C2")] }));
+  p.ok(p.accept("C2"));
+  assert.equal(p.merge().action, "merge");
+  p.add();
+  p.reviewAgain();
+  assert.deepEqual(p.merge().missing, ["qa"]);
+  assert.equal(p.next().action, "qa");
+  const again = p.accept("C2");
+  assert.equal(again.code, 4, again.stderr);
+  assert.match(again.stderr, /#42/);
+});
+
+test("a ticket added while QA runs isn't counted as judged by that run", (t) => {
+  const p = addedLater(t);
+  const { worktree } = p.ok(p.start());
+  p.add();
+  p.ok(postFrom(p, worktree, specReport()));
+  p.reviewAgain();
+  assert.equal(p.next().action, "qa");
+});
+
+test("an unchanged pull request's QA pass carries over a rebase that kept the change", (t) => {
+  const p = addedLater(t);
+  p.runQa(specReport());
+  assert.equal(p.merge().action, "merge");
+});
+
+test("a report from before reports listed their tickets counts as it did", (t) => {
+  const p = addedLater(t);
+  p.runQa(specReport());
+  p.patchState((s) => {
+    for (const comment of s.prs[0].comments) {
+      comment.body = comment.body.replace(/<!-- cistack:(qa|verdict) (\S+) -->/, (_, kind, encoded) => {
+        const { tickets, ...data } = JSON.parse(Buffer.from(encoded, "base64"));
+        return `<!-- cistack:${kind} ${Buffer.from(JSON.stringify(data)).toString("base64")} -->`;
+      });
+    }
+  });
+  p.add();
+  assert.equal(p.merge().action, "merge");
+});
+
+test("an accepted item of a report on one ticket stays that ticket's after another is added, whatever the order", (t) => {
+  const p = addedLater(t, { qaOff: true });
+  p.runQa(specReport({ criteria: [passed("C1"), unverified("C2")] }));
+  p.ok(p.runScript(mergeScript, ["accept", "--pr", "60", "--items", "C2", "--reason", "Probed by hand.", "--live", "Export a report."]));
+  p.patchState((s) => (s.prs[0].closes = [42, 41]));
+  p.reviewAgain();
+  const { liveConfirmation } = p.ok(p.runScript(mergeScript, ["merge", "--pr", "60", "--owner", "acme", "--project", "7"]));
+  assert.deepEqual(liveConfirmation.map(({ issue, items }) => [issue, items]), [[41, ["C2"]]]);
+});
+
+test("signoff finds no evidence for an added ticket in a report that didn't judge it, even for the same words", (t) => {
+  const p = addedLater(t, { qaOff: true });
+  p.runQa(specReport());
+  p.add();
+  p.reviewAgain();
+  p.ok(p.runScript(mergeScript, ["merge", "--pr", "60", "--owner", "acme", "--project", "7"]));
+  const { tickets } = p.ok(p.runScript(signoffScript, ["check", "--spec", "39"]));
+  const statuses = tickets.map((ticket) => [ticket.number, ticket.criteria.map((c) => c.status)]);
+  assert.deepEqual(statuses, [[41, ["evidenced", "evidenced"]], [42, ["missing", "missing"]]]);
 });

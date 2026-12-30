@@ -87,7 +87,7 @@ import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardItems, boardStatus, issueFacts } from "./lib/board.mjs";
-import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, addedSince, advisorOverride, failing, fetchPullRequest, marker, missingPasses, notJudged, notJudgedByQa, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { qaChoice, qaOffForAll, recordQaChoice } from "./lib/qa-choice.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { LIVE_LABEL, isPending, liveState, pendingConfirmations } from "./lib/live.mjs";
@@ -140,7 +140,8 @@ function next(opts) {
   reconcileAdvisorOverrideLabel(pr);
   const result = (action, more) => ({ pr: pr.number, issue: pr.issue, head: pr.head, action, ...more });
   const missing = missingPasses(pr);
-  if (missing.length) return result("not-ready", { missing });
+  const reason = addedSince(pr).join(" ");
+  if (missing.length) return result("not-ready", { missing, ...(reason ? { reason } : {}) });
   const busy = merging();
   if (busy && busy.pr !== pr.number) return result("wait", { merging: busy.pr });
   return result(baseMoved(projectRoot(), pr) ? "rebase" : "merge");
@@ -176,6 +177,8 @@ function override(opts) {
   const verdict = verdictOnHead(pr);
   if (!verdict) refuse(`The reviewer hasn't reviewed ${pr.head}. An override accepts a score, so the head needs one.`);
   if (reviewPassed(pr)) refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
+  const unjudged = notJudged(pr, verdict);
+  if (unjudged.length) refuse(`The latest review of ${pr.head} didn't judge ${listed(unjudged)}. An override accepts a score, so the head needs a new review round first.`);
   const score = `${CHECKLIST.length - failing(verdict).length}/${CHECKLIST.length}: ${failing(verdict).join(", ")}`;
   const result = { pr: pr.number, head: pr.head, score, reason };
   if (advisor) {
@@ -199,7 +202,7 @@ function override(opts) {
     ...(accepted.length ? ["", `The owner accepted security finding ${accepted.join(", ")}.`] : []),
   ];
   gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
-  saveReviewOverride(pr.number, { head: pr.head, reason, score, securityAccepted: accepted });
+  saveReviewOverride(pr.number, { head: pr.head, reason, score, securityAccepted: accepted, tickets: verdict.tickets });
   return { ...result, securityAccepted: accepted };
 }
 
@@ -234,7 +237,7 @@ function applyAdvisorOverride(pr, verdict, result) {
     }
     requireAdvisorEscalation(pr, verdict.round, askedAt);
     // Accept the pinned decision before publishing. Until publication succeeds the review gate stays closed.
-    override = { head, reason, score, securityAccepted: [], source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
+    override = { head, reason, score, securityAccepted: [], tickets: verdict.tickets, source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
     saveReviewOverride(pr.number, override);
   }
   const { id } = override;
@@ -298,6 +301,8 @@ function accept(opts) {
   if (report.result !== "unverified") {
     refuse(`QA's report on ${pr.head} is ${report.result}, not unverified: there is nothing to accept${report.result === "failed" ? ", and a failed item can't be accepted" : ""}.`);
   }
+  const unjudged = notJudgedByQa(pr);
+  if (unjudged.length) refuse(`QA's report on ${pr.head} didn't judge ${listed(unjudged)}, added to the pull request since. Run QA again before anything is accepted.`);
   const unverified = unverifiedItems(report);
   const items = [...new Set(itemsNamed(opts.items, unverified))];
   const stray = items.filter((item) => !unverified.includes(item));
@@ -408,7 +413,7 @@ function merge(opts) {
   reconcileAdvisorOverrideLabel(pr);
   const missing = missingPasses(pr);
   if (missing.length) {
-    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).`);
+    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).${addedSince(pr).map((why) => ` ${why}`).join("")}`);
   }
   const busy = merging();
   if (busy && busy.pr !== pr.number) refuse(`Pull request #${busy.pr} is being merged. Merge one at a time: try again when it is done.`);
@@ -480,10 +485,13 @@ function askLiveConfirmation(pr) {
   const acceptance = unverifiedAcceptance(pr);
   if (!acceptance?.note) return null;
   const owned = new Map(pr.issues.map((issue) => [issue, []]));
+  // A report on one ticket names its criteria C1, even with a ticket added after it.
+  const judged = qaReport(pr)?.tickets;
+  const only = judged?.length === 1 && owned.has(judged[0]) ? judged[0] : pr.issue;
   for (const item of acceptance.items) {
     const named = criterionNamed(item);
     if (owned.has(named?.ticket)) owned.get(named.ticket).push(named.id);
-    else owned.get(pr.issue).push(item);
+    else owned.get(/^C\d+$/.test(item) ? only : pr.issue).push(item);
   }
   const marked = [...owned].flatMap(([issue, items]) => (items.length ? markPending(pr, issue, items, acceptance.note) : []));
   if (!marked.length) return null;
@@ -537,6 +545,7 @@ function finish(pr, opts, root) {
   if (done.kept.length) (status.keptLeftovers ??= {})[pr.number] = pr.head;
   else if (status.keptLeftovers) delete status.keptLeftovers[pr.number];
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
+  if (status.reviewTickets) delete status.reviewTickets[pr.number];
   if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
   if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
   if (status.answeredQaRuns) delete status.answeredQaRuns[pr.number];

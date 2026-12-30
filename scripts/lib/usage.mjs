@@ -6,7 +6,7 @@
 import { wait } from "./cli.mjs";
 import { runningEngine } from "./engine.mjs";
 import { readCistack, writeCistack } from "./project.mjs";
-import { switchAtNow } from "./settings.mjs";
+import { localCodex, switchAtNow } from "./settings.mjs";
 import { wantedFrom } from "./supervisor-state.mjs";
 
 export const USAGE_FILES = { claude: "usage.json", codex: "codex-usage.json" };
@@ -34,9 +34,13 @@ function runningWindows(engine) {
 // The fullest running window, the later reset first between equals, or null.
 const fullest = (windows) => [...windows].sort((a, b) => b.usedPercentage - a.usedPercentage || b.resetsAt - a.resetsAt)[0] ?? null;
 
+// The saved figures and hits of Codex are the hosted account's: a local model has no limit.
+const unlimited = (engine) => engine === "codex" && localCodex() !== null;
+
 // A limit that was hit, until it resets. It is kept in engine.json, because a hit can come before the
 // saved figures show it.
 export function hitOf(engine) {
+  if (unlimited(engine)) return null;
   const hit = readCistack("engine.json").hit?.[engine];
   return hit && hit.until > now() ? { ...hit, hit: true } : null;
 }
@@ -67,6 +71,7 @@ export function forgetHits() {
 // Why this engine can't take more work, as {window, usedPercentage, resetsAt, hit}, or null. Of two
 // windows past the threshold, the one that resets later holds the engine longer, so it is the one named.
 export function limitOf(engine) {
+  if (unlimited(engine)) return null;
   const hit = hitOf(engine);
   if (hit) return hit;
   const threshold = switchAtNow();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.0
+
+- Codex can run on a local model through LM Studio (#156), when you select it with `settings.mjs set --codex-local <model>`. The supervisor runs a small adapter between Codex and the server, so the model can start and steer helpers and its edits pass the write guard. Without the setting, Codex runs as before.
+- Not yet confirmed live: a ticket message from Discord on your phone, with the coordinator starting, steering and hearing back from a helper on Glimmer.
+
 ## 0.51.0
 
 - A merged pull request that closes several tickets sets every one to Done, and the merge notice names them all (#153).

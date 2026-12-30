@@ -44,8 +44,22 @@ const restartSizeProblem = (size) =>
 const switchAtProblem = (percent) =>
   Number.isInteger(percent) && percent >= 1 && percent <= 100 ? null : `The switch threshold must be a whole percentage, 1 to 100. Got ${percent}.`;
 
-function check({ switchAt = DEFAULT_SWITCH_AT, models, codexModels = {}, coderLimit, advisorWait, restartSize = DEFAULT_RESTART_SIZE }, where) {
+// The local Codex configuration: a model served on this machine, which every Codex role then runs on.
+const DEFAULT_LOCAL = { url: "http://127.0.0.1:1234/v1", context: 65_536 };
+
+function localProblems(local) {
+  if (!local) return [];
+  const { model, url, context } = { ...DEFAULT_LOCAL, ...local };
+  return [
+    typeof model === "string" && model.trim() ? null : `The local model must be a model name. Got ${JSON.stringify(model)}.`,
+    /^https?:\/\/\S+$/.test(url) && URL.canParse(url) ? null : `The local server's address must start with http:// or https://. Got ${JSON.stringify(url)}.`,
+    Number.isInteger(context) && context >= 1 ? null : `The local context length must be a whole number of tokens, 1 or more. Got ${context}.`,
+  ];
+}
+
+function check({ switchAt = DEFAULT_SWITCH_AT, models, codexModels = {}, codexLocal, coderLimit, advisorWait, restartSize = DEFAULT_RESTART_SIZE }, where) {
   const problems = [
+    ...localProblems(codexLocal),
     ...Object.entries(models).map(([role, model]) => modelProblem(role, model)),
     ...Object.entries(codexModels).map(([role, model]) => codexModelProblem(role, model)),
     limitProblem(coderLimit),
@@ -64,6 +78,7 @@ export function readSettings() {
   const settings = {
     models: { ...DEFAULT_MODELS, ...saved.models },
     ...(Object.keys(saved.codexModels ?? {}).length ? { codexModels: { ...saved.codexModels } } : {}),
+    ...(saved.codexLocal ? { codexLocal: { ...DEFAULT_LOCAL, ...saved.codexLocal } } : {}),
     coderLimit: saved.coderLimit ?? DEFAULT_CODER_LIMIT,
     advisorWait: saved.advisorWait ?? DEFAULT_ADVISOR_WAIT,
     // Like `codexModels`, only once the owner has set it. `restartSize()` has the default.
@@ -80,11 +95,18 @@ export const restartSizeNow = () => readSettings().restartSize ?? DEFAULT_RESTAR
 // The percentage of a usage window at which the team switches engines.
 export const switchAtNow = () => readSettings().switchAt ?? DEFAULT_SWITCH_AT;
 
-// Writes what changed. The file holds only the owner's own choices.
-export function saveSettings({ models = {}, codexModels = {}, coderLimit, advisorWait, restartSize, switchAt }) {
-  const saved = readCistack("settings.json");
+// The local Codex configuration when the owner selected one, else null.
+export const localCodex = () => readSettings().codexLocal ?? null;
+
+// Writes what changed. The file holds only the owner's own choices. `codexLocal` is the parts of the local
+// configuration to change, or null to leave it.
+export function saveSettings({ models = {}, codexModels = {}, codexLocal, coderLimit, advisorWait, restartSize, switchAt }) {
+  const { codexLocal: local, ...saved } = readCistack("settings.json");
+  if (codexLocal && codexLocal.model === undefined && !local) die("No local model is selected. Select one with --codex-local <model>.");
+  const nextLocal = codexLocal === null ? undefined : codexLocal ? { ...local, ...codexLocal } : local;
   const next = {
     ...saved,
+    ...(nextLocal ? { codexLocal: nextLocal } : {}),
     models: { ...saved.models, ...models },
     ...(Object.keys(codexModels).length || saved.codexModels ? { codexModels: { ...saved.codexModels, ...codexModels } } : {}),
     ...(coderLimit === undefined ? {} : { coderLimit }),
@@ -92,7 +114,7 @@ export function saveSettings({ models = {}, codexModels = {}, coderLimit, adviso
     ...(restartSize === undefined ? {} : { restartSize }),
     ...(switchAt === undefined ? {} : { switchAt }),
   };
-  check({ models: next.models, codexModels: next.codexModels, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT, restartSize: next.restartSize, switchAt: next.switchAt }, "");
+  check({ models: next.models, codexModels: next.codexModels, codexLocal: next.codexLocal, coderLimit: next.coderLimit ?? DEFAULT_CODER_LIMIT, advisorWait: next.advisorWait ?? DEFAULT_ADVISOR_WAIT, restartSize: next.restartSize, switchAt: next.switchAt }, "");
   writeCistack("settings.json", next);
 }
 
@@ -103,7 +125,7 @@ export function modelFor(role, engine = runningEngine()) {
   if (problem) die(problem);
   const settings = readSettings();
   if (engine === "claude") return settings.models[role];
-  const model = settings.codexModels?.[role];
+  const model = settings.codexLocal?.model ?? settings.codexModels?.[role];
   if (!model) die(`No Codex model is set for ${role}, and Codex is the engine. Set one: node scripts/settings.mjs set --engine codex --model ${role}=<name>`);
   return model;
 }

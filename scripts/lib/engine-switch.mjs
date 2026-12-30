@@ -4,7 +4,7 @@
 import { codexHookApproval } from "./codex-hooks.mjs";
 import { readCodexUsage } from "./codex-usage.mjs";
 import { ENGINES } from "./engine.mjs";
-import { ROLES, readSettings } from "./settings.mjs";
+import { ROLES, localCodex, readSettings } from "./settings.mjs";
 import { describeLimit, ENGINE_NAMES, limitOf, resetTime } from "./usage.mjs";
 
 export const otherEngine = (engine) => ENGINES.find((other) => other !== engine);
@@ -14,13 +14,16 @@ export const otherEngine = (engine) => ENGINES.find((other) => other !== engine)
 export async function takeoverProblem(engine, root) {
   let reached = false;
   if (engine === "codex") {
-    const missing = ROLES.filter((role) => !readSettings().codexModels?.[role]);
-    if (missing.length) return `Codex isn't set up: no Codex model is set for ${missing.join(", ")}.`;
-    try {
-      // Read now: while Claude runs, nothing else keeps Codex's figures current.
-      ({ reached } = await readCodexUsage(root));
-    } catch {
-      // What was saved last is judged below.
+    // A local model needs no Codex model per role, and the hosted account's usage says nothing about it.
+    if (!localCodex()) {
+      const missing = ROLES.filter((role) => !readSettings().codexModels?.[role]);
+      if (missing.length) return `Codex isn't set up: no Codex model is set for ${missing.join(", ")}.`;
+      try {
+        // Read now: while Claude runs, nothing else keeps Codex's figures current.
+        ({ reached } = await readCodexUsage(root));
+      } catch {
+        // What was saved last is judged below.
+      }
     }
     try {
       const approval = await codexHookApproval(root);

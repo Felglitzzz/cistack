@@ -104,10 +104,22 @@ export function verdictOnHead(pr) {
   return latest?.head === pr.head ? latest : null;
 }
 
-// A pass counts only for the head it judged.
-export function reviewPassed(pr) {
+// The tickets the pull request closes that a verdict, report or override didn't judge. One
+// recorded before they listed their tickets counts for any.
+export const notJudged = (pr, record) => (record?.tickets ? pr.issues.filter((issue) => !record.tickets.includes(issue)) : []);
+
+const verdictPasses = (pr, verdict) => Boolean(verdict) && !failing(verdict).length && !notJudged(pr, verdict).length;
+
+// The head has a full score or an override, whichever tickets it was for.
+export function headPassed(pr) {
   const latest = verdictOnHead(pr);
   return (Boolean(latest) && !failing(latest).length) || Boolean(reviewOverride(pr));
+}
+
+// A pass counts only for the head it judged, and for the tickets it judged.
+export function reviewPassed(pr) {
+  const override = reviewOverride(pr);
+  return verdictPasses(pr, verdictOnHead(pr)) || (Boolean(override) && !notJudged(pr, override).length);
 }
 
 // What QA found on the current head (or what it was rebased from), or nothing yet.

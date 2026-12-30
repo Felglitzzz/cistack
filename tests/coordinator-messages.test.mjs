@@ -36,6 +36,23 @@ test("the coordinator offers the owner a fix ticket for what already fails on th
   assert.match(actions, /`alreadyFailing`[\s\S]*offer the owner a fix ticket[\s\S]*owner's own/);
 });
 
+for (const [file, heading] of [
+  ["agents/coordinator.md", "QA"],
+  ["skills/qa-loop/SKILL.md", "A fix the owner directs for a blocker"],
+]) {
+  test(`${file} sends an owner-directed QA fix to the coder already on the pull request, or a new one on it`, () => {
+    const text = section(read(file), heading);
+    assert.match(text, /owner directs a fix for a QA blocker on an open pull request/);
+    assert.match(text, /to the coder already on that pull request/);
+    assert.match(text, /no new ticket and no planning session/);
+    assert.match(text, /coder is gone, start one on (the|that) same pull request/);
+  });
+}
+
+test("the coordinator's planning rule leaves out a fix the owner directs for a QA blocker", () => {
+  assert.match(section(read("agents/coordinator.md"), "Planning"), /QA blocker on an open pull request.*(not|no) planning/i);
+});
+
 test("the coordinator lays out a longer message with short bold headings, one point per bullet and blank lines between sections", () => {
   const text = talking();
   assert.match(text, /short bold headings/);

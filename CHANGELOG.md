@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.50.0
+
+- When an agreed command, end-to-end check or dependency audit fails, QA runs it on the base commit too (#165). One that is the same there is reported as already failing on the base, with both results, doesn't fail the pull request, and the coordinator offers you a fix ticket. A new failure, or one QA couldn't compare, still fails it.
+- A regression run's full result is posted in its spec's thread, with one line linking to it in the project channel; with no thread it goes in the channel in full (#166). Passed runs are posted too.
+- After a later run with no failure that couldn't test everything, merge notices name what it couldn't test instead of saying the run failed (#166).
+- A fix you direct for a QA blocker on an open pull request goes to the coder already on it, or a new one on the same pull request, with no new ticket and no planning session (#167).
+- Not yet confirmed live: QA comparing a real failure with the base, the regression result posted in a real thread with its link, and the coordinator routing a directed fix.
+
 ## 0.49.0
 
 - Codex helpers start from their role instructions and exact brief without the coordinator's conversation (#162). A new guard corrects history-copying starts for all five roles. Approve `guard-helper-history` in Codex `/hooks` after updating.

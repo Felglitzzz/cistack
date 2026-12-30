@@ -119,27 +119,28 @@ export function waitingFixes() {
     && !t.blockedBy.nodes.some(unmerged));
 }
 
-// Keeps the specs with a failed regression run that no later run has passed, in
-// .cistack/status.json as `regressionFailed`, for the warning at each merge. An unverified
-// run shows nothing fixed, so it leaves the record as it is.
-export function recordRun(spec, result, url) {
-  if (result === "unverified") return;
+// Keeps the specs whose merge notices warn, in .cistack/status.json as `regressionFailed`:
+// from a failed run until a later run of the spec passes. A later run that found no failure
+// but couldn't test everything changes the warning to what it couldn't test (`untested`).
+// An unverified run with no warning before it starts none.
+export function recordRun(spec, result, url, untested = []) {
   const state = readCistack("status.json");
-  const failed = { ...state.regressionFailed };
-  if (result === "failed") failed[spec] = { url };
-  else delete failed[spec];
-  if (Object.keys(failed).length) state.regressionFailed = failed;
+  const warned = { ...state.regressionFailed };
+  if (result === "failed") warned[spec] = { url };
+  else if (result === "passed") delete warned[spec];
+  else if (warned[spec] && untested.length) warned[spec] = { url, untested };
+  else return;
+  if (Object.keys(warned).length) state.regressionFailed = warned;
   else delete state.regressionFailed;
   writeCistack("status.json", state);
 }
 
-// The lines a merge notice carries until a failed spec's later run passes. It warns only:
-// nothing is held.
+// The lines a merge notice carries for those specs. It warns only: nothing is held.
 export function failedRunWarnings() {
-  const failed = Object.entries(readCistack("status.json").regressionFailed ?? {});
-  if (!failed.length) return [];
-  const fixes = openFixTickets();
-  return failed.map(([spec, { url }]) => {
+  const warned = Object.entries(readCistack("status.json").regressionFailed ?? {});
+  const fixes = warned.some(([, { untested }]) => !untested) ? openFixTickets() : [];
+  return warned.map(([spec, { url, untested }]) => {
+    if (untested) return `Warning: the latest regression run could not test ${untested.join(", ")} of spec #${spec}. Everything it tested passed: <${url}>.`;
     const links = fixes.filter((t) => t.parent.number === Number(spec)).map((t) => `#${t.number} <${t.url}>`);
     return `Warning: the regression run of spec #${spec} failed and no later run has passed: <${url}>. ${links.length ? `Fix ticket: ${links.join(", ")}.` : "It has no open fix ticket."}`;
   });

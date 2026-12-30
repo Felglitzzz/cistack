@@ -66,7 +66,7 @@
 //     worktree and branch (unless they hold uncommitted work or commits the pull request
 //     lacks, which are kept and reported), deletes any verdict file the reviewer left in
 //     `.cistack/review/` and any review worktree left in `.worktrees/` for it, and shows
-//     the ticket as Done.
+//     every ticket it closed as Done.
 //   node scripts/merge.mjs leftovers --owner <owner> --project <number>
 //     The merged pull requests that still have something left behind, for the check a
 //     running build makes: a closed ticket's local worktree or branch, or its card not
@@ -81,7 +81,7 @@
 // 3 token lacks the project scope, 4 refused.
 
 import { randomUUID } from "node:crypto";
-import { die, refuse, text } from "./lib/cli.mjs";
+import { die, listed, refuse, text } from "./lib/cli.mjs";
 import { criterionNamed } from "./lib/criteria.mjs";
 import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
@@ -508,7 +508,7 @@ function markPending(pr, issue, items, note) {
   return [{ issue, items, note }];
 }
 
-// Removes what a merged pull request leaves behind, and shows its ticket as Done.
+// Removes what a merged pull request leaves behind, and shows every ticket it closed as Done.
 function finish(pr, opts, root) {
   const done = { removed: [], kept: [] };
   const tip = tryGit(root, "rev-parse", "--verify", "--quiet", `refs/heads/${pr.branch}`);
@@ -545,7 +545,8 @@ function finish(pr, opts, root) {
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr);
 
-  boardStatus({ owner: opts.owner, number: opts.project, status: "Done" })(ghJson(["issue", "view", String(pr.issue), "--json", "url"]).url);
+  const move = boardStatus({ owner: opts.owner, number: opts.project, status: "Done" });
+  for (const issue of pr.issues) move(ghJson(["issue", "view", String(issue), "--json", "url"]).url);
   const liveConfirmation = askLiveConfirmation(pr);
   return {
     pr: pr.number,
@@ -557,7 +558,7 @@ function finish(pr, opts, root) {
     pendingLive: pendingConfirmations(),
     recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
-    notice: [`Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`, ...failedRunWarnings()].join("\n"),
+    notice: [`Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ${listed(pr.issues)} ${pr.issues.length > 1 ? "are" : "is"} Done. ${pr.url}`, ...failedRunWarnings()].join("\n"),
   };
 }
 

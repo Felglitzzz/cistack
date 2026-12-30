@@ -57,5 +57,11 @@ export function checkedNotes(given = []) {
 
 export const noteLines = (notes) => (notes.length ? ["", "### Notes", ...notes.map((n) => `- \`${n.where}\`: ${n.problem}`)] : []);
 
+// "ticket #41", or "tickets #41, #42 and #43".
+export const listed = (numbers) => {
+  const names = numbers.map((number) => `#${number}`);
+  return names.length > 1 ? `tickets ${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : `ticket ${names[0]}`;
+};
+
 // Someone else's words, quoted without notifying anyone they name.
 export const quoted = (words) => words.replace(/(^|[^\w])@(?=[A-Za-z0-9])/g, "$1@\u200B");

@@ -1170,3 +1170,36 @@ test("a ticket the owner opted out of QA before counts as QA off, until they swi
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
   assert.equal(qaNext(p).action, "qa");
 });
+
+// Ticket #42, which the same pull request closes too.
+const closesTwo = (p) =>
+  p.patchState((s) => {
+    s.issues.push({ number: 42, title: "Empty report", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: "## Acceptance criteria\n\n- [ ] A failed export says why.\n" });
+    s.prs[0].closes = [41, 42];
+  });
+const doneTickets = (p) => p.state().projects[0].items.filter((item) => item.status === "Done").map((item) => item.url.split("/").at(-1)).sort();
+
+test("after a pull request that closes two tickets merges, both are set to Done and the notice names both", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  closesTwo(p);
+  p.review();
+  p.qa();
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.match(json.notice, /: tickets #41 and #42 are Done\. https:/);
+  assert.deepEqual(doneTickets(p), ["41", "42"]);
+});
+
+test("cleanup of a two-ticket pull request merged by hand sets both to Done and names both", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  closesTwo(p);
+  p.patchState((s) => (s.prs[0].state = "MERGED"));
+  const json = p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.match(json.notice, /: tickets #41 and #42 are Done\. https:/);
+  assert.deepEqual(doneTickets(p), ["41", "42"]);
+});
+
+test("the notice for a pull request that closes one ticket reads as before", (t) => {
+  const p = project(t);
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(json.notice, `Merged pull request #60 (squash) at ${p.head.slice(0, 7)}: ticket #41 is Done. https://github.com/acme/widgets/pull/60`);
+});

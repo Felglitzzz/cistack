@@ -56,7 +56,7 @@ import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
-import { checkedNotes, die, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
+import { checkedNotes, die, listed, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { isEndToEnd, setupFiles } from "./lib/docs.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { covered } from "./lib/fix-ticket.mjs";
@@ -124,11 +124,6 @@ const criteria = (tickets) =>
     if (!found.length) refuse(`Ticket #${number} has no acceptance criteria to judge. Add them under "## Acceptance criteria".`);
     return found.map((criterion, i) => ({ id: criterionName(tickets, number, `C${i + 1}`), ticket: number, text: criterion }));
   });
-
-const listed = (numbers) => {
-  const names = numbers.map((number) => `#${number}`);
-  return names.length > 1 ? `tickets ${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : `ticket ${names[0]}`;
-};
 
 const changedLockfiles = (root, pr) =>
   git(root, "diff", "--no-renames", "--name-only", "-z", `origin/${pr.base}...${pr.head}`)

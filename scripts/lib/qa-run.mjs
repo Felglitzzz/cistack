@@ -68,10 +68,12 @@ export function worktreeLines({ worktree, withheld, files, copy }) {
   ];
 }
 
-// A new worktree at `head`, outside the main checkout: inside it, tools that search
-// upwards would find its installed dependencies and leftover files.
-export function newWorktree(root, name, head) {
-  const worktree = join(realpathSync(mkdtempSync(join(tmpdir(), "cistack-qa-"))), name);
+// Where a QA worktree goes: outside the main checkout, since inside it tools that search
+// upwards would find its installed dependencies and leftover files. Its folder is made.
+export const worktreePath = (name) => join(realpathSync(mkdtempSync(join(tmpdir(), "cistack-qa-"))), name);
+
+// A new worktree at `head`, there.
+export function newWorktree(root, name, head, worktree = worktreePath(name)) {
   git(root, "worktree", "add", "--detach", worktree, head);
   return worktree;
 }

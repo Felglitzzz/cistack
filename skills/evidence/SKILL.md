@@ -28,6 +28,16 @@ Run each command in your brief as written, in its order, in the shell form the b
 
 Copy a setup file only when a check can't run without it. If the copy is refused, don't get the file in some other way: what needed it is unverified.
 
+**When an agreed command, an end-to-end check or the dependency audit fails, run the same one on the base commit too**, as your brief says: `qa.mjs base` makes a new worktree of that commit, and you run the install and then what failed there. Compare what failed, not only that something did: the same tests, errors or findings. Give the failed entry a `base`:
+
+| `base` | When | The pull request |
+|---|---|---|
+| `{ "same": true, "evidence": "<what the base showed>" }` | Every failure or finding is on the base commit too. | Doesn't fail: it is reported as already failing on the base, with both results. |
+| `{ "same": false, "evidence": ... }` | Any of them is not on the base commit. | Fails. |
+| `{ "unverified": "<why>" }` | You couldn't compare. | Fails. |
+
+A failed acceptance criterion or a regression has no `base`: judge it as below. A regression run is on the base branch already, so it compares nothing.
+
 ## 3. Exercise every criterion
 
 Use the behavior the way its user would: run the command, send the request, drive the page, call the public interface. Try the unhappy path the criterion implies, not only the easy one. Record as you go (section 7).
@@ -69,7 +79,7 @@ Stop every process you started before you post.
 
 ## 6. Dependency audit
 
-Only when your brief says the lockfile changed. Run the audit command and count its high and critical findings. Any of them fails the run, whether or not this pull request brought them in. If it couldn't run (offline, no tool, none agreed), report it as unverified.
+Only when your brief says the lockfile changed. Run the audit command and count its high and critical findings. Any of them fails the audit. Then run the audit on the base commit too (section 2): the audit doesn't fail the run only when every high and critical finding is there as well. If it couldn't run (offline, no tool, none agreed), report it as unverified.
 
 ## 7. Video
 
@@ -103,11 +113,12 @@ Write this JSON with the Write tool to the file your brief names, then run the `
 - `ran` and `evidence` are one line each. Evidence is what you observed: an output line, a status code, a file's contents. It is not your opinion of the code.
 - `notes` is optional. Each is a problem below the finding bar: unrealistic, or a small deviation with the behavior working. It is posted under its own heading, changes no verdict or the result, and the coder is not sent it. A realistic problem that matters is a failed criterion or a regression.
 - `audit` only when the lockfile changed: the counts, or `{ "unverified": "<why>" }`.
+- A `failed` check, and an `audit` with a high or critical finding, also has its `base` (section 2), such as `"base": { "same": true, "evidence": "<the same line on the base commit>" }`. The script refuses one without it.
 - `videos`, or `"noVideo": "<why there is none>"` in its place. One of the two, always.
 - `endToEnd` only when your brief has an End-to-end section: the full suite is left for the spec's regression run. Don't run the whole suite, unless your brief says to for a fix of tests that failed there. Run the end-to-end tests that cover the ticket if that helps you judge it, and list each with what happened in `"endToEnd": ["..."]`, or give `[]`. Leaving the suite out fails nothing and makes nothing unverified.
 - Never quote a secret. Put anything starting with `@` in backticks.
 
-The script works out the result, uploads and deletes the videos, posts the report on the pull request with their links and removes your worktree, so it is the last thing you do there. Anything failed makes the result failed. Otherwise anything unverified makes it unverified, never passed. If the script refuses, it says why: fix the file and run it again. If it says the head has moved, don't retry: report `BLOCKED`.
+The script works out the result, uploads and deletes the videos, posts the report on the pull request with their links and removes your worktree, so it is the last thing you do there. Anything failed makes the result failed, except a check or audit that is already failing on the base. Otherwise anything unverified makes it unverified, never passed. If the script refuses, it says why: fix the file and run it again. If it says the head has moved, don't retry: report `BLOCKED`.
 
 Then post the result and the report's link in the ticket thread, in a few lines. The script has already put any video there or linked it. If its output shows a video with an `error`, say that the upload failed and why, in that post and in your report to the coordinator.
 

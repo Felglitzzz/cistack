@@ -434,7 +434,9 @@ test("start moves the ticket to In QA and puts the head in a new worktree outsid
   assert.equal(existsSync(join(json.worktree, ".env.test")), false, "setup files are copied only when a check needs them");
   assert.equal(existsSync(join(json.worktree, "node_modules")), false);
   assert.equal(json.name, "qa-1");
-  assert.deepEqual(p.status().agents, [{ name: "qa-1", role: "qa", issue: 41, pr: 60, head: p.head, worktree: json.worktree, lockfiles: [] }]);
+  const [{ baseWorktree, ...run }] = p.status().agents;
+  assert.deepEqual(run, { name: "qa-1", role: "qa", issue: 41, pr: 60, head: p.head, baseHead: git(p.repo, "rev-parse", "origin/main"), worktree: json.worktree, lockfiles: [] });
+  assert.equal(existsSync(baseWorktree), false, "the base worktree is made only when a check fails");
   assert.deepEqual(p.status().threads, { 41: "999" });
 });
 
@@ -582,6 +584,7 @@ const unverified = (id) => ({ id, verdict: "unverified", evidence: "needs the iO
 const check = (step, verdict = "passed") => ({ step, verdict, evidence: `${step} output` });
 const goodReport = (over = {}) => ({ criteria: [passed("C1"), passed("C2")], checks: [check("Install"), check("Test"), check("End-to-end")], noVideo: "nothing here records the screen", ...over });
 const clean = { high: 0, critical: 0, evidence: "found 0 vulnerabilities" };
+const notCompared = { unverified: "not run there" };
 
 // A started run, and a way to post its report the way QA does.
 function running(t, options) {
@@ -684,10 +687,10 @@ test("QA's worktree is removed as soon as it reports, even when the report is po
 
 for (const [name, report, options] of [
   ["a criterion failed", { criteria: [passed("C1"), failedCriterion("C2")] }],
-  ["an agreed command failed", { checks: [check("Install"), check("Test", "failed"), check("End-to-end")] }],
+  ["an agreed command failed", { checks: [check("Install"), { ...check("Test", "failed"), base: notCompared }, check("End-to-end")] }],
   ["it found a regression", { regressions: ["the PDF export that worked before now returns 500"] }],
-  ["the audit found a high finding", { audit: { ...clean, high: 1 } }, { changes: { "package-lock.json": '{"x": 1}\n' } }],
-  ["the audit found a critical finding", { audit: { ...clean, critical: 2 } }, { changes: { "package-lock.json": '{"x": 1}\n' } }],
+  ["the audit found a high finding", { audit: { ...clean, high: 1, base: notCompared } }, { changes: { "package-lock.json": '{"x": 1}\n' } }],
+  ["the audit found a critical finding", { audit: { ...clean, critical: 2, base: notCompared } }, { changes: { "package-lock.json": '{"x": 1}\n' } }],
   ["a criterion failed and another is unverified", { criteria: [unverified("C1"), failedCriterion("C2")] }],
 ]) {
   test(`QA fails when ${name}`, (t) => {
@@ -838,8 +841,8 @@ test("after a failed run, next carries what failed to the coder, and QA can run 
   const p = running(t, { changes: { "package-lock.json": '{"x": 1}\n' } });
   const report = goodReport({
     criteria: [passed("C1"), failedCriterion("C2")],
-    checks: [check("Install"), check("Test", "failed"), check("End-to-end")],
-    audit: { ...clean, high: 2 },
+    checks: [check("Install"), { ...check("Test", "failed"), base: notCompared }, check("End-to-end")],
+    audit: { ...clean, high: 2, base: notCompared },
     regressions: ["the PDF export returns 500"],
   });
   const { url } = p.ok(p.post(report));
@@ -1499,4 +1502,120 @@ test("the full end-to-end suite is run when either ticket has no spec", (t) => {
   const { brief } = p.ok(p.start());
   assert.match(brief, /^- End-to-end: /m);
   assert.doesNotMatch(brief, /## End-to-end/);
+});
+
+// A check that fails is compared with the base commit (#165).
+
+const baseOf = (p) => git(p.repo, "rev-parse", "origin/main");
+const makeBase = (p) => p.ok(p.run("base", "--pr", "60")).worktree;
+
+test("the brief has QA run a failing command or audit on the base commit too, in a worktree of its own", (t) => {
+  const p = project(t, { environments: environmentsDoc({ variables: [["STRIPE_SECRET_KEY", "withheld"]] }) });
+  const { brief } = p.ok(p.start());
+  const base = p.status().agents[0].baseWorktree;
+  assert.ok(brief.includes(baseOf(p)), brief);
+  assert.ok(brief.includes(`node "${script}" base --pr 60`), brief);
+  assert.ok(brief.includes(`cd "${base}" && unset STRIPE_SECRET_KEY && <command>`), brief);
+  assert.ok(brief.includes(`node "${script}" copy --pr 60 --path <file> --at base`), brief);
+});
+
+test("base makes a new worktree at the base commit the run started with, and reuses it", (t) => {
+  const p = project(t);
+  const commit = baseOf(p);
+  const { worktree } = p.ok(p.start());
+  // The base branch moves on while QA runs.
+  git(p.repo, "commit", "-q", "--allow-empty", "-m", "later");
+  git(p.repo, "push", "-q", "origin", "HEAD:main");
+
+  const made = p.ok(p.run("base", "--pr", "60"));
+  assert.deepEqual(made, { pr: 60, commit, worktree: p.status().agents[0].baseWorktree });
+  assert.notEqual(made.worktree, worktree);
+  assert.ok(!relative(p.temp, made.worktree).startsWith(".."));
+  assert.equal(git(made.worktree, "rev-parse", "HEAD"), commit);
+  assert.equal(existsSync(join(made.worktree, "export.js")), false);
+  put(made.worktree, "node_modules/x/index.js", "installed\n");
+  assert.deepEqual(p.ok(p.run("base", "--pr", "60")), made);
+  assert.equal(existsSync(join(made.worktree, "node_modules/x/index.js")), true, "a second call leaves it as it is");
+});
+
+test("copy brings a setup file into the base worktree", (t) => {
+  const p = project(t);
+  p.ok(p.start());
+  const base = makeBase(p);
+  p.ok(p.run("copy", "--pr", "60", "--path", ".env.test", "--at", "base"));
+  assert.equal(existsSync(join(base, ".env.test")), true);
+});
+
+test("posting the report, or ending the run, removes the base worktree too", (t) => {
+  for (const end of ["post", "done"]) {
+    const p = running(t);
+    makeBase(p);
+    if (end === "post") p.ok(p.post(goodReport()));
+    else done(p);
+    assert.deepEqual(p.worktrees(), [p.repo], end);
+    assert.equal(existsSync(dirname(p.worktree)), false, end);
+  }
+});
+
+const failedCheck = (step, base) => ({ ...check(step, "failed"), evidence: "1 test failed: rounds totals", ...(base ? { base } : {}) });
+const sameOnBase = { same: true, evidence: "the same 1 test failed: rounds totals" };
+const checksWith = (test) => [check("Install"), test, check("End-to-end")];
+const lockfileChange = { changes: { "package-lock.json": '{"x": 1}\n' } };
+const highFinding = (base) => ({ ...clean, high: 1, evidence: "1 high: lodash", ...(base ? { base } : {}) });
+
+test("a failure that is the same on the base commit is reported with both results and doesn't fail the pull request", (t) => {
+  const p = running(t, lockfileChange);
+  const commit = baseOf(p).slice(0, 7);
+  makeBase(p);
+  const json = p.ok(p.post(goodReport({ checks: checksWith(failedCheck("Test", sameOnBase)), audit: highFinding({ same: true, evidence: "1 high: lodash" }) })));
+  assert.equal(json.result, "passed");
+  const { body } = p.comments().at(-1);
+  assert.ok(body.includes(`**Test** already failing on the base (\`${commit}\`): 1 test failed: rounds totals. On the base: the same 1 test failed: rounds totals`), body);
+  assert.ok(body.includes(`already failing on the base (\`${commit}\`) (\`package-lock.json\` changed): 0 critical, 1 high: 1 high: lodash. On the base: 1 high: lodash`), body);
+  const next = p.next();
+  assert.equal(next.action, "passed");
+  assert.equal(next.alreadyFailing.length, 2);
+  assert.match(next.alreadyFailing[0], /^Test: 1 test failed.*On the base: the same/);
+  assert.match(next.alreadyFailing[1], /^Dependency audit: .*1 high.*On the base/);
+});
+
+for (const [name, base] of [
+  ["is not on the base commit", { same: false, evidence: "all tests passed" }],
+  ["couldn't be compared with the base", { unverified: "the install failed there for another reason" }],
+]) {
+  test(`a failed command or audit that ${name} fails the pull request`, (t) => {
+    for (const over of [{ checks: checksWith(failedCheck("Test", base)) }, { audit: highFinding(base) }]) {
+      const p = running(t, lockfileChange);
+      makeBase(p);
+      assert.equal(p.ok(p.post(goodReport({ audit: clean, ...over }))).result, "failed");
+      const next = p.next();
+      assert.equal(next.action, "fix");
+      assert.equal(next.alreadyFailing, undefined);
+      assert.match(next.message, base.unverified ? /Not compared with the base: the install failed there/ : /On the base: all tests passed/);
+    }
+  });
+}
+
+test("a failed command or audit is refused without its comparison with the base", (t) => {
+  const p = running(t, lockfileChange);
+  for (const over of [{ checks: checksWith(failedCheck("Test")) }, { audit: highFinding() }, { checks: checksWith(failedCheck("Test", { same: "yes", evidence: "x" })) }]) {
+    const refused = p.post(goodReport({ audit: clean, ...over }));
+    assert.equal(refused.code, 4, refused.stderr);
+    assert.match(refused.stderr, /base/);
+  }
+  // Nothing was run there, so nothing can be the same there.
+  const unrun = p.post(goodReport({ audit: clean, checks: checksWith(failedCheck("Test", sameOnBase)) }));
+  assert.equal(unrun.code, 4, unrun.stderr);
+  assert.match(unrun.stderr, /qa\.mjs base --pr 60/);
+  assert.equal(p.comments().length, 1);
+});
+
+test("a new failure still fails a run that also has one already on the base, and the coder is sent only the new one", (t) => {
+  const p = running(t);
+  makeBase(p);
+  p.ok(p.post(goodReport({ criteria: [passed("C1"), failedCriterion("C2")], checks: checksWith(failedCheck("Test", sameOnBase)) })));
+  const next = p.next();
+  assert.equal(next.action, "fix");
+  assert.doesNotMatch(next.message, /Test/);
+  assert.equal(next.alreadyFailing.length, 1);
 });

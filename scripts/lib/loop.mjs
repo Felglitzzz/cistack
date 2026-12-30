@@ -20,6 +20,7 @@ import { CHECK_DUE, clearCheck, readCheck, scheduleCheck } from "./build-check.m
 import { readCodexUsage } from "./codex-usage.mjs";
 import { otherEngine, pauseNotice, switchLine, takeoverProblem } from "./engine-switch.mjs";
 import { ENGINES } from "./engine.mjs";
+import { localCodex } from "./settings.mjs";
 import { takeBack } from "./inbox.mjs";
 import { appendCistack, cistackFolder, projectRoot, readCistack, writeCistack } from "./project.mjs";
 import { clearRestartRequest, dropWanted, forgetSupervisor, LIMIT_HIT, recordSupervisor, restartRequested, runningSupervisor, SWITCH_REQUEST, switchSignalled, takeSignal } from "./supervisor-state.mjs";
@@ -68,7 +69,8 @@ function switchWatch(engine, root) {
     if (engine === "codex") await buildCheck();
     // Codex has no hook on a failed turn: its app-server says when a limit is reached. Reading it also
     // keeps the figures the coordinator's scripts judge the threshold by.
-    if (engine === "codex" && Date.now() - readAt >= USAGE_POLL_MS) {
+    // A local model has no usage to read.
+    if (engine === "codex" && !localCodex() && Date.now() - readAt >= USAGE_POLL_MS) {
       readAt = Date.now();
       try {
         if ((await readCodexUsage(root)).reached && !hitOf(engine)) recordHit(engine);

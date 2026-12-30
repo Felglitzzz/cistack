@@ -985,3 +985,83 @@ test("a review after a rebase doesn't count toward the round limit or bring in t
   const third = early.next();
   assert.deepEqual([third.round, third.action, third.offerAdvisor], [3, "review", undefined]);
 });
+
+// Ticket #42 added to the pull request's body after round 1 passed it, with no new commit.
+function addedAfterPass(t, options) {
+  const p = project(t, options);
+  p.next();
+  p.ok(p.post(verdict()));
+  p.patchPr({ closes: [41, 42] });
+  return p;
+}
+
+test("a ticket added after the review passed needs a new round on the same commit, whose brief names every ticket and says which was added", (t) => {
+  const p = addedAfterPass(t);
+  const json = p.next();
+  assert.equal(json.action, "review");
+  assert.equal(json.head, HEAD);
+  assert.equal(json.round, 2);
+  assert.match(json.brief, /gh issue view 41 /);
+  assert.match(json.brief, /gh issue view 42 /);
+  assert.match(json.brief, /ticket #42 was added to the pull request after the last review/);
+  p.ok(p.post(verdict()));
+  assert.equal(p.next().action, "passed");
+});
+
+test("a verdict judges the tickets its brief named, so a ticket added while the reviewer read needs a round of its own", (t) => {
+  const p = project(t);
+  p.next();
+  p.patchPr({ closes: [41, 42] });
+  // Asked again while that reviewer is still recorded, the round keeps what it was briefed with.
+  const status = p.status();
+  writeFileSync(join(p.repo, ".cistack/status.json"), JSON.stringify({ ...status, agents: [{ role: "reviewer", issue: 41 }] }));
+  p.next();
+  p.ok(p.post(verdict()));
+  assert.match(p.next().brief, /ticket #42 was added/);
+});
+
+test("removing a ticket after the pass needs no new round", (t) => {
+  const p = project(t, { pr: { closes: [41, 42] } });
+  p.next();
+  p.ok(p.post(verdict()));
+  p.patchPr({ closes: [41] });
+  assert.equal(p.next().action, "passed");
+});
+
+test("a verdict from before verdicts listed their tickets counts as it did", (t) => {
+  const p = project(t);
+  p.ok(p.post(verdict()));
+  const [old] = p.comments();
+  const data = JSON.parse(Buffer.from(old.body.match(/verdict (\S+)/)[1], "base64"));
+  delete data.tickets;
+  p.patchPr({ closes: [41, 42], comments: [{ ...old, body: old.body.replace(/verdict \S+/, `verdict ${Buffer.from(JSON.stringify(data)).toString("base64")}`) }] });
+  assert.equal(p.next().action, "passed");
+});
+
+test("the round for an added ticket doesn't count towards the rounds before an escalation", (t) => {
+  const p = addedAfterPass(t);
+  // Round 2 is for the added ticket. Rounds 1, 3, 4 and 5 are the four that count.
+  for (const round of [2, 3, 4, 5]) {
+    const json = p.next();
+    assert.equal(json.action, "review", `round ${round}`);
+    assert.equal(json.round, round);
+    p.ok(p.post(verdict([finding("correctness")], { head: round % 2 ? PUSHED : HEAD })));
+    p.push(round % 2 ? HEAD : PUSHED);
+    p.ok(p.answer([{ finding: `R${round}-1`, mark: "fix" }]));
+  }
+  assert.equal(p.next().action, "escalate");
+});
+
+test("a fourth round that passed doesn't escalate over an added ticket", (t) => {
+  const p = project(t);
+  for (const round of [1, 2, 3]) {
+    p.ok(p.post(verdict([finding("correctness")], { head: round % 2 ? HEAD : PUSHED })));
+    p.push(round % 2 ? PUSHED : HEAD);
+    p.ok(p.answer([{ finding: `R${round}-1`, mark: "fix" }]));
+  }
+  p.ok(p.post(verdict([], { head: PUSHED })));
+  p.patchPr({ closes: [41, 42] });
+  const json = p.next();
+  assert.equal(json.action, "review");
+  assert.notEqual(json.handler, "owner");
+});

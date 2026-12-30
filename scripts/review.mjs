@@ -7,7 +7,9 @@
 // The reviewer's verdict file is in `.cistack/review/` (scripts/lib/verdict-files.mjs), the
 // one place the write guard lets it write, and its worktree is `.worktrees/review-pr<n>-r<round>`,
 // made here for each round (scripts/lib/worktrees.mjs).
-// The loop stops when a verdict has a full score on the head. Rounds 1-2 are the
+// The loop stops when a verdict has a full score on the head for every ticket the pull request
+// closes. A ticket added since gets a round of its own, which counts towards no limit.
+// Rounds 1-2 are the
 // coder's to answer and 3-4 the coordinator's. A round 4 without a full score goes to
 // the owner, and no 5th review starts until they answer.
 //
@@ -46,7 +48,7 @@ import { unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
-import { checkedNotes, die, noteLines, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
+import { checkedNotes, die, listed, noteLines, oneLine, readInput, refuse, text } from "./lib/cli.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, tryGit } from "./lib/git.mjs";
 import { runningEngine } from "./lib/engine.mjs";
@@ -57,7 +59,7 @@ import { pendingConfirmations } from "./lib/live.mjs";
 import { waitIfAtLimit } from "./lib/usage.mjs";
 import { removeLeftoversExcept, removeReviewWorktreesOf, removeVerdictFiles, verdictPath } from "./lib/verdict-files.mjs";
 import { createReviewWorktree } from "./lib/worktrees.mjs";
-import { CHECKLIST, LAST_ROUND, failing, marker, pullRequest, rebaseOf, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
+import { CHECKLIST, LAST_ROUND, failing, headPassed, marker, notJudged, pullRequest, rebaseOf, reconcileAdvisorOverrideLabel, records, reviewPassed } from "./lib/pr.mjs";
 import { answerReviewEscalation, requireAdvisorEscalation, updateStatus } from "./lib/waiting.mjs";
 
 const USAGE = "usage: review.mjs next --pr <n> --owner <owner> --project <number> [--owner-ok|--advisor-ok] | post --pr <n> --file <path> | answer --pr <n> --file <path> | revoke-round --pr <n> | sweep";
@@ -176,7 +178,7 @@ function checkedAnswers(given, verdict, verdicts) {
 const answerLine = (a) =>
   `- **${a.finding}**: ${a.mark}${a.of ? ` of ${a.of}` : ""}${a.reason ? `: ${a.reason}` : ""}${a.note ? ` (${a.note})` : ""}`;
 
-// Where the loop stands. A pass counts only for the head it judged.
+// Where the loop stands. A pass counts only for the head and the tickets it judged.
 function progress(pr) {
   const verdicts = records(pr, "verdict");
   const latest = verdicts.at(-1);
@@ -187,13 +189,18 @@ function progress(pr) {
   if (reviewPassed(pr)) action = "passed";
   const rebase = rebaseOf(pr);
   const rebaseReview = Boolean(rebase && latest && latest.head === rebase.from &&
-    (rebase.reviewAccepted || reviewPassed({ ...pr, head: rebase.from })));
+    (rebase.reviewAccepted || headPassed({ ...pr, head: rebase.from })));
   if (rebaseReview) action = "review";
+  // Tickets added to the pull request since the pass: the same commit needs a new round.
+  const judged = rebaseReview ? rebase.from : pr.head;
+  const added = latest?.head === judged && headPassed({ ...pr, head: judged }) ? notJudged(pr, latest) : [];
+  const ticketReview = Boolean(added.length) && !rebaseReview;
+  if (ticketReview) action = "review";
 
   const raised = new Map(verdicts.flatMap((v) => v.findings.map((f) => [f.id, f])));
   const disputes = (answers?.answers ?? []).filter((a) => a.mark === "dispute").map((a) => ({ ...raised.get(a.finding), reason: a.reason }));
   const settled = verdicts.flatMap((v) => v.rulings.filter((r) => r.ruling === "dismissed").map((r) => raised.get(r.finding)));
-  return { verdicts, latest, answers, action, disputes: rebaseReview ? [] : disputes, settled, rebaseReview, rebase };
+  return { verdicts, latest, answers, action, disputes: rebaseReview ? [] : disputes, settled, rebaseReview, rebase, added, ticketReview };
 }
 
 const comment = (pr, body) => gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
@@ -209,11 +216,15 @@ function forgetReviewer(issue) {
 function post(opts) {
   const input = readInput(opts.file);
   const pr = pullRequest(opts.pr);
-  const { verdicts, latest, action, disputes, rebaseReview } = progress(pr);
+  const { verdicts, latest, action, disputes, rebaseReview, ticketReview } = progress(pr);
   if (action === "passed") refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
   if (action === "answer") refuse(`Round ${latest.round} of pull request #${pr.number} isn't answered yet.`);
   const verdict = checkedVerdict(input, pr, verdicts.length + 1, disputes);
   if (rebaseReview) verdict.rebaseReview = true;
+  if (ticketReview) verdict.ticketReview = true;
+  // What the reviewer was briefed on, so a ticket added while it read counts as not judged.
+  const briefed = readCistack("status.json").reviewTickets?.[pr.number];
+  verdict.tickets = briefed?.round === verdict.round && briefed.head === pr.head ? briefed.tickets : pr.issues;
   const permission = advisorPermission(readCistack("status.json"), pr.number, verdict.round);
   if (permission?.revoked) refuse(`The owner withdrew the advisor's permission for review round ${verdict.round}.`);
   const advisorAllowed = Boolean(permission);
@@ -278,9 +289,16 @@ const postStep = (pr, verdictFile) =>
     ? `- Your verdict: write the JSON to \`${verdictFile}\` with the file-editing tool, and stop. Your sandbox lets you write only in \`.cistack/review/\`, so you don't run \`review.mjs post\`: the coordinator posts the file when you finish. End with one line saying the file is written.`
     : `- Post your verdict: write the JSON to \`${verdictFile}\` with the Write tool, then run \`${postCommand(pr, verdictFile)}\`.`;
 
-function reviewScope(pr, worktree, latest) {
+function reviewScope(pr, worktree, { latest, added, ticketReview }) {
   if (!latest) return [];
-  const lines = [`- Last reviewed commit: \`${latest.head}\`. Check each of that round's findings is fixed:`, ...latest.findings.map(findingLine)];
+  const newTickets = `${listed(added)} ${added.length > 1 ? "were" : "was"} added to the pull request after the last review, which didn't judge ${added.length > 1 ? "them" : "it"}`;
+  if (ticketReview) {
+    return [
+      `- This round is on the commit the last one judged, \`${latest.head}\`: ${newTickets}. Judge \`ticket criteria\` against every ticket's acceptance criteria, and the change against ${added.length > 1 ? "those tickets" : "that ticket"} too.`,
+      ...(latest.findings.length ? ["- The last round's findings, to check against the code:", ...latest.findings.map(findingLine)] : []),
+    ];
+  }
+  const lines = [...(added.length ? [`- Since that pass, ${newTickets}.`] : []), `- Last reviewed commit: \`${latest.head}\`. Check each of that round's findings is fixed:`, ...latest.findings.map(findingLine)];
   if (tryGit(worktree, "merge-base", latest.head, "HEAD") !== latest.head) {
     return [...lines, "- Full review: the last reviewed commit is no longer in the pull request's history (for example after a force-push). Review the full diff against the base."];
   }
@@ -292,7 +310,8 @@ function reviewScope(pr, worktree, latest) {
   ];
 }
 
-function reviewerBrief(pr, round, worktree, { disputes, settled, latest }, rebase) {
+function reviewerBrief(pr, round, worktree, state, rebase) {
+  const { disputes, settled } = state;
   const specs = [...new Set(pr.issues.flatMap((issue) => ghJson(["issue", "view", String(issue), "--json", "parent"]).parent?.number ?? []))];
   const several = pr.issues.length > 1;
   const thread = readCistack("discord.json").webhooks?.reviewer && readCistack("status.json").threads?.[pr.issue];
@@ -307,7 +326,7 @@ function reviewerBrief(pr, round, worktree, { disputes, settled, latest }, rebas
     `- Your worktree: \`${worktree}\`, detached at the head, with \`origin/${pr.base}\` fetched. Read there with absolute paths under it, and run git as \`git -C "${worktree}" <command>\`. The change under review is \`git -C "${worktree}" diff origin/${pr.base}...HEAD\`.`,
     postStep(pr, verdictFile),
     ...readerRules,
-    ...reviewScope(pr, worktree, latest),
+    ...reviewScope(pr, worktree, state),
   ];
   if (rebase) {
     lines.push(
@@ -338,6 +357,18 @@ function advisorPermission(status, pr, round) {
   return saved?.round === round ? saved : null;
 }
 
+// The tickets a round's brief names. Asked again while that reviewer is recorded, the round
+// keeps the ones it was briefed with: its running reviewer never read a later one.
+function briefTickets(pr, round) {
+  const status = readCistack("status.json");
+  const saved = status.reviewTickets?.[pr.number];
+  const running = (status.agents ?? []).some((a) => a.role === "reviewer" && a.issue === pr.issue);
+  const same = running && saved?.round === round && saved.head === pr.head;
+  const tickets = same ? saved.tickets.filter((issue) => pr.issues.includes(issue)) : pr.issues;
+  status.reviewTickets = { ...status.reviewTickets, [pr.number]: { round, head: pr.head, tickets } };
+  writeCistack("status.json", status);
+}
+
 function recordRound(pr, round, permission) {
   const status = readCistack("status.json");
   status.reviewRounds = { ...status.reviewRounds, [pr]: round };
@@ -346,10 +377,13 @@ function recordRound(pr, round, permission) {
   writeCistack("status.json", status);
 }
 
+// The rounds before an escalation: a check after a rebase, or of an added ticket, isn't one.
+const counting = (verdicts) => verdicts.filter((v) => !v.rebaseReview && !v.ticketReview);
+
 function revokeRound(opts) {
   const pr = pullRequest(opts.pr);
   const { verdicts, latest } = progress(pr);
-  if (verdicts.filter((v) => !v.rebaseReview).length < LAST_ROUND) refuse("There is no escalated review.");
+  if (counting(verdicts).length < LAST_ROUND) refuse("There is no escalated review.");
   const round = verdicts.length + 1;
   updateStatus((status) => {
     const permission = advisorPermission(status, pr.number, round);
@@ -379,7 +413,7 @@ function waitForCoder(pr, state, opts) {
   const { latest, answers } = state;
   const thread = readCistack("status.json").threads?.[pr.issue];
   const dispatch = `node "${dispatchScript}" start --issue ${pr.issue} --pr ${pr.number} --owner ${opts.owner} --project ${opts.project}${thread ? ` --thread ${thread}` : ""}`;
-  const toAnswer = latest && failing(latest).length && !answers && !reviewPassed(pr);
+  const toAnswer = state.action === "answer";
   const message = coderRunning
     ? `Pull request #${pr.number} is a draft: its coder is still working on it. Wait for the coder to report or to mark it ready (\`gh pr ready ${pr.number}\`), then run \`next\` again. No review starts on a draft.`
     : [
@@ -404,9 +438,11 @@ function next(opts) {
   const pr = pullRequest(opts.pr);
   const state = progress(pr);
   reconcileAdvisorOverrideLabel(pr);
-  const { verdicts, latest, answers, rebaseReview, rebase } = state;
-  const counted = verdicts.filter((v) => !v.rebaseReview).length;
-  const escalated = state.action !== "passed" && counted >= LAST_ROUND && !rebaseReview;
+  const { verdicts, latest, answers, rebaseReview, rebase, ticketReview } = state;
+  const counted = counting(verdicts).length;
+  // A check of what changed around the commit, not a round of fixes.
+  const check = rebaseReview || ticketReview;
+  const escalated = state.action !== "passed" && counted >= LAST_ROUND && !check;
   const nextRound = verdicts.length + 1;
   let permission = advisorPermission(readCistack("status.json"), pr.number, nextRound);
   if (opts.advisorOk) {
@@ -416,17 +452,18 @@ function next(opts) {
   }
   if (pr.draft) return waitForCoder(pr, state, opts);
   const advisorAllowed = escalated && !opts.ownerOk && permission && !permission.revoked;
-  if (state.action !== "passed" && verdicts.some((v) => !failing(v).length)) backToReview(pr, opts);
-  // The head is a rebase of the head the reviewer last passed: a check against what the base
-  // gained, not a round of fixes, so it neither hits the round limit nor brings in the advisor.
-  const capped = escalated && !opts.ownerOk && !advisorAllowed && !rebaseReview;
+  if (state.action !== "passed" && (ticketReview || verdicts.some((v) => !failing(v).length))) backToReview(pr, opts);
+  // The head is a rebase of the head the reviewer last passed, or a ticket was added to it: a
+  // check, not a round of fixes, so it neither hits the round limit nor brings in the advisor.
+  const capped = escalated && !opts.ownerOk && !advisorAllowed;
   const action = capped ? "escalate" : state.action;
   // Before the round is recorded or its worktree made: a new reviewer is a new agent.
   if (action === "review") waitIfAtLimit("reviewer");
   const round = action === "review" ? verdicts.length + 1 : latest.round;
   recordRound(pr.number, round, advisorAllowed || capped ? permission : null);
+  if (action === "review") briefTickets(pr, round);
 
-  const handler = capped ? "owner" : handlerOf(counted + (action === "review" ? 1 : 0));
+  const handler = capped ? "owner" : handlerOf(counted + (action === "review" && !ticketReview ? 1 : 0));
   const result = { pr: pr.number, issue: pr.issue, url: pr.url, head: pr.head, round, handler, action };
   // A round's result may be what a live confirmation was waiting to see.
   if (latest) Object.assign(result, { score: score(latest), findings: latest.findings, answers: answers?.answers ?? [], pendingLive: pendingConfirmations() });
@@ -440,7 +477,7 @@ function next(opts) {
     }
   }
   // The coordinator takes over at round 3: it offers the advisor, and consults it only if the owner says yes.
-  if (action === "review" && counted + 1 === 3 && !rebaseReview) result.offerAdvisor = true;
+  if (action === "review" && counted + 1 === 3 && !check) result.offerAdvisor = true;
   if (action === "answer") result.message = answerMessage(pr, latest);
   return result;
 }

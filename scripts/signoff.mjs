@@ -69,7 +69,9 @@ function evidenceFor(criterion, report, pr, ticket, run, number) {
   if (!report) return { reason: "no QA report is on record for the head that merged" };
   // A report on a pull request that closes several tickets says whose each criterion is,
   // and names it with the ticket; on the ticket itself it is C1.
-  const judged = report.criteria?.find((c) => (c.ticket ?? number) === number && same(c.criterion, criterion));
+  // A ticket added to the pull request after the report isn't in it, whatever words it shares.
+  const listed = !report.tickets || report.tickets.includes(number);
+  const judged = listed && report.criteria?.find((c) => (c.ticket ?? number) === number && same(c.criterion, criterion));
   if (!judged) return { reason: "QA didn't judge this criterion (it is not in the report, or the ticket changed after)" };
   if (judged.verdict === "passed") return { source: "qa", evidence: judged.evidence, report: report.url };
   const live = judged.verdict === "unverified" ? liveEvidence(ticket(), pr, criterionNamed(judged.id)?.id ?? judged.id) : null;

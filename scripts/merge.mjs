@@ -4,7 +4,9 @@
 // A pull request is merged only when the reviewer has passed its current head (or the
 // owner overrode the review's score for that head), and QA has too unless the owner turned
 // QA off for every ticket it closes (a QA report on the head still decides, and the owner can
-// accept its unverified items), one at a time, by squash.
+// accept its unverified items), one at a time, by squash. Each of these counts only for the
+// tickets it judged: one added to the pull request since needs a new review round, and a new
+// QA run unless its QA is off.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>
@@ -66,7 +68,7 @@
 //     worktree and branch (unless they hold uncommitted work or commits the pull request
 //     lacks, which are kept and reported), deletes any verdict file the reviewer left in
 //     `.cistack/review/` and any review worktree left in `.worktrees/` for it, and shows
-//     the ticket as Done.
+//     every ticket it closed as Done.
 //   node scripts/merge.mjs leftovers --owner <owner> --project <number>
 //     The merged pull requests that still have something left behind, for the check a
 //     running build makes: a closed ticket's local worktree or branch, or its card not
@@ -81,13 +83,13 @@
 // 3 token lacks the project scope, 4 refused.
 
 import { randomUUID } from "node:crypto";
-import { die, refuse, text } from "./lib/cli.mjs";
+import { die, listed, refuse, text } from "./lib/cli.mjs";
 import { criterionNamed } from "./lib/criteria.mjs";
 import { failedRunWarnings, waitingFixes } from "./lib/fix-ticket.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { git, patchId, tryGit } from "./lib/git.mjs";
 import { boardItems, boardStatus, issueFacts } from "./lib/board.mjs";
-import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, advisorOverride, failing, fetchPullRequest, marker, missingPasses, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
+import { ADVISOR_OVERRIDE_LABEL, CHECKLIST, LAST_ROUND, addedSince, advisorOverride, failing, fetchPullRequest, marker, missingPasses, notJudged, notJudgedByQa, pullRequest, qaReport, qaReportNumber, reconcileAdvisorOverrideLabel, records, reviewPassed, unverifiedAcceptance, unverifiedItems, verdictOnHead } from "./lib/pr.mjs";
 import { qaChoice, qaOffForAll, recordQaChoice } from "./lib/qa-choice.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { LIVE_LABEL, isPending, liveState, pendingConfirmations } from "./lib/live.mjs";
@@ -140,7 +142,8 @@ function next(opts) {
   reconcileAdvisorOverrideLabel(pr);
   const result = (action, more) => ({ pr: pr.number, issue: pr.issue, head: pr.head, action, ...more });
   const missing = missingPasses(pr);
-  if (missing.length) return result("not-ready", { missing });
+  const reason = addedSince(pr).join(" ");
+  if (missing.length) return result("not-ready", { missing, ...(reason ? { reason } : {}) });
   const busy = merging();
   if (busy && busy.pr !== pr.number) return result("wait", { merging: busy.pr });
   return result(baseMoved(projectRoot(), pr) ? "rebase" : "merge");
@@ -176,6 +179,8 @@ function override(opts) {
   const verdict = verdictOnHead(pr);
   if (!verdict) refuse(`The reviewer hasn't reviewed ${pr.head}. An override accepts a score, so the head needs one.`);
   if (reviewPassed(pr)) refuse(`Pull request #${pr.number} already passed review at ${pr.head}.`);
+  const unjudged = notJudged(pr, verdict);
+  if (unjudged.length) refuse(`The latest review of ${pr.head} didn't judge ${listed(unjudged)}. An override accepts a score, so the head needs a new review round first.`);
   const score = `${CHECKLIST.length - failing(verdict).length}/${CHECKLIST.length}: ${failing(verdict).join(", ")}`;
   const result = { pr: pr.number, head: pr.head, score, reason };
   if (advisor) {
@@ -199,7 +204,7 @@ function override(opts) {
     ...(accepted.length ? ["", `The owner accepted security finding ${accepted.join(", ")}.`] : []),
   ];
   gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: lines.join("\n") });
-  saveReviewOverride(pr.number, { head: pr.head, reason, score, securityAccepted: accepted });
+  saveReviewOverride(pr.number, { head: pr.head, reason, score, securityAccepted: accepted, tickets: verdict.tickets });
   return { ...result, securityAccepted: accepted };
 }
 
@@ -234,7 +239,7 @@ function applyAdvisorOverride(pr, verdict, result) {
     }
     requireAdvisorEscalation(pr, verdict.round, askedAt);
     // Accept the pinned decision before publishing. Until publication succeeds the review gate stays closed.
-    override = { head, reason, score, securityAccepted: [], source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
+    override = { head, reason, score, securityAccepted: [], tickets: verdict.tickets, source: "advisor", round: verdict.round, escalationAskedAt: askedAt, id: randomUUID(), publicationPending: true };
     saveReviewOverride(pr.number, override);
   }
   const { id } = override;
@@ -298,6 +303,8 @@ function accept(opts) {
   if (report.result !== "unverified") {
     refuse(`QA's report on ${pr.head} is ${report.result}, not unverified: there is nothing to accept${report.result === "failed" ? ", and a failed item can't be accepted" : ""}.`);
   }
+  const unjudged = notJudgedByQa(pr);
+  if (unjudged.length) refuse(`QA's report on ${pr.head} didn't judge ${listed(unjudged)}, added to the pull request since. Run QA again before anything is accepted.`);
   const unverified = unverifiedItems(report);
   const items = [...new Set(itemsNamed(opts.items, unverified))];
   const stray = items.filter((item) => !unverified.includes(item));
@@ -408,7 +415,7 @@ function merge(opts) {
   reconcileAdvisorOverrideLabel(pr);
   const missing = missingPasses(pr);
   if (missing.length) {
-    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).`);
+    refuse(`Pull request #${pr.number} has no ${missing.join(" and no ")} pass on ${pr.head}. A merge needs the reviewer's pass on the head, and QA's pass unless the owner turned QA off for the ticket (a QA report on the head still decides).${addedSince(pr).map((why) => ` ${why}`).join("")}`);
   }
   const busy = merging();
   if (busy && busy.pr !== pr.number) refuse(`Pull request #${busy.pr} is being merged. Merge one at a time: try again when it is done.`);
@@ -480,10 +487,13 @@ function askLiveConfirmation(pr) {
   const acceptance = unverifiedAcceptance(pr);
   if (!acceptance?.note) return null;
   const owned = new Map(pr.issues.map((issue) => [issue, []]));
+  // A report on one ticket names its criteria C1, even with a ticket added after it.
+  const judged = qaReport(pr)?.tickets;
+  const only = judged?.length === 1 && owned.has(judged[0]) ? judged[0] : pr.issue;
   for (const item of acceptance.items) {
     const named = criterionNamed(item);
     if (owned.has(named?.ticket)) owned.get(named.ticket).push(named.id);
-    else owned.get(pr.issue).push(item);
+    else owned.get(/^C\d+$/.test(item) ? only : pr.issue).push(item);
   }
   const marked = [...owned].flatMap(([issue, items]) => (items.length ? markPending(pr, issue, items, acceptance.note) : []));
   if (!marked.length) return null;
@@ -508,7 +518,7 @@ function markPending(pr, issue, items, note) {
   return [{ issue, items, note }];
 }
 
-// Removes what a merged pull request leaves behind, and shows its ticket as Done.
+// Removes what a merged pull request leaves behind, and shows every ticket it closed as Done.
 function finish(pr, opts, root) {
   const done = { removed: [], kept: [] };
   const tip = tryGit(root, "rev-parse", "--verify", "--quiet", `refs/heads/${pr.branch}`);
@@ -537,6 +547,7 @@ function finish(pr, opts, root) {
   if (done.kept.length) (status.keptLeftovers ??= {})[pr.number] = pr.head;
   else if (status.keptLeftovers) delete status.keptLeftovers[pr.number];
   if (status.reviewRounds) delete status.reviewRounds[pr.number];
+  if (status.reviewTickets) delete status.reviewTickets[pr.number];
   if (status.advisorReviewRounds) delete status.advisorReviewRounds[pr.number];
   if (status.answeredReviewEscalations) delete status.answeredReviewEscalations[pr.number];
   if (status.answeredQaRuns) delete status.answeredQaRuns[pr.number];
@@ -545,7 +556,8 @@ function finish(pr, opts, root) {
   removeVerdictFiles(pr);
   removeReviewWorktreesOf(pr);
 
-  boardStatus({ owner: opts.owner, number: opts.project, status: "Done" })(ghJson(["issue", "view", String(pr.issue), "--json", "url"]).url);
+  const move = boardStatus({ owner: opts.owner, number: opts.project, status: "Done" });
+  for (const issue of pr.issues) move(ghJson(["issue", "view", String(issue), "--json", "url"]).url);
   const liveConfirmation = askLiveConfirmation(pr);
   return {
     pr: pr.number,
@@ -557,7 +569,7 @@ function finish(pr, opts, root) {
     pendingLive: pendingConfirmations(),
     recheck: recheck(pr, freed, opts),
     offerTeacher: offerTeacher(pr),
-    notice: [`Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ticket #${pr.issue} is Done. ${pr.url}`, ...failedRunWarnings()].join("\n"),
+    notice: [`Merged pull request #${pr.number} (squash) at ${pr.head.slice(0, 7)}: ${listed(pr.issues)} ${pr.issues.length > 1 ? "are" : "is"} Done. ${pr.url}`, ...failedRunWarnings()].join("\n"),
   };
 }
 

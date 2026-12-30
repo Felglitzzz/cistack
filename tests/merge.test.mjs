@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git, project, scripts } from "./fakes/project.mjs";
 
@@ -1169,4 +1169,80 @@ test("a ticket the owner opted out of QA before counts as QA off, until they swi
   p.ok(setQa(p, "on"));
   assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["qa"]);
   assert.equal(qaNext(p).action, "qa");
+});
+
+// Ticket #42, which the same pull request closes too.
+const closesTwo = (p) =>
+  p.patchState((s) => {
+    s.issues.push({ number: 42, title: "Empty report", state: "OPEN", parent: 39, blockedBy: [], closedBy: [], body: "## Acceptance criteria\n\n- [ ] A failed export says why.\n" });
+    s.prs[0].closes = [41, 42];
+  });
+const doneTickets = (p) => p.state().projects[0].items.filter((item) => item.status === "Done").map((item) => item.url.split("/").at(-1)).sort();
+
+test("after a pull request that closes two tickets merges, both are set to Done and the notice names both", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  closesTwo(p);
+  p.review();
+  p.qa();
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.match(json.notice, /: tickets #41 and #42 are Done\. https:/);
+  assert.deepEqual(doneTickets(p), ["41", "42"]);
+});
+
+test("cleanup of a two-ticket pull request merged by hand sets both to Done and names both", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  closesTwo(p);
+  p.patchState((s) => (s.prs[0].state = "MERGED"));
+  const json = p.ok(p.merge("cleanup", "--pr", "60", ...p.boardFlags));
+  assert.match(json.notice, /: tickets #41 and #42 are Done\. https:/);
+  assert.deepEqual(doneTickets(p), ["41", "42"]);
+});
+
+test("the notice for a pull request that closes one ticket reads as before", (t) => {
+  const p = project(t);
+  const json = p.ok(p.merge("merge", "--pr", "60", ...p.boardFlags));
+  assert.equal(json.notice, `Merged pull request #60 (squash) at ${p.head.slice(0, 7)}: ticket #41 is Done. https://github.com/acme/widgets/pull/60`);
+});
+
+// A verdict as the reviewer posts it now, listing the tickets it judged.
+const judged = (p, tickets, failing, round = 1) =>
+  p.addComment("verdict", {
+    round, head: p.head, tickets, securityReview: "built-in", rulings: [],
+    checklist: { "ticket criteria": "pass", correctness: "pass", standards: failing ? "fail" : "pass", security: "pass", risk: "pass" },
+    findings: failing ? [{ id: `R${round}-1`, item: "standards", where: "export.js:1", problem: "a name" }] : [],
+  });
+const giveOverride = (p) => p.merge("override", "--pr", "60", "--reason", "Good enough.");
+
+test("an owner override counts only for the tickets its verdict judged", (t) => {
+  const p = project(t, { reviewed: false });
+  judged(p, [41], true);
+  p.ok(giveOverride(p));
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+
+  closesTwo(p);
+  const next = p.ok(p.merge("next", "--pr", "60"));
+  assert.ok(next.missing.includes("review"));
+  assert.match(next.reason, /Ticket #42 was added to the pull request after its review passed/);
+  const again = giveOverride(p);
+  assert.equal(again.code, 4, again.stderr);
+  assert.match(again.stderr, /didn't judge ticket #42/);
+
+  // The round for the added ticket fails too: the owner can accept it, now for both.
+  judged(p, [41, 42], true, 2);
+  p.qa();
+  assert.deepEqual(p.ok(p.merge("next", "--pr", "60")).missing, ["review"]);
+  p.ok(giveOverride(p));
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
+});
+
+test("once an added ticket's round passes on its own, an earlier advisor override no longer limits the head", (t) => {
+  const p = project(t, { reviewed: false, qaPassed: false });
+  judged(p, [41], true);
+  mkdirSync(join(p.repo, ".cistack"), { recursive: true });
+  writeFileSync(join(p.repo, ".cistack/overrides.json"), JSON.stringify({ 60: { head: p.head, reason: "r", score: "4/5: standards", source: "advisor", round: 1, tickets: [41] } }));
+  closesTwo(p);
+  judged(p, [41, 42], false, 2);
+  p.qaUnverified(["C2"]);
+  p.ok(p.merge("accept", "--pr", "60", "--items", "C2", "--reason", "Probed by hand."));
+  assert.equal(p.ok(p.merge("next", "--pr", "60")).action, "merge");
 });

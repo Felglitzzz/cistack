@@ -16,7 +16,7 @@ The board's owner and number are in `docs/agents/issue-tracker.md`.
 ## The actions
 
 - **`review`**: the reviewer hasn't passed this head. Go back to the `cistack:review-loop` skill.
-- **`qa`**: start it:
+- **`qa`**: with `added`, those tickets, with QA on, joined the pull request after QA reported: say so, and run QA again on the same commit, for every ticket. Start it:
   ```
   node "${CLAUDE_PLUGIN_ROOT}/scripts/qa.mjs" start --pr <n> --owner <owner> --project <number>
   ```

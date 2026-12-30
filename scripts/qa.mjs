@@ -8,7 +8,8 @@
 //     For the coordinator: what the pull request needs now (review, qa, running,
 //     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
 //     `accepted` once the owner has accepted every unverified item of this head; passed with
-//     `waived` when QA is off for every ticket it closes and no report is on the head).
+//     `waived` when QA is off for every ticket it closes and no report is on the head; qa with
+//     `added` when a ticket with QA on was added since the head's report, which didn't judge it).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in
@@ -56,7 +57,7 @@ import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardStatus } from "./lib/board.mjs";
-import { checkedNotes, die, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
+import { checkedNotes, die, listed, noteLines, quoted, readInput, refuse, text } from "./lib/cli.mjs";
 import { isEndToEnd, setupFiles } from "./lib/docs.mjs";
 import { gh, ghJson } from "./lib/gh.mjs";
 import { covered } from "./lib/fix-ticket.mjs";
@@ -67,7 +68,7 @@ import { waitIfAtLimit } from "./lib/usage.mjs";
 import { handOver, takeBack } from "./lib/inbox.mjs";
 import { projectRoot, readCistack, writeCistack } from "./lib/project.mjs";
 import { acceptanceCriteria, criterionName } from "./lib/criteria.mjs";
-import { advisorOverride, marker, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
+import { advisorOverride, marker, notJudgedByQa, pullRequest, qaReport, qaReportNumber, qaPassed, reviewPassed, unverifiedItems } from "./lib/pr.mjs";
 import { advisorRerunUsed, requireAdvisorQaRun } from "./lib/waiting.mjs";
 import { qaOffForAll } from "./lib/qa-choice.mjs";
 import { agreed, checkedChecks, checkedCriteria, copySetupFile, environmentLines, newWorktree, removeWorktree, resultOf, ticked, worktreeLines, worktreePath, worktreesNamed } from "./lib/qa-run.mjs";
@@ -113,8 +114,8 @@ function qaCommands(root, base, tickets) {
   return { ...docs, suite: left.map(({ command }) => command), fixed, steps: docs.steps.filter((row) => !left.includes(row)) };
 }
 
-// Every ticket the pull request closes, the main one first.
-const ticketsOf = (pr) => pr.issues.map((number) => ({ number, ...ghJson(["issue", "view", String(number), "--json", "title,body,url,parent"]) }));
+// Tickets a run judges, the main one first.
+const ticketsOf = (numbers) => numbers.map((number) => ({ number, ...ghJson(["issue", "view", String(number), "--json", "title,body,url,parent"]) }));
 
 // Each ticket's acceptance criteria, as C1, C2 and so on, with the ticket in the name when
 // there are several.
@@ -124,11 +125,6 @@ const criteria = (tickets) =>
     if (!found.length) refuse(`Ticket #${number} has no acceptance criteria to judge. Add them under "## Acceptance criteria".`);
     return found.map((criterion, i) => ({ id: criterionName(tickets, number, `C${i + 1}`), ticket: number, text: criterion }));
   });
-
-const listed = (numbers) => {
-  const names = numbers.map((number) => `#${number}`);
-  return names.length > 1 ? `tickets ${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : `ticket ${names[0]}`;
-};
 
 const changedLockfiles = (root, pr) =>
   git(root, "diff", "--no-renames", "--name-only", "-z", `origin/${pr.base}...${pr.head}`)
@@ -250,7 +246,7 @@ function start(opts) {
   const model = modelFor("qa");
   const pr = pullRequest(opts.pr);
   if (!reviewPassed(pr)) refuse(`The reviewer hasn't passed pull request #${pr.number} at ${pr.head}. Review it first.`);
-  if (qaReport(pr)?.result === "passed") refuse(`Pull request #${pr.number} already passed QA at ${pr.head}.`);
+  if (qaReport(pr)?.result === "passed" && !notJudgedByQa(pr).length) refuse(`Pull request #${pr.number} already passed QA at ${pr.head}.`);
   if (runOf(pr.number)) refuse(`QA is already running on pull request #${pr.number}. If it is gone, run \`qa.mjs done --pr ${pr.number}\` first.`);
   const advisor = opts.source === "advisor";
   if (advisor) {
@@ -258,7 +254,7 @@ function start(opts) {
     requireUnansweredRun(pr);
   }
   waitIfAtLimit("QA run");
-  const tickets = ticketsOf(pr);
+  const tickets = ticketsOf(pr.issues);
   const list = criteria(tickets);
   const root = projectRoot();
   git(root, "fetch", "origin", pr.base, `pull/${pr.number}/head`);
@@ -276,7 +272,7 @@ function start(opts) {
   const state = readStatus();
   // Numbered, so a message meant for this run can't reach an earlier one or another ticket's.
   state.qaCount = (state.qaCount ?? 0) + 1;
-  const run = { name: `qa-${state.qaCount}`, role: "qa", issue: pr.issue, pr: pr.number, head: pr.head, baseHead, worktree, baseWorktree, lockfiles };
+  const run = { name: `qa-${state.qaCount}`, role: "qa", issue: pr.issue, tickets: pr.issues, pr: pr.number, head: pr.head, baseHead, worktree, baseWorktree, lockfiles };
   const owners = handOver(state, run);
   state.agents = [...(state.agents ?? []), run];
   // Spent only once the run is recorded, so a start that failed can be run again.
@@ -429,7 +425,7 @@ function reportedVideos({ noVideo }, published) {
   });
 }
 
-function reportComment({ head, result, criteria, checks, audit, regressions, notes, lockfiles, video, endToEnd }) {
+function reportComment({ head, tickets, result, criteria, checks, audit, regressions, notes, lockfiles, video, endToEnd }) {
   const problems = (verdict) => [
     ...criteria.filter((c) => c.verdict === verdict).map((c) => `${c.id} ${verdict}: ${quoted(c.criterion)} ${c.ran ? `Ran: ${c.ran}. ` : ""}Evidence: ${c.evidence}`),
     ...checks.filter((c) => c.verdict === verdict).map((c) => `${c.step} ${verdict}: ${c.evidence}`),
@@ -441,6 +437,7 @@ function reportComment({ head, result, criteria, checks, audit, regressions, not
   ].filter((c) => c.verdict.startsWith(ON_BASE)).map((c) => `${c.name}: ${c.evidence}`);
   const data = {
     head,
+    tickets,
     result,
     ...(alreadyFailing.length ? { alreadyFailing } : {}),
     criteria: criteria.map(({ id, ticket, criterion, verdict, evidence }) => ({ id, ...(ticket ? { ticket } : {}), criterion, verdict, evidence })),
@@ -497,7 +494,8 @@ async function post(opts) {
   const pr = pullRequest(opts.pr);
   if (pr.head !== head) refuse(`The pull request's head is now ${pr.head}, not the ${head} this run checked. Its report no longer counts.`);
   const root = projectRoot();
-  const tickets = ticketsOf(pr);
+  // The tickets the run was briefed on: one added since then isn't judged by it.
+  const tickets = ticketsOf(run.tickets ?? pr.issues);
   const docs = qaCommands(root, pr.base, tickets);
   const list = criteria(tickets);
   const checkedOnes = checkedCriteria(input.criteria, list, (id) => `${id} is not one of the ${tickets.length > 1 ? "tickets'" : "ticket's"} acceptance criteria.`);
@@ -516,7 +514,7 @@ async function post(opts) {
 
   const verdicts = [...criteriaGiven, ...checks, ...(audit ? [audit] : [])].map((v) => v.verdict);
   const result = resultOf([...verdicts, ...regressions.map(() => "failed")]);
-  const body = reportComment({ head, result, criteria: criteriaGiven, checks, audit, regressions, notes, lockfiles, video: reportedVideos(video, published), endToEnd });
+  const body = reportComment({ head, tickets: tickets.map((ticket) => ticket.number), result, criteria: criteriaGiven, checks, audit, regressions, notes, lockfiles, video: reportedVideos(video, published), endToEnd });
   const url = gh(["pr", "comment", String(pr.number), "--body-file", "-"], { input: body }).trim();
 
   if (existsSync(opts.file)) unlinkSync(opts.file);
@@ -577,6 +575,9 @@ function next(opts) {
   const off = !report && qaOffForAll(pr.issues);
   if (off) return result("passed", { waived: true, ...off });
   if (!report) return result("qa");
+  // A ticket added since the report, with QA on, needs a run that judges it. A failure stands.
+  const added = report.result === "failed" ? [] : notJudgedByQa(pr);
+  if (added.length) return result("qa", { added });
   if (report.result === "passed") return reported("passed", { url: report.url });
   if (report.result === "failed") return reported("fix", { url: report.url, message: fixMessage(pr, report) });
   const items = unverifiedItems(report);

@@ -1,10 +1,10 @@
 // A ticket's pull request, and what cistack's roles have posted on it. The record of
 // each review and QA run is a labeled comment that also carries its data.
 
-import { refuse } from "./cli.mjs";
+import { listed, refuse } from "./cli.mjs";
 import { gh, ghJson } from "./gh.mjs";
 import { readCistack, writeCistack } from "./project.mjs";
-import { qaOffForAll } from "./qa-choice.mjs";
+import { qaChoice, qaOffForAll } from "./qa-choice.mjs";
 
 // What every reviewer scores, in this order. The score is the number that pass.
 export const CHECKLIST = ["ticket criteria", "correctness", "standards", "security", "risk"];
@@ -68,7 +68,8 @@ const reviewOverride = (pr) => {
   return given?.score !== undefined && given.head === pr.head && !given.revoked && !given.publicationPending ? given : null;
 };
 
-export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor";
+// Not once a round on the head has passed by its own score, as one for an added ticket can.
+export const advisorOverride = (pr) => reviewOverride(pr)?.source === "advisor" && !verdictPasses(pr, verdictOnHead(pr));
 
 // The label reflects the current head. The override comment stays as its record.
 export function reconcileAdvisorOverrideLabel(pr) {
@@ -104,10 +105,22 @@ export function verdictOnHead(pr) {
   return latest?.head === pr.head ? latest : null;
 }
 
-// A pass counts only for the head it judged.
-export function reviewPassed(pr) {
+// The tickets the pull request closes that a verdict, report or override didn't judge. One
+// recorded before they listed their tickets counts for any.
+export const notJudged = (pr, record) => (record?.tickets ? pr.issues.filter((issue) => !record.tickets.includes(issue)) : []);
+
+const verdictPasses = (pr, verdict) => Boolean(verdict) && !failing(verdict).length && !notJudged(pr, verdict).length;
+
+// The head has a full score or an override, whichever tickets it was for.
+export function headPassed(pr) {
   const latest = verdictOnHead(pr);
   return (Boolean(latest) && !failing(latest).length) || Boolean(reviewOverride(pr));
+}
+
+// A pass counts only for the head it judged, and for the tickets it judged.
+export function reviewPassed(pr) {
+  const override = reviewOverride(pr);
+  return verdictPasses(pr, verdictOnHead(pr)) || (Boolean(override) && !notJudged(pr, override).length);
 }
 
 // What QA found on the current head (or what it was rebased from), or nothing yet.
@@ -117,12 +130,17 @@ export const qaReportNumber = (pr) => records(pr, "qa").findLastIndex((report) =
 // The ids of what QA couldn't exercise: a report without them can't be accepted.
 export const unverifiedItems = (report) => report.unverifiedItems ?? [];
 
+// The tickets added to the pull request since QA reported that need a run of their own: one
+// with QA off doesn't.
+export const notJudgedByQa = (pr) => notJudged(pr, qaReport(pr)).filter((issue) => qaChoice(issue) !== "off");
+
 // QA passed the head, or found nothing failed and the owner accepted every unverified item.
 // With no report on the head, QA being off for every ticket it closes counts, at every head;
 // a report on the head decides on its own.
 export function qaPassed(pr) {
   const report = qaReport(pr);
   if (!report) return Boolean(qaOffForAll(pr.issues));
+  if (notJudgedByQa(pr).length) return false;
   if (report.result === "passed") return true;
   if (advisorOverride(pr)) return false;
   if (report.result !== "unverified") return false;
@@ -133,3 +151,15 @@ export function qaPassed(pr) {
 
 // Which passes the current head lacks.
 export const missingPasses = (pr) => [...(reviewPassed(pr) ? [] : ["review"]), ...(qaPassed(pr) ? [] : ["qa"])];
+
+// Why a pass the head had no longer counts, in sentences: tickets were added since.
+export function addedSince(pr) {
+  const added = (numbers, since, needs) =>
+    `${listed(numbers).replace(/^t/, "T")} ${numbers.length > 1 ? "were" : "was"} added to the pull request after ${since}: ${needs}`;
+  const review = headPassed(pr) && !reviewPassed(pr) ? notJudged(pr, verdictOnHead(pr)) : [];
+  const qa = notJudgedByQa(pr);
+  return [
+    ...(review.length ? [added(review, "its review passed", "a new review round is needed on the same commit.")] : []),
+    ...(qa.length ? [added(qa, "QA reported", "QA runs again on the same commit, once the review has passed.")] : []),
+  ];
+}

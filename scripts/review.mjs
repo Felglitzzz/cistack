@@ -7,7 +7,9 @@
 // The reviewer's verdict file is in `.cistack/review/` (scripts/lib/verdict-files.mjs), the
 // one place the write guard lets it write, and its worktree is `.worktrees/review-pr<n>-r<round>`,
 // made here for each round (scripts/lib/worktrees.mjs).
-// The loop stops when a verdict has a full score on the head. Rounds 1-2 are the
+// The loop stops when a verdict has a full score on the head for every ticket the pull request
+// closes. A ticket added since gets a round of its own, which counts towards no limit.
+// Rounds 1-2 are the
 // coder's to answer and 3-4 the coordinator's. A round 4 without a full score goes to
 // the owner, and no 5th review starts until they answer.
 //

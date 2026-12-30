@@ -8,7 +8,8 @@
 //     For the coordinator: what the pull request needs now (review, qa, running,
 //     passed, fix with the message for the coder, or owner for what is unverified, with how the owner accepts it; passed with
 //     `accepted` once the owner has accepted every unverified item of this head; passed with
-//     `waived` when QA is off for every ticket it closes and no report is on the head).
+//     `waived` when QA is off for every ticket it closes and no report is on the head; qa with
+//     `added` when a ticket with QA on was added since the head's report, which didn't judge it).
 //   node scripts/qa.mjs start --pr <n> --owner <owner> --project <number>
 //     For the coordinator: once the reviewer has passed the head, moves the ticket to
 //     In QA, creates a new worktree at that head, records the run in

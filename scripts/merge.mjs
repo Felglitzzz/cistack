@@ -4,7 +4,9 @@
 // A pull request is merged only when the reviewer has passed its current head (or the
 // owner overrode the review's score for that head), and QA has too unless the owner turned
 // QA off for every ticket it closes (a QA report on the head still decides, and the owner can
-// accept its unverified items), one at a time, by squash.
+// accept its unverified items), one at a time, by squash. Each of these counts only for the
+// tickets it judged: one added to the pull request since needs a new review round, and a new
+// QA run unless its QA is off.
 //
 // Usage:
 //   node scripts/merge.mjs next --pr <n>

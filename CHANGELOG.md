@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.51.0
+
+- A merged pull request that closes several tickets sets every one to Done, and the merge notice names them all (#153).
+- A review pass, a QA pass, an override and an unverified acceptance count only for the tickets they judged (#154). A ticket added to a pull request afterwards, with no new commit, gets a new review round, which counts toward no round limit, and another QA run when its QA is on. Until then the merge is refused with the reason. Verdicts and reports from before this version count as they did.
+- Not yet confirmed live: a real pull request with a ticket added after its passes, and both tickets of a merged pull request shown as Done on the board.
+
 ## 0.50.0
 
 - When an agreed command, end-to-end check or dependency audit fails, QA runs it on the base commit too (#165). One that is the same there is reported as already failing on the base, with both results, doesn't fail the pull request, and the coordinator offers you a fix ticket. A new failure, or one QA couldn't compare, still fails it.
